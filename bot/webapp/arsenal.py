@@ -30,6 +30,36 @@ KIND_TITLES: dict[ItemKind, str] = {
     ItemKind.FIREARM: "Огнестрел",
 }
 
+# Откуда вещь берётся. Прилавков в городе пять, и по числам их не
+# различить: фанатская бита и клубная кувалда одинаково стоят кредиты,
+# а кибернетический клинок и наградная дубинка одинаково не стоят
+# ничего. Для настройки это первое, что нужно знать: числа клубной
+# вещи считает стол ступеней, а числа всех прочих назначает владелец.
+CLUB_COUNTER = "лавка клуба"
+
+
+def counter_of(item: Item) -> str:
+    """С какого прилавка эта вещь. Порядок важен: полка бывает и наградной.
+
+    Кибернетика — приз рейда, то есть и `reward`, и полка разом, а
+    назвать надо одно. Поэтому сперва спрашиваем то, что решает числа
+    вещи: звёзды, должность, полка, — и только потом общую награду.
+    """
+    if item.stars:
+        return "за звёзды"
+    if item.duty:
+        return "форма должности"
+    if item.shelf == "fan":
+        return "фанатская полка"
+    if item.shelf == "cyber":
+        return "кибернетика"
+    if item.shelf:
+        return "своя полка"
+    if item.reward:
+        return "награда"
+    return CLUB_COUNTER
+
+
 # Что нарисовано на картинке, когда это расходится с названием вещи.
 # Лист для того и сделан: пока арт не догнал каталог, он обязан
 # говорить, что именно разошлось. Список закрытый и правится руками —
@@ -167,6 +197,7 @@ def item_row(item: Item) -> dict:
         },
         "price": item.price,
         "stars": item.stars,
+        "counter": counter_of(item),
         "reward": bool(item.reward),
         "retired": bool(item.retired),
         "shots": item.shots,
@@ -228,9 +259,18 @@ def arsenal_payload() -> dict:
             {"code": code, "title": fclass.title}
             for code, fclass in FIGHTER_CLASSES.items()
         ],
+        # Прилавки списком: лист рисует ими отбор «откуда вещь», и
+        # порядок у них один на всё — сперва лавка, потом всё прочее
+        "counters": sorted(
+            {row["counter"] for row in rows},
+            key=lambda name: (name != CLUB_COUNTER, name),
+        ),
         "counts": {
             "all": len(rows),
             "weapons": sum(1 for row in rows if row["kind"] == "Оружие"),
+            # Сколько из этого лежит в лавке клуба: только их числа
+            # считает стол ступеней, остальные назначены руками
+            "in_club": sum(1 for row in rows if row["counter"] == CLUB_COUNTER),
             "shields": sum(1 for row in rows if row["kind"] == "Щит"),
             "in_sets": sum(1 for row in rows if row["set"]),
             "drawn_apart": sum(1 for row in rows if row["drawn"]),

@@ -89,7 +89,9 @@ def test_a_thing_whose_numbers_the_owner_sets_stands_apart():
     payload = steps_payload()
     apart = {row["code"]: row for row in payload["apart"]}
 
-    assert apart["vcpd_stun_device"]["apart"] == "наградное"
+    # Слова у прилавков одни на обе страницы: лист оружейной пишет их
+    # в карточке, лестница — в разделе «вне стола»
+    assert apart["vcpd_stun_device"]["apart"] == "награда"
     assert apart["lightsaber"]["apart"] == "за звёзды"
     assert apart["chief_baton"]["apart"] == "форма должности"
     assert apart["fan_boss_bat"]["apart"] == "фанатская полка"

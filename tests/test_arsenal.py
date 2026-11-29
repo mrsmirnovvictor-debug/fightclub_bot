@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bot.config import Config
 from bot.game.equipment import CATALOGUE, ItemKind
-from bot.webapp.arsenal import DRAWN_INSTEAD, arsenal_payload
+from bot.webapp.arsenal import CLUB_COUNTER, DRAWN_INSTEAD, arsenal_payload
 from bot.webapp.server import STATIC_DIR, create_app
 from tests.test_webapp import FakeBot, TOKEN
 
@@ -145,6 +145,48 @@ def test_the_counts_add_up():
     assert counts["weapons"] == sum(1 for row in rows if row["kind"] == "Оружие")
     assert counts["shields"] == sum(1 for row in rows if row["kind"] == "Щит")
     assert counts["drawn_apart"] == len(DRAWN_INSTEAD)
+
+
+def test_every_row_says_which_counter_it_came_from():
+    """У каждой вещи написано, откуда она, и слово это одно на весь город.
+
+    Прилавков пять, и по числам их не различить: фанатская бита и
+    клубная кувалда одинаково стоят кредиты, а кибернетический клинок и
+    наградная дубинка одинаково не стоят ничего. Для настройки это
+    первое, что нужно знать: числа клубной вещи считает стол ступеней
+    (`bot/content/ladder.py`), а числа всех прочих назначает владелец.
+
+    То же слово называет вещь на лестнице ступеней, в разделе «вне
+    стола», — и берут обе страницы его из одного места. Разойдись они,
+    одна и та же вещь звалась бы на двух соседних страницах
+    по-разному, и доверия к обеим не осталось бы.
+    """
+    from bot.webapp.steps import apart_reason
+
+    payload = arsenal_payload()
+    rows = {row["code"]: row for row in payload["items"]}
+
+    assert rows["bat"]["counter"] == CLUB_COUNTER
+    assert rows["set_hero_weapon"]["counter"] == CLUB_COUNTER, "набор — та же лавка"
+    assert rows["fan_boss_bat"]["counter"] == "фанатская полка"
+    assert rows["tank_energy_maul"]["counter"] == "кибернетика"
+    assert rows["vcpd_stun_device"]["counter"] == "награда"
+    assert rows["chief_baton"]["counter"] == "форма должности"
+    assert rows["lightsaber"]["counter"] == "за звёзды"
+
+    for row in payload["items"]:
+        assert row["counter"], row["code"]
+        # Лестница ступеней зовёт вещь тем же словом, а клубную — никак:
+        # её числа со стола, и объяснять в разделе «вне стола» нечего
+        apart = apart_reason(CATALOGUE[row["code"]])
+        assert apart == ("" if row["counter"] == CLUB_COUNTER else row["counter"])
+
+    assert payload["counts"]["in_club"] == sum(
+        1 for row in payload["items"] if row["counter"] == CLUB_COUNTER
+    )
+    # Отбор на листе собирается из того же: лавка первой, прочее следом
+    assert payload["counters"][0] == CLUB_COUNTER
+    assert set(payload["counters"]) == {row["counter"] for row in payload["items"]}
 
 
 async def test_the_page_and_the_payload_are_served_to_anyone(client):

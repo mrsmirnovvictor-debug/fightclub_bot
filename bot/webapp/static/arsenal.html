@@ -16,6 +16,7 @@
     --muted: #9a9892;
     --steel: #7fb0cc;
     --blood: #e06a6a;
+    --gold: #d8b45f;
     --pad: #23262b;
     color-scheme: dark;
   }
@@ -111,6 +112,10 @@
   .tags li.lvl { color: var(--fg); font-variant-numeric: tabular-nums; }
   .tags li.fam { color: var(--blood); }
   .tags li.hold { color: var(--steel); }
+  /* Прилавок: золотом всё, что не лавка клуба, — числа таких вещей
+     назначены руками, и на листе это видно до чтения чисел */
+  .tags li.shop { color: var(--gold); border-color: #4a4126; }
+  .tags li.shop[data-club] { color: var(--muted); border-color: var(--line); }
   dl.nums {
     margin: 9px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px;
     font-size: 13.5px; font-variant-numeric: tabular-nums;
@@ -190,6 +195,11 @@
     кнопка «Скопировать правки» собирает их списком «поле: было → стало», по
     которому их переносят в каталог игры. Пометки про арт — отдельной графой у
     карточки.</p>
+  <p class="lede">У каждой вещи написано, с какого она прилавка: лавка клуба,
+    фанатская полка, кибернетика, награда, форма должности или звёзды. Золотом
+    помечено всё, что не лавка, — числа таких вещей назначает владелец, а не
+    стол ступеней, и править их приходится порознь. Отбор «любой прилавок»
+    оставляет на листе один из них.</p>
   <p class="lede">Снятое с прилавка на листе тусклое и по умолчанию скрыто: эти вещи
     вне игры, и настраивать их обычно незачем. Кнопка «Снятые» показывает их
     наравне с остальным.</p>
@@ -201,6 +211,7 @@
   <div class="bar">
     <input type="search" id="find" placeholder="Поиск по названию, набору, классу" autocomplete="off">
     <select id="level" aria-label="Отбор по уровню"></select>
+    <select id="counter" aria-label="Отбор по прилавку"></select>
     <div class="chips" id="chips"></div>
     <button type="button" class="ghost" id="reload">Обновить картинки</button>
     <button type="button" class="ghost" id="copy">Скопировать пометки</button>
@@ -228,6 +239,7 @@
   const KINDS = ["Оружие", "Щит", "Огнестрел"];
   const state = {
     kind: "", flagged: false, text: "", bySet: false, gone: false, level: "",
+    counter: "",
   };
   let ITEMS = [];
   let CLASSES = [];
@@ -433,6 +445,30 @@
     render();
   });
 
+  // Отбор по прилавку: откуда вещь берётся. Числа клубной вещи считает
+  // стол ступеней, числа всех прочих назначает владелец, и смотреть на
+  // них приходится порознь
+  const counterBox = document.getElementById("counter");
+  counterBox.addEventListener("change", () => {
+    state.counter = counterBox.value;
+    render();
+  });
+
+  function fillCounters(names) {
+    counterBox.textContent = "";
+    const any = document.createElement("option");
+    any.value = "";
+    any.textContent = "любой прилавок";
+    counterBox.appendChild(any);
+    (names || []).forEach((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      counterBox.appendChild(option);
+    });
+    counterBox.value = state.counter;
+  }
+
   function fillLevels() {
     const steps = [...new Set(ITEMS.map((one) => one.level))].sort((a, b) => a - b);
     levelBox.textContent = "";
@@ -611,7 +647,14 @@
     if (one.hand) tags.appendChild(tag(one.hand));
     if (one.hold) tags.appendChild(tag(one.hold, "hold"));
     if (one.mastery) tags.appendChild(tag("владение " + one.mastery, "lvl"));
-    if (one.reward) tags.appendChild(tag("награда"));
+    // Прилавок пишем всем, включая лавку клуба: на листе рядом лежат
+    // вещи пяти разных прилавков, и «откуда она» — первое, что нужно
+    // знать, прежде чем править числа
+    if (one.counter) {
+      const shop = tag(one.counter, "shop");
+      if (one.counter === "лавка клуба") shop.dataset.club = "1";
+      tags.appendChild(shop);
+    }
     if (one.retired) tags.appendChild(tag("снято с прилавка"));
     body.appendChild(tags);
 
@@ -787,8 +830,10 @@
     if (state.flagged && !one.drawn) return false;
     if (one.retired && !state.gone) return false;
     if (state.level && String(levelNow(one)) !== state.level) return false;
+    if (state.counter && one.counter !== state.counter) return false;
     if (!state.text) return true;
-    const hay = [one.title, one.drawn, one.code, one.set, one.family, one.hold, one.kind]
+    const hay = [one.title, one.drawn, one.code, one.set, one.family, one.hold,
+                 one.kind, one.counter]
       .concat(one.classes).join(" ").toLowerCase();
     return hay.includes(state.text);
   }
@@ -857,6 +902,7 @@
       ["всего", COUNTS.all],
       ["оружие", COUNTS.weapons],
       ["щиты", COUNTS.shields],
+      ["в лавке клуба", COUNTS.in_club],
       ["в наборах", COUNTS.in_sets],
       ["нужен арт", COUNTS.drawn_apart],
       ["снято с прилавка", COUNTS.retired],
@@ -892,6 +938,7 @@
       CLASSES = data.classes || [];
       tally(data.counts || {});
       fillLevels();
+      fillCounters(data.counters);
       render();
     })
     .catch((err) => {

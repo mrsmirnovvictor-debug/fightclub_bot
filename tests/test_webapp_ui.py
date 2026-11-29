@@ -19963,6 +19963,59 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
         await browser.close()
 
 
+async def test_the_sheet_says_which_counter_a_thing_came_from(server):
+    """Прилавок виден на карточке, и по нему же идёт отбор.
+
+    На листе рядом лежат вещи пяти прилавков: лавка клуба, фанатская
+    полка, кибернетика, награда и форма должности. По числам их не
+    различить — фанатская бита и клубная кувалда одинаково стоят
+    кредиты, — а править их приходится порознь: числа лавки считает
+    стол ступеней, числа всех прочих назначает владелец.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Прилавок написан у каждой вещи, и у клубной тоже
+        club = page.locator(".card", has=page.get_by_text("Бита", exact=True))
+        assert "лавка клуба" in await club.inner_text()
+
+        # Отбор оставляет один прилавок. Кибернетики шестнадцать
+        # клинков, и все они с рейда на секретную базу, — но пять
+        # владелец снял с игры, и по умолчанию их не показывают:
+        # отборы складываются, а не спорят
+        await page.select_option("#counter", "кибернетика")
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 11
+        said = await page.locator("#list").inner_text()
+        assert "лавка клуба" not in said, said
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 16
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+
+        await page.select_option("#counter", "фанатская полка")
+        await page.wait_for_timeout(150)
+        names = await page.locator(".card .name").all_inner_texts()
+        assert "Фанатский топор" in names, names
+        assert "Бита" not in names, names
+
+        # «Любой прилавок» возвращает весь лист
+        await page.select_option("#counter", "")
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 105
+
+        tally = await page.locator("#tally").inner_text()
+        assert "в лавке клуба" in tally, tally
+        await browser.close()
+
+
 async def test_the_sheet_lets_the_owner_change_any_number(server):
     """Числа правятся на листе, помнят прежние и уезжают списком.
 
@@ -20155,7 +20208,7 @@ async def test_the_ladder_page_draws_the_steps_and_their_holes(server):
             "#apart-section .card", has=page.get_by_text("Электрошокер", exact=True)
         )
         said = await shocker.inner_text()
-        assert "наградное" in said and "от ступени" in said, said
+        assert "награда" in said and "от ступени" in said, said
         assert "far" in (await shocker.get_attribute("class") or ""), said
 
         # И по ширине телефона страница не разъезжается

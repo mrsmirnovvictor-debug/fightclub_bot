@@ -27,17 +27,12 @@ from __future__ import annotations
 from bot.content.ladder import HEAVY_TIMES, STEPS, share_cap, share_floor, step_of
 from bot.game.equipment import CATALOGUE, Item, ItemKind
 from bot.game.mastery import WeaponFamily
-from bot.webapp.arsenal import FAMILY_ORDER, IN_HANDS, item_row
-
-# Чем вещь живёт, когда она живёт не по столу. Порядок важен: вещь
-# бывает и наградной, и с полки разом (кибернетика — приз рейда), а
-# назвать причину надо одну — ту, которая решает её числа
-APART: tuple[tuple[str, str], ...] = (
-    ("stars", "за звёзды"),
-    ("duty", "форма должности"),
-    ("fan", "фанатская полка"),
-    ("cyber", "кибернетика"),
-    ("reward", "наградное"),
+from bot.webapp.arsenal import (
+    CLUB_COUNTER,
+    FAMILY_ORDER,
+    IN_HANDS,
+    counter_of,
+    item_row,
 )
 
 # Сколько ступеней держит стол. Ровно столько, сколько уровней в игре:
@@ -46,20 +41,15 @@ TOP_STEP = max(STEPS)
 
 
 def apart_reason(item: Item) -> str:
-    """Почему числа этой вещи не со стола. Пусто — значит со стола."""
-    if item.stars:
-        return "за звёзды"
-    if item.duty:
-        return "форма должности"
-    if item.shelf == "fan":
-        return "фанатская полка"
-    if item.shelf == "cyber":
-        return "кибернетика"
-    if item.shelf:
-        return "своя полка"
-    if item.reward:
-        return "наградное"
-    return ""
+    """Почему числа этой вещи не со стола. Пусто — значит со стола.
+
+    Прилавок вещи называет `counter_of` — один на обе страницы: лист
+    оружейной пишет его в карточке, лестница по нему же отделяет
+    вещи, чьи числа назначены руками. Разойдись они — одна и та же
+    вещь звалась бы на двух соседних страницах по-разному.
+    """
+    counter = counter_of(item)
+    return "" if counter == CLUB_COUNTER else counter
 
 
 def off_the_step(item: Item) -> float | None:
