@@ -1098,8 +1098,10 @@ async def armed_pair(db):
     from bot.game.equipment import get_item
     from bot.game.mastery import required_for
 
+    # Вещи живые, с прилавка: снятую купить нельзя, и фикстура на этом
+    # падала, когда владелец убрал из игры выкидуху
     players = []
-    for user_id, nickname, code in ((1, "Тайлер", "pipe"), (2, "Марла", "switchblade")):
+    for user_id, nickname, code in ((1, "Тайлер", "pipe"), (2, "Марла", "awl")):
         player = make_player(user_id, nickname)
         player.level = 6
         player.credits = 800

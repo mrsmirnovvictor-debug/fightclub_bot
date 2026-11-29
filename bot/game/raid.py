@@ -127,7 +127,9 @@ class Spoils:
         rng = rng or random
         if rng.random() >= self.item_chance:
             return None
-        goods = shelf_of(self.item_shelf)
+        # Снятое с прилавка не выпадает и здесь: «убрано из игры»
+        # значит убрано везде, кроме рюкзаков тех, у кого оно уже есть
+        goods = [item for item in shelf_of(self.item_shelf) if not item.retired]
         return rng.choice([item.code for item in goods]) if goods else None
 
     def elixir_for(self, rng: random.Random | None = None) -> str | None:

@@ -1867,14 +1867,13 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         first = await page.locator(".card").first.inner_text()
         assert "колющий урон" in first, first
         assert "на картинке" not in first, first
-        # Обведённых нет вовсе: арт догнал каталог, и список для
-        # художника пуст. Кнопка на месте — ею отбирают, когда каталог и
-        # арт снова разойдутся, — и сейчас она не оставляет ничего
-        assert await page.locator(".card.flag").count() == 0
+        # Обведена одна: полицейскую дубинку просили перерисовать
+        # крупнее. Кнопка оставляет на листе ровно её
+        assert await page.locator(".card.flag").count() == 1
         await page.get_by_role("button", name="Нужен арт").click()
         await page.wait_for_timeout(120)
-        assert await page.locator(".card").count() == 0
-        assert "ничего не попало" in await page.locator(".empty").inner_text()
+        assert await page.locator(".card").count() == 1
+        assert "дубинка" in (await page.locator(".card").inner_text()).lower()
         await page.get_by_role("button", name="Нужен арт").click()
         await page.wait_for_timeout(120)
         assert await page.locator(".card").count() == 116

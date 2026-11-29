@@ -168,7 +168,7 @@ HEAVY: frozenset[str] = frozenset(
         "set_sport_heavy",
         "set_biker_heavy",
         "set_fighter_heavy",
-        "woodsman_axe",
+        "logger_axe",
         # дробящее
         "sledge",
         "bouncer_sledge",

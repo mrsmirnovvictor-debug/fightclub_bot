@@ -789,7 +789,7 @@ def _weapon(
 SET_WEAPONS: tuple[Item, ...] = (
     # ---------- 3 ступень: средний урон 4 ----------
     _weapon(
-        'avenger', 'Молот с фениксом', '🔨', 'молотом с фениксом',
+        'avenger', 'Бита с фениксом', '🔨', 'битой с фениксом',
         TANK, 3, 120, Stats(endurance=12),
         strength=1, damage_min=3, damage_max=4, anticrit=0.05,
     ),
@@ -810,7 +810,7 @@ SET_WEAPONS: tuple[Item, ...] = (
     ),
     # ---------- 5 ступень: средний урон 8 ----------
     _weapon(
-        'boxer', 'Бронзовый молот', '🔨', 'бронзовым молотом',
+        'boxer', 'Бронзовая бита', '🔨', 'бронзовой битой',
         TANK, 5, 180, Stats(endurance=15),
         strength=1, damage_min=6, damage_max=8, accuracy=0.11, anticrit=0.11,
     ),
@@ -833,7 +833,7 @@ SET_WEAPONS: tuple[Item, ...] = (
     ),
     # ---------- 7 ступень: средний урон 14 ----------
     _weapon(
-        'army', 'Кувалда со звездой', '🔨', 'кувалдой со звездой',
+        'army', 'Армейская бита', '🔨', 'армейской битой',
         TANK, 7, 300, Stats(endurance=20),
         strength=3, damage_min=16, damage_max=21, accuracy=0.24, anticrit=0.24,
     ),
@@ -990,7 +990,7 @@ SET_HANDS: tuple[Item, ...] = (
     ),
     # ---------- 7 ступень ----------
     _hand(
-        'army', 'pair', 'Молот со звездой', '🔨', 'молотом со звездой',
+        'army', 'pair', 'Армейский молот', '🔨', 'армейским молотом',
         TANK, 7, 300, Stats(endurance=20),
         strength=2, damage_min=11, damage_max=14, accuracy=0.24, anticrit=0.24,
     ),
@@ -1109,19 +1109,19 @@ LADDER_WEAPONS: tuple[Item, ...] = (
         strength=1, damage_min=4, damage_max=7, accuracy=0.08, anticrit=0.04,
     ),
     _ladder(
-        "butcher_axe", "Мясницкий топор", "🪓", "мясницким топором",
+        "butcher_axe", "Разделочный топор мясника", "🪓", "разделочным топором мясника",
         WARRIOR, 5, 170, Stats(strength=14),
         strength=1, damage_min=5, damage_max=9, accuracy=0.15, anticrit=0.11,
     ),
     _ladder(
-        "logger_axe", "Топор лесоруба", "🪓", "топором лесоруба",
-        WARRIOR, 6, 180, Stats(strength=16),
-        strength=2, damage_min=7, damage_max=11, accuracy=0.22, anticrit=0.18,
+        "logger_axe", "Секира дровосека", "🪓", "секирой дровосека",
+        WARRIOR, 6, 180, Stats(strength=3),
+        strength=2, damage_min=10, damage_max=16, accuracy=0.22, anticrit=0.18,
     ),
     _ladder(
-        "woodsman_axe", "Секира дровосека", "🪓", "секирой дровосека",
-        WARRIOR, 6, 180, Stats(strength=16),
-        strength=3, damage_min=10, damage_max=16, accuracy=0.22, anticrit=0.18,
+        "woodsman_axe", "Топор лесоруба", "🪓", "топором лесоруба",
+        WARRIOR, 6, 180, Stats(strength=2),
+        strength=3, damage_min=7, damage_max=11, accuracy=0.22, anticrit=0.18,
     ),
     _ladder(
         "battle_axe", "Боевой топор", "🪓", "боевым топором",
@@ -1931,6 +1931,7 @@ CYBER_WEAPONS: tuple[Item, ...] = (
         "warrior_energy_mace", "Энергетическая булава",
         "энергетической булавой",
         "🔨", strength=6, damage_min=28, damage_max=34, accuracy=0.6,
+        retired=True,
     ),
     _cyber(
         "warrior_energy_sabre", "Энергетическая сабля",
@@ -1963,11 +1964,13 @@ CYBER_WEAPONS: tuple[Item, ...] = (
         "trickster_energy_baton", "Энергетическая тонфа",
         "энергетической тонфой",
         "🏏", agility=5, damage_min=23, damage_max=37, dodge=0.6,
+        retired=True,
     ),
     _cyber(
         "trickster_energy_hookblade", "Энергетический крюковый клинок",
         "крюковым клинком",
         "🪝", agility=5, damage_min=24, damage_max=36, dodge=0.6,
+        retired=True,
     ),
     _cyber(
         "trickster_energy_staff", "Энергетический посох",
@@ -1978,6 +1981,7 @@ CYBER_WEAPONS: tuple[Item, ...] = (
         "trickster_energy_sickle", "Энергетический серп",
         "энергетическим серпом",
         "🌙", agility=5, damage_min=22, damage_max=38, dodge=0.6,
+        retired=True,
     ),
     # Ассасин: низкий порог и высокий потолок, и крит — его доля
     _cyber(
@@ -1999,6 +2003,7 @@ CYBER_WEAPONS: tuple[Item, ...] = (
         "assassin_energy_push_dagger", "Энергетический тычковый нож",
         "тычковым ножом",
         "🔪", intuition=5, damage_min=12, damage_max=48, crit=0.6,
+        retired=True,
     ),
 )
 
@@ -2249,6 +2254,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=12),
         price=150,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "awl",
@@ -2284,6 +2290,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=12),
         price=150,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "knife",
@@ -2299,6 +2306,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=110,
         # Ни процентов, ни требований: первое, что берут, когда не накопил
         # на своё. Дешевле классового оружия ровно потому, что голое.
+        retired=True,
     ),
     Item(
         "skull_tee",
@@ -2486,6 +2494,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=16),
         price=180,
         for_classes=(ROGUE, ASSASSIN),
+        retired=True,
     ),
     Item(
         "stiletto",
@@ -2632,6 +2641,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=18),
         price=240,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "ice_pick",
@@ -2667,6 +2677,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=18),
         price=240,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "battered_gloves",
@@ -2761,6 +2772,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=20),
         price=300,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "needle",
@@ -2796,6 +2808,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=20),
         price=300,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "katana",
@@ -2812,6 +2825,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(strength=18),
         price=260,
         for_classes=(WARRIOR, ROGUE, ASSASSIN),
+        retired=True,
     ),
     Item(
         "greatsword",
@@ -2828,6 +2842,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(strength=20),
         price=270,
         for_classes=(WARRIOR, TANK, ASSASSIN),
+        retired=True,
     ),
     Item(
         "kevlar_tee",
@@ -2942,11 +2957,11 @@ ITEMS: tuple[Item, ...] = tuple(
     # товар, а награда: приходит вместе с подпиской, как и клинок.
     Item(
         "assassin_stiletto",
-        "Стилет ассасина",
+        "Игла",
         Slot.WEAPON,
         "🗡️",
         kind=ItemKind.WEAPON,
-        instrumental="стилетом",
+        instrumental="иглой",
         intuition=1,
         damage_min=3,
         damage_max=11,
@@ -3155,6 +3170,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(intuition=7),
         reward=True,
         for_classes=(ASSASSIN, ROGUE),
+        retired=True,
     ),
     # ---------- стенд: вещи с ручными числами ----------
     # Их числа нарочно выше потолка — на них руками проверяют, как эффекты

@@ -1351,20 +1351,46 @@ def test_every_family_has_its_own_weapon_on_every_step():
     наборе (`test_a_set_weapon_alone_does_not_beat_the_club_one`
     объясняет, почему новую вещь туда не поставить).
 
+    Четыре ступени стоят пустыми с ведома владельца — они перечислены
+    списком прямо здесь, вместе с причиной. Проверка следит и за ними:
+    как только дыру закроют новой вещью, она потребует убрать строку из
+    списка, чтобы забытых исключений не осталось.
+
     После переезда видов по типу удара лестница была рваной: у воина
     рубящее начиналось с седьмого уровня, у ассасина режущее — с
     шестого, и до них они дрались чужим. Проверка держит достроенное.
     """
     from bot.game.mastery import WeaponFamily
 
+    # Дыры, про которые знают. Владелец прошёл каталог 29 ноября и снял
+    # с прилавка лишнее: у дробящего ушли цепь с замком и лом, у
+    # режущего — гладиус, катана и двуручный меч. Ступени от этого
+    # опустели, и закрывать их нечем, пока не нарисуют новое оружие:
+    # поставить сюда вещь значит придумать её за владельца. Список
+    # закрытый и уменьшается — каждая новая вещь убирает из него строку
+    KNOWN_GAPS = {
+        ("crushing", 7): "ушла цепь с замком",
+        ("crushing", 8): "ушёл лом",
+        ("slashing", 6): "ушёл гладиус, осталась только двуручная сабля",
+        ("slashing", 8): "ушли катана и двуручный меч",
+    }
+
     club = [item for item in SHOWCASE if item.is_weapon and not item.kit]
     for family in WeaponFamily:
         mine = [item for item in club if item.family == family.value]
         assert mine, f"{family.title}: в лавке нет ни одной вещи этого вида"
         for level in range(4, 10):
+            gap = KNOWN_GAPS.get((family.value, level))
             step = [item for item in mine if item.level_required == level]
+            light = [item for item in step if not item.two_handed]
+            if gap:
+                assert not light, (
+                    f"{family.title}, {level} ступень: дыра закрыта "
+                    f"({gap}) — убери её из KNOWN_GAPS"
+                )
+                continue
             assert step, f"{family.title}: на {level} ступени нет вещи этого вида"
-            assert [item for item in step if not item.two_handed], (
+            assert light, (
                 f"{family.title}: на {level} ступени всё двуручное, щит надеть не с чем"
             )
         if not family.heavy_allowed:
