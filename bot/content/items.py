@@ -1159,10 +1159,15 @@ LADDER_WEAPONS: tuple[Item, ...] = (
         ASSASSIN, 8, 350, Stats(intuition=18),
         intuition=2, damage_min=6, damage_max=19, accuracy=0.4, crit=0.36,
     ),
+    # Имя и картинка — от владельца: на рисунке длинный китайский
+    # двуручный меч (мяо дао). Код остался прежним, чтобы адрес
+    # картинки считался от него, как у всех. Двуручная она потому, что
+    # так нарисована: написанный урон и прибавка на половину выше своей
+    # ступени, цена та же, а вторая рука занята
     _ladder(
-        "scimitar", "Скимитар", "⚔", "скимитаром",
+        "scimitar", "Катана", "⚔", "катаной",
         ASSASSIN, 10, 550, Stats(intuition=20),
-        intuition=3, damage_min=8, damage_max=26, accuracy=0.5, crit=0.45,
+        intuition=4, damage_min=18, damage_max=33, accuracy=0.5, crit=0.45,
     ),
     # ---------- дробящее: танку ----------
     _ladder(
@@ -1170,14 +1175,18 @@ LADDER_WEAPONS: tuple[Item, ...] = (
         TANK, 8, 350, Stats(strength=18),
         strength=2, damage_min=11, damage_max=14, accuracy=0.4, anticrit=0.4,
     ),
+    # Тяжёлое дробящее зовётся кувалдой, лёгкое — молотом: это правило
+    # имён владельца, и картинка его подтвердила — на ней двуручный
+    # молот с длинным древком. Числа поэтому двуручные: на половину
+    # выше ступени, требование — выносливость, как у прочих кувалд
     _ladder(
-        "pipe_wrench", "Разводной ключ", "🔧", "разводным ключом",
-        TANK, 10, 550, Stats(strength=20),
-        strength=3, damage_min=15, damage_max=19, accuracy=0.5, anticrit=0.5,
+        "pipe_wrench", "Кувалда «Обсидиан»", "🔨", "кувалдой «Обсидиан»",
+        TANK, 10, 550, Stats(endurance=20),
+        strength=4, damage_min=24, damage_max=27, accuracy=0.5, anticrit=0.5,
     ),
     # ---------- колющее: трикстеру ----------
     _ladder(
-        "docker_hook", "Крюк докера", "🪝", "крюком докера",
+        "docker_hook", "Тактический штык-нож", "🔪", "тактическим штык-ножом",
         ROGUE, 10, 550, Stats(intuition=20),
         intuition=3, damage_min=9, damage_max=25, accuracy=0.5, crit=0.42,
     ),

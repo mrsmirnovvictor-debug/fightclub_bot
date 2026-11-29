@@ -177,6 +177,7 @@ HEAVY: frozenset[str] = frozenset(
         # дробящее
         "sledge",
         "bouncer_sledge",
+        "pipe_wrench",
         "set_army_weapon",
         "tank_energy_maul",
         "trickster_energy_staff",
@@ -185,6 +186,7 @@ HEAVY: frozenset[str] = frozenset(
         "set_bouncer_heavy",
         # режущее
         "greatsword",
+        "scimitar",
         "set_hero_weapon",
         "set_mercenary_heavy",
         "set_strangler_heavy",
