@@ -140,6 +140,24 @@
   .edit .moved .was { display: inline; }
   .edit .moved label { color: var(--steel); }
   .tweaked { border-color: var(--steel); }
+  /* Снятое с прилавка — тусклее: оно вне игры, и настраивать его
+     обычно незачем. По кнопке «Снятые» его видно наравне с остальным */
+  .card.gone { opacity: .62; }
+  .card.gone .shot { filter: grayscale(1); }
+
+  /* Кому эта вещь: галочки класса в строку, как чипы */
+  .whom { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .whom span.head { color: var(--muted); font-size: 12px; }
+  .whom label {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 13px; color: var(--fg);
+  }
+  .whom.moved span.head, .whom.moved label { color: var(--steel); }
+  select {
+    font: inherit; font-size: 13.5px;
+    color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px;
+  }
 
   .note { grid-column: 1 / -1; }
   .note label {
@@ -165,14 +183,20 @@
     с названием; кнопка «Нужен арт» оставляет на листе только их, «По наборам»
     перекладывает лист линиями наборов.</p>
   <p class="lede">Числа у каждой вещи правятся прямо здесь: поменянное подсвечивается
-    и помнит, что было. На игру это не влияет — правки живут в этом браузере, и
+    и помнит, что было. Уровень меняется на месте — вещь сразу переезжает на свою
+    ступень и попадает под отбор по уровню; галочками рядом правят, кому эта вещь
+    предназначена. На игру это не влияет — правки живут в этом браузере, и
     кнопка «Скопировать правки» собирает их списком «поле: было → стало», по
     которому их переносят в каталог игры. Пометки про арт — отдельной графой у
     карточки.</p>
+  <p class="lede">Снятое с прилавка на листе тусклое и по умолчанию скрыто: эти вещи
+    вне игры, и настраивать их обычно незачем. Кнопка «Снятые» показывает их
+    наравне с остальным.</p>
   <ul class="tally" id="tally"></ul>
 
   <div class="bar">
     <input type="search" id="find" placeholder="Поиск по названию, набору, классу" autocomplete="off">
+    <select id="level" aria-label="Отбор по уровню"></select>
     <div class="chips" id="chips"></div>
     <button type="button" class="ghost" id="reload">Обновить картинки</button>
     <button type="button" class="ghost" id="copy">Скопировать пометки</button>
@@ -198,8 +222,11 @@
   const notes = new Map();
   const fields = new Map();
   const KINDS = ["Оружие", "Щит", "Огнестрел"];
-  const state = { kind: "", flagged: false, text: "", bySet: false };
+  const state = {
+    kind: "", flagged: false, text: "", bySet: false, gone: false, level: "",
+  };
   let ITEMS = [];
+  let CLASSES = [];
   let stamp = 0;
   let tweakTimer = 0;
 
@@ -234,7 +261,10 @@
   try {
     const kept = JSON.parse(localStorage.getItem(TWEAKS) || "{}");
     Object.entries(kept).forEach(([code, fields]) => {
-      tweaks.set(code, new Map(Object.entries(fields).map(([f, v]) => [f, Number(v)])));
+      // Числа приходят числами, а «кому вещь» — списком кодов классов
+      tweaks.set(code, new Map(Object.entries(fields).map(
+        ([f, v]) => [f, Array.isArray(v) ? v.slice() : Number(v)]
+      )));
     });
   } catch (e) { /* приватное окно */ }
 
@@ -264,6 +294,26 @@
     return fields ? fields.get(field) : undefined;
   }
 
+  // Действующее значение: правка, если она есть, иначе каталог. Уровень
+  // спрашивают и отбор, и заголовок карточки, и порядок внутри группы —
+  // поэтому он живой: поменяли число, и вещь тут же на своей ступени
+  function levelNow(one) {
+    const moved = tweakOf(one.code, "level_required");
+    return moved === undefined ? one.level : moved;
+  }
+
+  function classesNow(one) {
+    const moved = tweakOf(one.code, "for_classes");
+    return moved === undefined ? one.for_classes || [] : moved;
+  }
+
+  function sameClasses(first, second) {
+    if (first.length !== second.length) return false;
+    const left = [...first].sort().join(",");
+    const right = [...second].sort().join(",");
+    return left === right;
+  }
+
   function tweaksText() {
     const lines = [];
     let things = 0;
@@ -280,6 +330,11 @@
           + " → " + fields.get(field.field) + unit
         );
       });
+      if (fields.has("for_classes")) {
+        const was = (one.for_classes || []).join(", ") || "все классы";
+        const now = fields.get("for_classes").join(", ") || "никому";
+        lines.push("  for_classes: " + was + " → " + now);
+      }
     });
     if (!things) return "Правок пока нет.";
     return (
@@ -341,13 +396,53 @@
   });
   chips.appendChild(setChip);
 
+  // Снятое с прилавка по умолчанию не показывается: эти вещи вне игры,
+  // и в настройке характеристик они только мешают. Кнопка возвращает их
+  // на лист — у владельцев они остались, и числа у них свои
+  const goneChip = document.createElement("button");
+  goneChip.type = "button";
+  goneChip.className = "chip";
+  goneChip.textContent = "Снятые";
+  goneChip.setAttribute("aria-pressed", "false");
+  goneChip.addEventListener("click", () => {
+    state.gone = !state.gone;
+    paintChips();
+    render();
+  });
+  chips.appendChild(goneChip);
+
   function paintChips() {
     [...chips.children].forEach((b) => {
       let on = state.kind === b.textContent;
       if (b === flagChip) on = state.flagged;
       if (b === setChip) on = state.bySet;
+      if (b === goneChip) on = state.gone;
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
+  }
+
+  // Отбор по уровню: ступени берутся из самого каталога, а считается
+  // действующий уровень — тот, что стоит в поле после правки
+  const levelBox = document.getElementById("level");
+  levelBox.addEventListener("change", () => {
+    state.level = levelBox.value;
+    render();
+  });
+
+  function fillLevels() {
+    const steps = [...new Set(ITEMS.map((one) => one.level))].sort((a, b) => a - b);
+    levelBox.textContent = "";
+    const any = document.createElement("option");
+    any.value = "";
+    any.textContent = "любой уровень";
+    levelBox.appendChild(any);
+    steps.forEach((step) => {
+      const option = document.createElement("option");
+      option.value = String(step);
+      option.textContent = step + " уровень";
+      levelBox.appendChild(option);
+    });
+    levelBox.value = state.level;
   }
 
   document.getElementById("find").addEventListener("input", (e) => {
@@ -460,7 +555,7 @@
 
   function card(one) {
     const box = document.createElement("article");
-    box.className = "card" + (one.drawn ? " flag" : "");
+    box.className = "card" + (one.drawn ? " flag" : "") + (one.retired ? " gone" : "");
     if ((notes.get(one.code) || "").trim()) box.classList.add("marked");
 
     // Картинка — ссылкой: нажатие открывает файл бакета целиком, в
@@ -504,7 +599,8 @@
     const tags = document.createElement("ul");
     tags.className = "tags";
     tags.appendChild(tag(one.kind));
-    tags.appendChild(tag(one.level + " ур.", "lvl"));
+    const levelTag = tag(levelNow(one) + " ур.", "lvl");
+    tags.appendChild(levelTag);
     if (one.family) tags.appendChild(tag(one.family, "fam"));
     if (one.damage_kind) tags.appendChild(tag(one.damage_kind + " урон"));
     if (one.heavy) tags.appendChild(tag("тяжёлое", "hold"));
@@ -536,14 +632,25 @@
       b.textContent = one.set;
       whose.append(b, " · ");
     }
-    if (one.classes.length) {
-      whose.append("класс ");
+    // Строка «кому» перерисовывается вместе с галочками: число в поле
+    // и подпись под карточкой обязаны говорить одно и то же
+    const whoseTail = document.createElement("span");
+    const paintWhose = () => {
+      whoseTail.textContent = "";
+      const titles = classesNow(one)
+        .map((code) => (CLASSES.find((other) => other.code === code) || {}).title)
+        .filter(Boolean);
+      if (!titles.length) {
+        whoseTail.textContent = "для всех классов";
+        return;
+      }
+      whoseTail.append("класс ");
       const b = document.createElement("b");
-      b.textContent = one.classes.join(", ");
-      whose.append(b);
-    } else {
-      whose.append("для всех классов");
-    }
+      b.textContent = titles.join(", ");
+      whoseTail.append(b);
+    };
+    paintWhose();
+    whose.appendChild(whoseTail);
     body.appendChild(whose);
 
     // Числа правятся здесь же: поле на каждое, подпись сверху, и
@@ -587,13 +694,66 @@
         if (fields.size) tweaks.set(one.code, fields);
         else tweaks.delete(one.code);
         paint();
+        // Уровень виден в шапке карточки, и менять его надо на месте:
+        // число в поле и число в значке обязаны совпадать всегда
+        if (field.field === "level_required") {
+          levelTag.textContent = levelNow(one) + " ур.";
+          levelTag.classList.toggle("moved", tweakOf(one.code, "level_required") !== undefined);
+        }
         clearTimeout(tweakTimer);
         tweakTimer = setTimeout(keepTweaks, 500);
       });
+      if (field.field === "level_required") {
+        // А переезжает вещь, когда поле отпустили: перекладывать лист
+        // на каждую нажатую цифру значило бы отнимать у поля ввод
+        input.addEventListener("change", () => {
+          keepTweaks();
+          render();
+        });
+      }
       cell.append(label, input, was);
       paint();
       edit.appendChild(cell);
     });
+
+    // Кому эта вещь: галочки по классам. Пусто — вещь предлагают всем,
+    // и так в каталоге записаны служебные вещи
+    const whom = document.createElement("div");
+    whom.className = "whom";
+    const head = document.createElement("span");
+    head.className = "head";
+    head.textContent = "Кому:";
+    whom.appendChild(head);
+    const paintWhom = () => {
+      const changed = tweakOf(one.code, "for_classes") !== undefined;
+      whom.classList.toggle("moved", changed);
+      box.classList.toggle("tweaked", Boolean((tweaks.get(one.code) || new Map()).size));
+      paintWhose();
+    };
+    CLASSES.forEach((fclass) => {
+      const label = document.createElement("label");
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.id = "whom-" + one.code + "-" + fclass.code;
+      tick.checked = classesNow(one).includes(fclass.code);
+      tick.addEventListener("change", () => {
+        const now = CLASSES
+          .filter((other) => document.getElementById(
+            "whom-" + one.code + "-" + other.code
+          ).checked)
+          .map((other) => other.code);
+        const fields = tweaks.get(one.code) || new Map();
+        if (sameClasses(now, one.for_classes || [])) fields.delete("for_classes");
+        else fields.set("for_classes", now);
+        if (fields.size) tweaks.set(one.code, fields);
+        else tweaks.delete(one.code);
+        paintWhom();
+        keepTweaks();
+      });
+      label.append(tick, fclass.title);
+      whom.appendChild(label);
+    });
+    paintWhom();
 
     const note = document.createElement("div");
     note.className = "note";
@@ -614,13 +774,15 @@
     note.append(label, area);
     fields.set(one.code, area);
 
-    box.append(pic, body, edit, note);
+    box.append(pic, body, edit, whom, note);
     return box;
   }
 
   function matches(one) {
     if (state.kind && one.kind !== state.kind) return false;
     if (state.flagged && !one.drawn) return false;
+    if (one.retired && !state.gone) return false;
+    if (state.level && String(levelNow(one)) !== state.level) return false;
     if (!state.text) return true;
     const hay = [one.title, one.drawn, one.code, one.set, one.family, one.hold, one.kind]
       .concat(one.classes).join(" ").toLowerCase();
@@ -653,6 +815,9 @@
         : (one.family || one.kind);
       if (!groups.has(head)) groups.set(head, []);
       groups.get(head).push(one);
+    });
+    groups.forEach((rows) => {
+      rows.sort((a, b) => levelNow(a) - levelNow(b) || a.title.localeCompare(b.title));
     });
     groups.forEach((rows, head) => {
       const section = document.createElement("section");
@@ -690,6 +855,7 @@
       ["щиты", COUNTS.shields],
       ["в наборах", COUNTS.in_sets],
       ["нужен арт", COUNTS.drawn_apart],
+      ["снято с прилавка", COUNTS.retired],
     ];
     const moved = tweakCount();
     if (moved) rows.push(["чисел поменяно", moved]);
@@ -719,7 +885,9 @@
     })
     .then((data) => {
       ITEMS = data.items || [];
+      CLASSES = data.classes || [];
       tally(data.counts || {});
+      fillLevels();
       render();
     })
     .catch((err) => {

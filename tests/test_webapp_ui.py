@@ -1854,7 +1854,16 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
         await page.wait_for_selector(".card")
 
-        assert await page.locator(".card").count() == 116
+        assert await page.locator(".card").count() == 100
+        # Снятое с прилавка по умолчанию не показывается: шестнадцать
+        # вещей ушли из игры, и в настройке характеристик они мешают
+        assert await page.locator(".card.gone").count() == 0
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card.gone").count() == 16
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+
         # Лист начинается с каталога, а не с недостач: первый вид по
         # правилам — колющее, и первой стоит его младшая вещь
         # Заголовки групп набраны прописными в вёрстке, поэтому сверяем
@@ -1876,7 +1885,7 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         assert "дубинка" in (await page.locator(".card").inner_text()).lower()
         await page.get_by_role("button", name="Нужен арт").click()
         await page.wait_for_timeout(120)
-        assert await page.locator(".card").count() == 116
+        assert await page.locator(".card").count() == 100
         # А линию набора видно по второму переключателю
         await page.get_by_role("button", name="По наборам").click()
         await page.wait_for_timeout(120)
@@ -1887,7 +1896,7 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         await page.get_by_role("button", name="По наборам").click()
         await page.wait_for_timeout(120)
         tally = await page.locator("#tally").inner_text()
-        assert "116" in tally and "93" in tally
+        assert "116" in tally and "93" in tally and "16 снято с прилавка" in tally
 
         # Пометка остаётся в браузере: сервер её не хранит
         await page.locator(".card textarea").first.fill("проверка пометки")
@@ -19998,6 +20007,84 @@ async def test_the_sheet_lets_the_owner_change_any_number(server):
         await page.locator("#edit-set_hero_weapon-damage_min").fill("26")
         await page.wait_for_timeout(700)
         assert "поменяно" not in await page.locator("#tally").inner_text()
+        assert "Правок пока нет" in await page.evaluate("() => window.arsenalTweaks()")
+        await browser.close()
+
+
+async def test_the_sheet_moves_a_thing_to_its_new_level_at_once(server):
+    """Уровень меняется на месте: значок, отбор и порядок идут за полем.
+
+    Настройка уровней тем и живёт: поменял число — и видно, с чем вещь
+    встала рядом. Если бы значок в шапке показывал каталожный уровень, а
+    поле новый, лист врал бы прямо на себе.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Отбор по уровню: кортик стоит на четвёртом
+        await page.select_option("#level", "4")
+        await page.wait_for_timeout(150)
+        shown = await page.locator(".card .name").all_inner_texts()
+        assert "Кортик" in shown, shown
+        assert all("ур." not in one for one in shown)
+
+        # Переносим его на пятый — и он уходит из отбора четвёртого
+        field = page.locator("#edit-dirk-level_required")
+        await field.fill("5")
+        await field.dispatch_event("change")
+        await page.wait_for_timeout(250)
+        assert "Кортик" not in await page.locator(".card .name").all_inner_texts()
+
+        await page.select_option("#level", "5")
+        await page.wait_for_timeout(150)
+        card = page.locator(".card", has=page.get_by_text("Кортик", exact=True))
+        assert await card.count() == 1
+        assert "5 ур." in await card.inner_text()
+        assert "level_required: 4 → 5" in await page.evaluate(
+            "() => window.arsenalTweaks()"
+        )
+        await browser.close()
+
+
+async def test_the_sheet_changes_whom_a_weapon_is_meant_for(server):
+    """Кому вещь предназначена — тоже правка, галочками по классам.
+
+    Это та же настройка, что и числа: класс у вещи решает, кому её
+    советуют и кого ею одевают, и менять его на листе надо так же
+    просто. Выгрузка называет классы кодами, как в каталоге.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Бита предложена одному танку
+        tank = page.locator("#whom-bat-tank")
+        await tank.scroll_into_view_if_needed()
+        assert await tank.is_checked()
+        assert not await page.locator("#whom-bat-warrior").is_checked()
+
+        # Добавляем воина — и строка под карточкой говорит об этом сразу
+        await page.locator("#whom-bat-warrior").check()
+        await page.wait_for_timeout(250)
+        card = page.locator(".card", has=page.locator("#whom-bat-tank"))
+        assert "Воин" in await card.locator(".whose").inner_text()
+        out = await page.evaluate("() => window.arsenalTweaks()")
+        assert "for_classes: tank → warrior, tank" in out, out
+
+        # Снятая галочка возвращает всё как было, и правка уходит
+        await page.locator("#whom-bat-warrior").uncheck()
+        await page.wait_for_timeout(250)
         assert "Правок пока нет" in await page.evaluate("() => window.arsenalTweaks()")
         await browser.close()
 

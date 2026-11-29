@@ -133,6 +133,9 @@ def item_row(item: Item) -> dict:
             for code in item.for_classes
             if code in FIGHTER_CLASSES
         ],
+        # Коды классов — для правки: на листе их переключают галочками,
+        # и в выгрузку они идут кодами, как в каталоге
+        "for_classes": [code for code in item.for_classes if code in FIGHTER_CLASSES],
         "requires": {
             stat.title: item.requires.get(stat)
             for stat in ALL_STATS
@@ -219,12 +222,19 @@ def arsenal_payload() -> dict:
     )
     return {
         "items": rows,
+        # Классы — списком, а не по вещам: лист рисует ими галочки «кому
+        # эта вещь», и порядок у них один на всё
+        "classes": [
+            {"code": code, "title": fclass.title}
+            for code, fclass in FIGHTER_CLASSES.items()
+        ],
         "counts": {
             "all": len(rows),
             "weapons": sum(1 for row in rows if row["kind"] == "Оружие"),
             "shields": sum(1 for row in rows if row["kind"] == "Щит"),
             "in_sets": sum(1 for row in rows if row["set"]),
             "drawn_apart": sum(1 for row in rows if row["drawn"]),
+            "retired": sum(1 for row in rows if row["retired"]),
         },
     }
 
