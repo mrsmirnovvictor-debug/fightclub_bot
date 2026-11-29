@@ -1278,7 +1278,9 @@ async def test_the_weapon_shop_holds_only_what_you_hold(weapon_page):
 
     titles = await visible_titles(weapon_page)
     assert "Кастет" in titles  # открыто по уровню
-    assert "Бита" not in titles  # закрыто, лежит под кнопкой
+    # Закрытое лежит под кнопкой. Биту сюда больше не возьмёшь: владелец
+    # увёл её на четвёртую ступень, и бойцу пятого уровня она открыта
+    assert "Уличный топор" not in titles
     assert "Билет в казино" in titles
 
 
@@ -1815,7 +1817,7 @@ async def test_locked_goods_stay_folded_at_the_end_of_the_shelf(weapon_page):
     """Закрытое по уровню видно только под кнопкой — это не фильтр, а раскладка."""
     titles = await visible_titles(weapon_page)
     assert "Кастет" in titles  # открыто по уровню
-    assert "Бита" not in titles  # закрыто
+    assert "Уличный топор" not in titles  # закрыто, шестая ступень
 
     text = await weapon_page.locator("#shop-list").inner_text()
     assert "Показать закрытые" in text
@@ -8539,7 +8541,7 @@ async def test_the_master_burns_and_leaves_a_star(server):
 
 
 async def test_the_bag_shows_what_the_master_added(server):
-    """В рюкзаке рядом с итогом стоит прибавка мастера: «12–16 (+5)».
+    """В рюкзаке рядом с итогом стоит прибавка мастера: «10–14 (+5)».
 
     Число в строке уже посчитано с модификацией, и без подписи заточенную
     биту не отличить от той, что такой и продавалась.
@@ -8561,7 +8563,7 @@ async def test_the_bag_shows_what_the_master_added(server):
         said = await damage.inner_text()
         # сначала итог, потом прибавка мастера, и только потом — что из
         # этого выйдет в руках класса: три числа, и каждое о своём
-        assert said == "👊 Урон: " + bat.real.describe_damage() + " (+5) (у воина 11–14)"
+        assert said == "👊 Урон: " + bat.real.describe_damage() + " (+5) (у воина 9–13)"
         assert await damage.locator(".gain-plus").inner_text() == " (+5)"
         await browser.close()
 
@@ -13060,9 +13062,9 @@ async def test_the_set_line_stands_under_the_weapon_and_turns_green(server):
         assert "Вышибала" in text and "120%" in text and "135%" in text
         assert "strong" in (await line.get_attribute("class"))
         # И числа в карточке — те, с которыми оружие работает на бойце:
-        # 19–23 из лавки на четырёх вещах превращаются в 23–28
+        # 14–16 из лавки на четырёх вещах превращаются в 17–19
         gains = await page.locator("#sheet .thing-gain").inner_text()
-        assert "23–28" in gains and "19–23" not in gains
+        assert "17–19" in gains and "14–16" not in gains
         await page.locator("#sheet-close").click()
 
         # А кинжал чужого набора лежит в рюкзаке один — строка серая
@@ -19723,8 +19725,8 @@ async def test_the_carousel_stands_above_the_tables(server, db):
         await browser.close()
 
 
-async def test_the_belt_runs_and_the_roll_costs_two_fifty(server, db):
-    """Лента едет, в рамке только она, ролл стоит 250."""
+async def test_the_belt_runs_and_the_roll_costs_four_hundred(server, db):
+    """Лента едет, в рамке только она, ролл стоит 400."""
     from bot.game.carousel import prizes
 
     card = build_card(make_player("casino"), TOKEN, viewer_id=42)
@@ -19759,7 +19761,7 @@ async def test_the_belt_runs_and_the_roll_costs_two_fifty(server, db):
         assert tall <= 24, f"рамка выше ленты на {tall} точек"
 
         said = await page.locator(".casino-actions").inner_text()
-        assert "Ролл за 250" in said
+        assert "Ролл за 400" in said
         await browser.close()
 
 
@@ -19935,7 +19937,7 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
             belt.children[half].offsetLeft - belt.children[0].offsetLeft;
           const step =
             belt.children[1].offsetLeft - belt.children[0].offsetLeft;
-          const far = wide * CASINO_BELT_ROUNDS;
+          const far = wide * CASINO_BELT_PATH / half;
           // Сколько предметов осталось пройти, когда до остановки
           // остаётся столько-то секунд
           const left = (tail) =>
@@ -19946,11 +19948,11 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
           };
         }""", SPIN_SECONDS)
 
-        # За последние две с половиной секунды — горсть предметов.
-        # Полоса широкая не от небрежности: путь ленты считается в
-        # копиях товара, а хвост — в предметах, и каждая новая вещь на
-        # прилавке удлиняет хвост. Станет тесно и здесь — считать путь
-        # надо будет предметами, а не копиями
+        # За последние две с половиной секунды — горсть предметов. Это
+        # и держит путь, заданный предметами, а не копиями товара: пока
+        # он считался копиями, барабан из девятнадцати призов подползал
+        # к метке втрое быстрее барабана из тридцати трёх, и хвост
+        # таял вместе со списком призов
         assert 5 <= drum["tail25"] <= 8, drum
         # И к концу всё медленнее: последняя секунда — пара предметов
         assert drum["tail15"] < drum["tail25"], drum
@@ -19982,16 +19984,16 @@ async def test_the_sheet_lets_the_owner_change_any_number(server):
         await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
         await page.wait_for_selector(".card")
 
-        # Урон секиры героя: в каталоге 26–38
+        # Урон секиры героя: в каталоге 18–27
         field = page.locator("#edit-set_hero_weapon-damage_min")
         await field.scroll_into_view_if_needed()
-        assert await field.input_value() == "26"
+        assert await field.input_value() == "18"
         await field.fill("30")
         await page.wait_for_timeout(700)
 
         cell = page.locator("#edit-set_hero_weapon-damage_min").locator("..")
         assert "moved" in (await cell.get_attribute("class") or ""), "правка не видна"
-        assert "было 26" in await cell.inner_text()
+        assert "было 18" in await cell.inner_text()
         assert "1 чисел поменяно" in await page.locator("#tally").inner_text()
 
         # Перезагрузка её не теряет: правки лежат в браузере
@@ -20001,10 +20003,10 @@ async def test_the_sheet_lets_the_owner_change_any_number(server):
 
         # Выгрузка называет поле по-каталожному
         out = await page.evaluate("() => window.arsenalTweaks()")
-        assert "set_hero_weapon" in out and "damage_min: 26 → 30" in out, out
+        assert "set_hero_weapon" in out and "damage_min: 18 → 30" in out, out
 
         # Возврат к прежнему числу правкой не считается
-        await page.locator("#edit-set_hero_weapon-damage_min").fill("26")
+        await page.locator("#edit-set_hero_weapon-damage_min").fill("18")
         await page.wait_for_timeout(700)
         assert "поменяно" not in await page.locator("#tally").inner_text()
         assert "Правок пока нет" in await page.evaluate("() => window.arsenalTweaks()")
@@ -20027,23 +20029,24 @@ async def test_the_sheet_moves_a_thing_to_its_new_level_at_once(server):
         await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
         await page.wait_for_selector(".card")
 
-        # Отбор по уровню: кортик стоит на четвёртом
+        # Отбор по уровню: тесак стоит на четвёртом (кортик владелец
+        # перенёс на первый, и для этой проверки он больше не годится)
         await page.select_option("#level", "4")
         await page.wait_for_timeout(150)
         shown = await page.locator(".card .name").all_inner_texts()
-        assert "Кортик" in shown, shown
+        assert "Тесак" in shown, shown
         assert all("ур." not in one for one in shown)
 
         # Переносим его на пятый — и он уходит из отбора четвёртого
-        field = page.locator("#edit-dirk-level_required")
+        field = page.locator("#edit-cleaver-level_required")
         await field.fill("5")
         await field.dispatch_event("change")
         await page.wait_for_timeout(250)
-        assert "Кортик" not in await page.locator(".card .name").all_inner_texts()
+        assert "Тесак" not in await page.locator(".card .name").all_inner_texts()
 
         await page.select_option("#level", "5")
         await page.wait_for_timeout(150)
-        card = page.locator(".card", has=page.get_by_text("Кортик", exact=True))
+        card = page.locator(".card", has=page.get_by_text("Тесак", exact=True))
         assert await card.count() == 1
         assert "5 ур." in await card.inner_text()
         assert "level_required: 4 → 5" in await page.evaluate(
@@ -20250,7 +20253,7 @@ async def test_the_spinning_drum_hides_the_prize(server, db):
         # то минус. Сколько она проходит под конец, считает
         # `test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end`
         assert await page.evaluate("() => !!casinoBeltSpin"), "барабан стоит"
-        assert not await page.get_by_text("Ролл за 250").is_enabled()
+        assert not await page.get_by_text("Ролл за 400").is_enabled()
         await browser.close()
 
 

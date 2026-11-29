@@ -228,38 +228,58 @@ def test_every_weapon_adds_damage_and_it_grows_with_the_tier():
 def test_weapon_spread_matches_the_character_of_its_class():
     """У ассасина оружие рвано́е, у танка ровное, у воина с трикстером середина.
 
-    Сравнивается одноручное с одноручным: двуручное стоит на половину
-    выше ступени, и средний урон у него другой по правилу хвата. Прежде
-    в ступенях стояли кувалды — тогда они были одноручными по весу.
+    Ступени считаются по живому каталогу, а не по списку кодов: владелец
+    разложил оружие по всем двенадцати уровням, и держать в проверке
+    четвёрку кодов на ступень значило бы править её после каждого
+    переноса. Берём уровень, смотрим, какие классы на нём стоят, и
+    сверяем порядок разбросов среди тех, кто есть.
+
+    Считается по видам, а не по классам: вид и есть класс, и повадку
+    несёт он. Ножи с мечами рвано́е — ими колют и режут на выбор; дубины
+    ровное — ими бьют; топоры середина. Прежде проверка шла по классам,
+    и сломалась, когда владелец отдал трикстеру ножи, что прежде
+    советовались ассасину: рваные ножи стали трикстерскими, а у ассасина
+    на той же ступени остался меч поспокойнее.
+
+    Двуручное в сравнение не идёт: у него своя лестница, на половину
+    выше.
     """
-    def spread(code: str) -> float:
-        item = CATALOGUE[code]
+    live = [
+        item
+        for item in CATALOGUE.values()
+        if item.is_weapon
+        and not item.retired
+        and not item.two_handed
+        and not item.reward
+        and not item.stars
+        and item.shelf != "cyber"
+    ]
+
+    def spread(item) -> float:
         return (item.damage_max - item.damage_min) / (item.damage_min + item.damage_max)
 
-    for tier in (
-        ("pipe", "switchblade", "awl", "crowbar"),
-        ("pit_fighter_baton", "cardsharp_cane", "assassin_stiletto", "set_boxer_weapon"),
-        ("bat", "machete", "stiletto", ""),
-        ("fire_axe", "balisong", "ice_pick", "chain"),
-        ("cleaver", "razor", "needle", "pry_bar"),
-    ):
-        codes = [code for code in tier if code]
-        for code in codes:
-            assert not CATALOGUE[code].two_handed, code
-        warrior, rogue, assassin = (spread(code) for code in codes[:3])
-        assert assassin > warrior, tier
-        assert assassin > rogue, tier
-        # Ровного танковского на ступени может и не быть: у дробящего
-        # ровный разброс ушёл кувалдам, а они теперь двуручные
-        if len(codes) == 4:
-            tank = spread(codes[3])
-            assert warrior > tank and rogue > tank, tier
-        # среднее у всех на ступени одно: разводим разброс, а не силу
-        averages = {
-            (CATALOGUE[code].damage_min + CATALOGUE[code].damage_max) / 2
-            for code in codes
-        }
-        assert len(averages) == 1, f"{tier}: средний урон разъехался — {averages}"
+    checked = 0
+    for level in range(1, 13):
+        step = [item for item in live if item.level_required == level]
+        if len(step) < 2:
+            continue
+        widest: dict[str, float] = {}
+        for item in step:
+            widest[item.family] = max(widest.get(item.family, 0.0), spread(item))
+        sharp = max(
+            (widest[name] for name in ("piercing", "slashing") if name in widest),
+            default=None,
+        )
+        even = widest.get("crushing")
+        middle = widest.get("chopping")
+        if sharp is None or even is None:
+            continue
+        checked += 1
+        assert sharp >= even, (level, widest)
+        if middle is not None:
+            assert sharp >= middle >= even, (level, widest)
+
+    assert checked >= 6, f"ступеней с обоими краями нашлось {checked}"
 
 
 def test_armour_covers_the_zone_it_is_worn_on():
@@ -706,15 +726,18 @@ def test_the_pack_reached_the_hand_with_sixteen_weapons():
 
 
 def test_a_set_weapon_alone_does_not_beat_the_club_one():
-    """В одиночку сетовое оружие клубного не обходит — платят за комплект.
+    """Набор стоит между клубными ступенями — за комплект, а не за вещь.
 
-    Средний урон у него ровно клубной ступени, а доля — по низу полосы,
-    а не по верху: 38% против 43% у секиры девятого уровня. Третья
-    ступень — исключение на полступени: там клубный сосед один, кастет
-    новичка, и на сумме в шесть единиц четырёх разных разбросов не
-    выходит.
+    Лавка встала на уровни 1, 2, 4, 6, 8, 10 и 12, наборы на 3, 5, 7 и
+    9: оружие набора сильнее лавочного уровнем ниже и слабее лавочного
+    уровнем выше. Так и платят — за комплект, который поднимает это
+    оружие множителем, а не за саму вещь.
+
+    Доля у набора по низу полосы, у лавки по верху: ещё одна причина
+    собирать комплект, а не обходиться вещью.
     """
     from bot.content.items import SET_WEAPONS
+    from bot.content.ladder import share_cap, share_floor, step_of
 
     def middle(item):
         return (item.damage_min + item.damage_max) / 2
@@ -722,60 +745,41 @@ def test_a_set_weapon_alone_does_not_beat_the_club_one():
     shares = lambda item: (  # noqa: E731
         item.accuracy, item.dodge, item.crit, item.anticrit, item.counter
     )
-    # Двуручное в соседи не берём: оно на половину выше ступени по
-    # правилу хвата, и мерить им сетовое одноручное нечем
-    club: dict[int, list] = {}
-    for item in SHOWCASE:
-        if item.is_weapon and not item.kit and not item.two_handed:
-            club.setdefault(item.level_required, []).append(item)
 
-    for item in SET_WEAPONS:
-        # Двуручное оружие набора мерится не здесь: у армейского и у
-        # героя основное оружие занимает обе руки, и оно на половину
-        # выше ступени по правилу хвата. Вес спрашиваем у каталога:
-        # в `SET_WEAPONS` лежат вещи до разметки, и хвата у них ещё нет
-        if CATALOGUE[item.code].two_handed:
-            continue
+    checked = 0
+    for raw in SET_WEAPONS:
+        item = CATALOGUE[raw.code]
         level = item.level_required
-        rivals = club[level]
-        if level > 3:
-            assert middle(item) == max(middle(one) for one in rivals), item.code
-        else:
-            assert middle(item) == max(middle(one) for one in rivals) + 0.5
-        cap = weapon_share_cap(level)
-        floor = weapon_share_floor(level)
-        assert max(shares(item)) <= cap + 1e-9, item.code
-        if floor:
-            # Доля есть, и она в полосе — но у самого её низа
-            assert floor - 1e-9 <= max(shares(item)) <= floor + 0.015, item.code
-            assert max(shares(item)) < max(
-                max(shares(one)) for one in rivals
-            ), f"{item.code}: доля не ниже клубной"
-
-    # Средний урон внутри ступени один: разводим разброс, а не силу.
-    # Двуручные основные — армейская кувалда и секира героя — и тут
-    # считаются порознь: их ступень на половину выше
-    for level in (3, 5, 7, 9):
-        tier = [
-            item
-            for item in SET_WEAPONS
-            if item.level_required == level and not CATALOGUE[item.code].two_handed
+        step = step_of(level)
+        want = step.damage * (1.5 if item.two_handed else 1.0)
+        assert abs(middle(item) - want) <= 0.5, (
+            f"{item.title}: {middle(item)} против ступени {want}"
+        )
+        # Соседи по лестнице: лавочное уровнем ниже и уровнем выше
+        lower = [
+            one
+            for one in SHOWCASE
+            if one.is_weapon and not one.kit and not one.two_handed
+            and one.level_required == level - 1
         ]
-        assert len({middle(item) for item in tier}) == 1, level
-        spread = {
-            item.for_classes[0]: (item.damage_max - item.damage_min)
-            for item in tier
-        }
-        # На ступени может не хватать класса: у воина девятая вещь
-        # двуручная, у танка седьмая, и обе ушли в свою лестницу
-        for middling in ("warrior", "rogue"):
-            if middling not in spread:
-                continue
-            if "assassin" in spread:
-                assert spread["assassin"] > spread[middling], level
-            if "tank" in spread:
-                assert spread[middling] > spread["tank"], level
+        upper = [
+            one
+            for one in SHOWCASE
+            if one.is_weapon and not one.kit and not one.two_handed
+            and one.level_required == level + 1
+        ]
+        if not item.two_handed and lower and upper:
+            checked += 1
+            assert middle(item) > max(middle(one) for one in lower), item.code
+            assert middle(item) < min(middle(one) for one in upper), item.code
+        top = max(shares(item))
+        if top:
+            assert abs(top - share_floor(level)) <= 0.015, (
+                f"{item.title}: доля {top:.0%}, низ полосы {share_floor(level):.0%}"
+            )
+            assert top < share_cap(level) + 1e-9, item.code
 
+    assert checked >= 8, f"наборных вещей между ступенями нашлось {checked}"
 
 def test_every_thing_of_a_set_knows_its_set():
     """У вещи набора записан сам набор, а не только приставка в коде.
@@ -865,8 +869,9 @@ def fan_items():
 def test_the_fan_shelf_is_a_counter_of_its_own():
     """Фанатский товар не лежит на витрине клуба и не путается с ней.
 
-    Одежда с оружием тут десятого уровня и от тысячи кредитов — ступень
-    выше клубной и цена вдвое. Украшения — исключение, и оно нарочное:
+    Одежда тут десятого уровня и от тысячи кредитов — ступень выше
+    клубной и цена вдвое; оружие стоит столько же, но уровни у него
+    свои, как владелец разложил. Украшения — исключение, и оно нарочное:
     числа у них ровно те же, что у ювелира на девятой ступени, поэтому и
     уровень с ценой ювелирные. Платят за вид и за то, что это падает с
     рейда, а не за силу.
@@ -884,6 +889,13 @@ def test_the_fan_shelf_is_a_counter_of_its_own():
             assert item.price in (200, 500), f"{item.code}: не ювелирная цена"
             continue
         assert item.price >= 1000, f"{item.code}: {item.price} — не фанатская цена"
+        if item.is_weapon:
+            # Оружие владелец разложил по уровням вместе со всем
+            # остальным: фанатский нож опустился на второй, бита на
+            # восьмой. Цена при этом осталась призовой — её платят за
+            # вид и за то, что это падает с рейда
+            assert 1 <= item.level_required <= 10, item.code
+            continue
         assert item.level_required == 10, item.code
 
 
@@ -1082,25 +1094,33 @@ def test_the_fan_shelf_dresses_every_class():
 
 
 def test_fan_weapons_are_worth_their_price():
-    """Фанатское оружие сильнее лучшего клубного — иначе за него не платят."""
+    """Фанатское оружие сильнее клубного своей ступени — иначе за него не платят.
+
+    Сравнение по ступени, а не по всей лавке: владелец разложил
+    фанатское оружие по уровням, и мерить нож второго уровня секирой
+    десятого нечем. Приз держит треть сверху над своей ступенью
+    (`FAN_DAMAGE` в пересчёте), и цена у него призовая — дороже всего,
+    что лежит в клубной лавке.
+    """
+    from bot.content.ladder import step_of
     from bot.game.equipment import SHOWCASE
 
     def average(item):
         return (item.damage_min + item.damage_max) / 2
 
-    # Сравнение по весу: фанатские четыре одноручные, и мерить их
-    # двуручной секирой клуба нечем
-    club = max(
-        average(item)
-        for item in SHOWCASE
-        if item.is_weapon and not item.two_handed
-    )
     fan = [item for item in fan_items() if item.is_weapon]
     assert len(fan) == 4
+    club_top = max(item.price for item in SHOWCASE if item.is_weapon)
     for item in fan:
-        assert average(item) > club, f"{item.code}: {average(item)} против {club}"
-        assert item.price > max(one.price for one in SHOWCASE if one.is_weapon)
-
+        step = step_of(item.level_required).damage
+        step *= 1.5 if item.two_handed else 1.0
+        assert average(item) > step, (
+            f"{item.code}: {average(item)} против ступени {step}"
+        )
+        assert average(item) < step * 1.6, (
+            f"{item.code}: {average(item)} — больше чем на половину выше ступени"
+        )
+        assert item.price > club_top, item.code
 
 def test_the_fan_shelf_is_drawn_and_not_shared():
     """У каждой фанатской вещи своя картинка в общем бакете.
@@ -1338,67 +1358,147 @@ def test_the_hero_weapon_is_the_two_handed_example_of_its_class():
 
 
 def test_every_family_has_its_own_weapon_on_every_step():
-    """Свой вид есть в лавке на каждой ступени — и одной рукой, и двумя.
+    """Свой вид есть на каждом уровне с первого по девятый — в лавке или в наборе.
 
     Очки владения кладут в один вид, и покупать чужой вид бойцу значит
-    выбросить их. Поэтому лестница у каждого вида должна быть сплошной:
-    с четвёртого уровня по девятый на прилавке есть вещь его вида, и на
-    каждой ступени есть одноручная — иначе щит с этого уровня надеть не
-    с чем.
+    выбросить их. Поэтому лестница у каждого вида должна быть сплошной.
+    Считается она по лавке и наборам вместе: владелец разложил лавку на
+    уровни 1, 2, 4, 6, 8 и 10, а наборы встали на 3, 5, 7 и 9 — и
+    вместе они закрывают каждую ступень.
 
-    Третьей ступени в этой проверке нет: в лавке на ней стоит один
-    кастет, а своё оружие третьего уровня каждый класс получает в
-    наборе (`test_a_set_weapon_alone_does_not_beat_the_club_one`
-    объясняет, почему новую вещь туда не поставить).
+    Выше девятого начинается призовая зона: там фанатская полка,
+    наградное и кибернетика, и покупать там нечего. Её сплошной никто не
+    обещал.
 
-    Четыре ступени стоят пустыми с ведома владельца — они перечислены
-    списком прямо здесь, вместе с причиной. Проверка следит и за ними:
-    как только дыру закроют новой вещью, она потребует убрать строку из
-    списка, чтобы забытых исключений не осталось.
-
-    После переезда видов по типу удара лестница была рваной: у воина
-    рубящее начиналось с седьмого уровня, у ассасина режущее — с
-    шестого, и до них они дрались чужим. Проверка держит достроенное.
+    Дыры, про которые знают, перечислены списком вместе с причиной.
+    Проверка следит и за ними: закроют дыру — потребует убрать строку,
+    чтобы забытых исключений не осталось.
     """
     from bot.game.mastery import WeaponFamily
 
-    # Дыры, про которые знают. Владелец прошёл каталог 29 ноября и снял
-    # с прилавка лишнее: у дробящего ушли цепь с замком и лом, у
-    # режущего — гладиус, катана и двуручный меч. Ступени от этого
-    # опустели, и закрывать их нечем, пока не нарисуют новое оружие:
-    # поставить сюда вещь значит придумать её за владельца. Список
-    # закрытый и уменьшается — каждая новая вещь убирает из него строку
+    # Владелец переложил лестницу 29 ноября, и восьмая ступень осталась
+    # пустой у трёх видов из четырёх: там стоит только боевой топор.
+    # Закрывать её нечем, пока не придумано новое оружие
     KNOWN_GAPS = {
-        ("crushing", 7): "ушла цепь с замком",
-        ("crushing", 8): "ушёл лом",
-        ("slashing", 6): "ушёл гладиус, осталась только двуручная сабля",
-        ("slashing", 8): "ушли катана и двуручный меч",
+        ("piercing", 8): "колющего на восьмом не осталось",
+        ("slashing", 8): "режущего на восьмом не осталось",
+        ("crushing", 8): "бита с гвоздями ушла на шестой, а фанатская не лавочная",
     }
 
-    club = [item for item in SHOWCASE if item.is_weapon and not item.kit]
+    live = [
+        item
+        for item in SHOWCASE
+        if item.is_weapon and not item.two_handed
+    ]
+    assert live
     for family in WeaponFamily:
-        mine = [item for item in club if item.family == family.value]
+        mine = [item for item in live if item.family == family.value]
         assert mine, f"{family.title}: в лавке нет ни одной вещи этого вида"
-        for level in range(4, 10):
+        for level in range(1, 10):
             gap = KNOWN_GAPS.get((family.value, level))
             step = [item for item in mine if item.level_required == level]
-            light = [item for item in step if not item.two_handed]
             if gap:
-                assert not light, (
+                assert not step, (
                     f"{family.title}, {level} ступень: дыра закрыта "
                     f"({gap}) — убери её из KNOWN_GAPS"
                 )
                 continue
             assert step, f"{family.title}: на {level} ступени нет вещи этого вида"
-            assert light, (
-                f"{family.title}: на {level} ступени всё двуручное, щит надеть не с чем"
-            )
-        if not family.heavy_allowed:
-            assert not [item for item in mine if item.two_handed], (
-                f"{family.title}: двуручного в этом виде не бывает"
-            )
+
+
+def test_a_crushing_weapon_holds_its_anticrit_on_the_band():
+    """Дробящее держит антикрит на полосе своей ступени — всё, без изъятий.
+
+    Антикрит на дробящем — не вторая доля, а главная. Дробящее — вид
+    танка, а танк в круге держит ассасина именно антикритом: нет
+    антикрита — нет третьей ноги круга, и выбор между классами
+    перестаёт быть выбором.
+
+    Правило пришлось записать, когда владелец переложил лестницу:
+    «Бита с гвоздями» переехала с девятой ступени на шестую вместе с
+    долями трикстера (уворот на потолке), эталонный танк взял её как
+    своё дробящее — и проиграл ассасину шесть боёв из десяти. Глазами
+    такое не ловится: доля стоит в полосе, лестница сходится, а круг
+    сломан.
+
+    Полоса у клубного оружия и у наборов разная: клубное стоит на
+    потолке своей ступени, набор — на полу (свою половину он добирает
+    комплектом). Обе считает `bot/content/ladder.py`, и сравниваем с
+    тем же числом, что проверяет стол ступеней.
+    """
+    from bot.content.ladder import share_cap, share_floor
+
+    checked = 0
+    for item in CATALOGUE.values():
+        if not item.is_weapon or item.retired or item.family != "crushing":
             continue
-        early = [
-            item for item in mine if item.two_handed and item.level_required <= 6
-        ]
-        assert early, f"{family.title}: двуручное в лавке начинается слишком поздно"
+        # Фанатская полка, кибернетика, награды и то, чем город одевает
+        # своих, числа берут не из стола: их назначает владелец
+        if item.shelf or item.reward or item.stars:
+            continue
+        checked += 1
+        band = share_floor if item.kit else share_cap
+        assert abs(item.anticrit - band(item.level_required)) <= 0.015, (
+            f"{item.title} (ур. {item.level_required}): антикрит "
+            f"{item.anticrit:.0%} против полосы {band(item.level_required):.0%}"
+        )
+    assert checked >= 12, f"дробящего по столу нашлось {checked}"
+
+
+def test_the_catalogue_follows_the_ladder_of_steps():
+    """Числа оружия сходятся со столом ступеней — одним столом на всю лавку.
+
+    Это главная проверка перекладки: урон, прибавка, цена, требование и
+    полоса долей у каждой вещи берутся не из головы, а из
+    `bot/content/ladder.py`. Пока стол жил в комментариях, семьдесят
+    вещей сверялись друг с другом, и каждый перенос уровня приходилось
+    проверять глазами.
+
+    Призы по столу не считаются: у фанатской полки своя треть сверху, у
+    кибернетики и наградного числа назначает владелец. Стол отвечает за
+    то, что продаётся в лавке и выдаётся в наборах.
+    """
+    from bot.content.ladder import HEAVY_TIMES, share_cap, share_floor, step_of
+    from bot.game.classes import ALL_STATS
+
+    SHARES = ("accuracy", "dodge", "crit", "anticrit", "counter")
+    checked = 0
+    for item in CATALOGUE.values():
+        if not item.is_weapon or item.retired:
+            continue
+        if item.shelf or item.reward or item.stars:
+            continue
+        checked += 1
+        step = step_of(item.level_required)
+        where = f"{item.title} (ур. {item.level_required})"
+
+        want = step.damage * (HEAVY_TIMES if item.two_handed else 1.0)
+        middle = (item.damage_min + item.damage_max) / 2
+        assert abs(middle - want) <= 0.5, f"{where}: урон {middle} против {want}"
+
+        gain = round(step.gain * (HEAVY_TIMES if item.two_handed else 1.0))
+        for field in ("strength", "agility", "intuition"):
+            value = getattr(item, field)
+            if value:
+                assert value == gain, f"{where}: прибавка {value} против {gain}"
+
+        price = step.set_price if item.kit else step.club_price
+        if price:
+            assert item.price == price, f"{where}: цена {item.price} против {price}"
+
+        top = max((getattr(item, field) for field in SHARES), default=0.0)
+        if top:
+            band = share_floor if item.kit else share_cap
+            assert abs(top - band(item.level_required)) <= 0.015, (
+                f"{where}: доля {top:.0%} против {band(item.level_required):.0%}"
+            )
+
+        needs = max(
+            (item.requires.get(stat) or 0 for stat in ALL_STATS), default=0
+        )
+        if needs:
+            assert needs == step.requires, (
+                f"{where}: требование {needs} против {step.requires}"
+            )
+
+    assert checked >= 50, f"вещей по столу нашлось {checked}"

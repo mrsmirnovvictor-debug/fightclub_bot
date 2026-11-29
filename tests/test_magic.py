@@ -79,8 +79,15 @@ def headers(user_id: int = 42) -> dict:
 
 
 def test_the_lightsaber_is_exactly_what_was_ordered():
+    """Числа меча — те, что заказал владелец, до единого.
+
+    Уровень у него первый: за звёзды его берут с первого дня, и
+    лестница ступеней ему не указ — поэтому меч и стоит в стороне от
+    стола ступеней (`bot/content/ladder.py`), как всякая вещь за
+    звёзды.
+    """
     assert SABER.stars == 250 and SABER.price == 0
-    assert SABER.level_required == 2
+    assert SABER.level_required == 1
     assert SABER.requires.strength == 10
     assert (SABER.damage_min, SABER.damage_max) == (7, 15)
     assert SABER.intuition == 5

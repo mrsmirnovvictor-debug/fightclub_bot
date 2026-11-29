@@ -1051,18 +1051,23 @@ def test_the_boss_carries_his_own_hammer():
 def test_the_hammer_sits_on_the_tenth_rung_of_the_ladder():
     """Числа кувалды — десятой ступени, а не выдуманные.
 
-    У танкового оружия лестница ровная: точность и антикрит растут по 0.07
-    за ступень. Кувалда, выпавшая из неё, читалась бы как чужая вещь —
-    и первая её редакция с точностью 0.12 стояла на четвёртой ступени.
+    Доли оружия растут по полосе своей ступени — её считает
+    `bot/content/ladder.py`, по пять пунктов за уровень. Кувалда,
+    выпавшая из полосы, читалась бы как чужая вещь: первая её редакция
+    с точностью 0.12 стояла на четвёртой ступени.
+
+    Сверяемся с фанатской битой той же ступени, а не со ступенью ниже:
+    когда владелец переложил уровни, «Колун» встал на ту же десятую, и
+    «ступень ниже» сравнивала вещь сама с собой.
     """
+    from bot.content.ladder import share_cap
     from bot.game.equipment import get_item
 
     hammer = get_item(CELLAR_BOSS.weapon)
-    ninth = get_item("splitting_axe")
     tenth = get_item("fan_boss_bat")
 
     assert hammer.level_required == GEAR_TOP_LEVEL
-    assert hammer.accuracy == tenth.accuracy == round(ninth.accuracy + 0.07, 2)
+    assert hammer.accuracy == tenth.accuracy == share_cap(GEAR_TOP_LEVEL)
     assert hammer.anticrit == tenth.anticrit
     assert hammer.requires.endurance == tenth.requires.endurance
 

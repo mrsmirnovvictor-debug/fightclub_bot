@@ -24607,7 +24607,15 @@ function casinoDrawBox(data) {
 // назад: где встать, сколько проехать и за сколько.
 
 const CASINO_BELT_SPEED = 75;   // точек в секунду вхолостую
-const CASINO_BELT_ROUNDS = 5;   // сколько копий ленты проматывает рывок
+// Сколько предметов проматывает рывок. Счёт в предметах, а не в копиях
+// товара, — нарочно: копия тем короче, чем меньше призов в барабане, и
+// когда владелец переложил лестницу уровней, призов стало девятнадцать
+// вместо тридцати трёх. Путь «пять копий» укоротился вместе с ними на
+// треть, а с ним и хвост, по которому лента подползает к метке: вместо
+// полудюжины предметов за последние секунды оставалось три. В
+// предметах путь от длины копии не зависит, и лента едет одинаково при
+// любом барабане
+const CASINO_BELT_PATH = 165;
 const CASINO_BELT_EDGE = 12;    // ближе этого к краю карточки не встаём
 
 let casinoBeltRun = null;   // узел ленты
@@ -24825,7 +24833,11 @@ function casinoBeltAim(prize, ts) {
     return;
   }
   const ms = left * 1000;
-  const far = casinoBeltWide * CASINO_BELT_ROUNDS * Math.min(1, ms / 5000);
+  // Путь задан предметами, а ехать лента умеет копиями: переводим одно
+  // в другое по тому, сколько призов лежит в копии
+  const far = casinoBeltWide
+    * (CASINO_BELT_PATH / Math.max(1, casinoBeltCodes.length))
+    * Math.min(1, ms / 5000);
   const from = casinoBeltX;
   const rounds = Math.ceil((want - from + far) / casinoBeltWide);
   casinoBeltSpin = {

@@ -35,6 +35,7 @@ def step_rival(item):
         for other in CATALOGUE.values()
         if other.is_weapon
         and not other.two_handed
+        and not other.retired
         and other.level_required == item.level_required
         and bool(other.stars) == bool(item.stars)
         and bool(other.reward) == bool(item.reward)
@@ -58,6 +59,10 @@ def test_two_handed_weapons_are_half_again_stronger():
     checked = 0
     for code in HEAVY:
         item = CATALOGUE[code]
+        # Снятое с прилавка по столу ступеней не считается: оно вне игры,
+        # и числа ему никто не пересчитывал
+        if item.retired:
+            continue
         # Трофеи кибернетики живут не по ступеням лавки, а по своей
         # лестнице призов: клуб 21 средним уроном, фанатский приз 25,
         # кибернетика 30, и ни одна ступень не обесценивает прошлую
@@ -104,7 +109,7 @@ def test_a_set_heavy_weapon_is_half_again_stronger_than_its_own_one_hander():
     """
     pairs = 0
     for code in HEAVY:
-        if not code.endswith("_heavy"):
+        if not code.endswith("_heavy") or CATALOGUE[code].retired:
             continue
         one_handed = CATALOGUE.get(code.replace("_heavy", "_weapon"))
         heavy = CATALOGUE[code]

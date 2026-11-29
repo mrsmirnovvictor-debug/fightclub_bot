@@ -347,7 +347,11 @@ async def test_fists_leave_the_gear_in_the_locker_room(arena):
     kitted = armed.fighters[first.id]
     assert bare.weapon == "кулаком"
     assert kitted.weapon == CATALOGUE["bat"].instrumental
-    assert kitted.derived.damage_max > bare.derived.damage_max  # бита даёт силу
+    # Бита даёт очко силы, и видно это по нижней кромке удара: наверху
+    # то же очко утонуло в округлении. Прибавка у биты — ступени её
+    # уровня, а уровень владелец опустил с шестого на четвёртый
+    assert kitted.derived.damage_min > bare.derived.damage_min
+    assert kitted.derived.damage_max >= bare.derived.damage_max
     assert kitted.max_hp >= bare.max_hp
 
 

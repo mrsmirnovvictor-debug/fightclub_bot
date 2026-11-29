@@ -155,12 +155,25 @@ def test_item_crumbles_when_durability_runs_out():
 
 
 def test_requirements_are_counted_by_own_stats():
+    """Сила и уровень спрашиваются порознь, и оба обязательны.
+
+    Кастет — первая ступень лестницы: уровня он не спрашивает совсем,
+    зато шесть силы спрашивает сразу. Бита стоит на четвёртой: силы на
+    неё хватит задолго до того, как город её продаст. Берём обе, чтобы
+    в проверке было видно и то требование, что упирается в статы, и то,
+    что упирается в уровень.
+    """
     weak = Stats(strength=5, agility=5, intuition=5, endurance=5)
     strong = Stats(strength=6, agility=5, intuition=5, endurance=5)
     assert not can_equip(KNUCKLES, level=5, stats=weak)  # не хватает силы
-    assert not can_equip(KNUCKLES, level=2, stats=strong)  # не хватает уровня
-    assert can_equip(KNUCKLES, level=3, stats=strong)
-    assert describe_requirements(KNUCKLES) == "уровень 3, сила 6"
+    assert can_equip(KNUCKLES, level=1, stats=strong)
+    assert describe_requirements(KNUCKLES) == "уровень 1, сила 6"
+
+    bat = CATALOGUE["bat"]
+    mighty = Stats(strength=14, agility=5, intuition=5, endurance=5)
+    assert not can_equip(bat, level=2, stats=mighty)  # не хватает уровня
+    assert can_equip(bat, level=4, stats=mighty)
+    assert describe_requirements(bat) == "уровень 4, сила 14"
 
 
 # ---------- лавка и инвентарь ----------
@@ -428,7 +441,7 @@ async def test_the_bag_says_what_the_shop_would_pay(db):
     card = build_card(player, TOKEN, viewer_id=player.user_id)
     row = card["inventory"][0]
 
-    assert row["buyback"] == buyback(CATALOGUE["bat"]) == 27
+    assert row["buyback"] == buyback(CATALOGUE["bat"]) == 22
     assert row["wear"] == 19  # износ на цену сдачи не влияет
 
 
@@ -488,26 +501,28 @@ async def test_deleting_a_fighter_takes_the_inventory_with_him(db):
 
 def test_inventory_rows_carry_everything_the_screen_draws():
     # Очков владения у него тоже нет: эта строка требований — про
-    # бойца, который не дотягивается до вещи ничем
+    # бойца, который не дотягивается до вещи ничем. Вещь для этого
+    # нужна не с первой ступени: кастет уровня не спрашивает совсем, а
+    # бита открывается на четвёртом — на ней и видно все три недостачи
     player = make_player(
         level=1, mastery={}, holds={},
         stats=Stats(strength=4, agility=4, intuition=4, endurance=4),
     )
-    player.gear = [OwnedItem(item=KNUCKLES, id=11, wear=3)]
+    player.gear = [OwnedItem(item=CATALOGUE["bat"], id=11, wear=3)]
 
     card = build_card(player, TOKEN, viewer_id=player.user_id)
     row = card["inventory"][0]
 
-    assert row["title"] == "Кастет"
+    assert row["title"] == "Бита"
     assert row["slot_title"] == "Оружие"
     assert row["wear_text"] == f"3/{MAX_WEAR}"
     assert row["repair_price"] == 3
     assert row["can_equip"] is False
     gain = {line["title"]: line for line in row["bonuses"]}
-    assert gain["Сила"]["value"] == CATALOGUE["knuckles"].strength
+    assert gain["Сила"]["value"] == CATALOGUE["bat"].strength
     # у оружия в свойствах стоит диапазон урона, а не прибавка со знаком плюс
-    assert gain["Урон"]["text"] == CATALOGUE["knuckles"].describe_damage()
-    # Уровень, сила и владение кастетами — три строки требований, и все
+    assert gain["Урон"]["text"] == CATALOGUE["bat"].describe_damage()
+    # Уровень, сила и владение дубинами — три строки требований, и все
     # красные. Строк именно три: недостачу перечисляют порознь, иначе
     # по одному «нельзя» не понять, что докупать
     assert [need["code"] for need in row["requirements"]] == [
@@ -516,7 +531,7 @@ def test_inventory_rows_carry_everything_the_screen_draws():
         "family",
     ]
     assert [need["ok"] for need in row["requirements"]] == [False, False, False]
-    # Места у оружия решает хват: кастет лёгкий, и его берут любой
+    # Места у оружия решает хват: бита лёгкая, и её берут любой
     # рукой. Прежде карточка показывала обе руки у всякого оружия, и
     # кувалда уживалась со щитом
     assert [slot["slot"] for slot in row["slots"]] == ["weapon", "offhand"]
@@ -736,42 +751,44 @@ def test_goods_are_sorted_by_type_and_level():
 
 
 def test_shop_marks_what_is_locked_owned_and_affordable():
-    player = make_player(level=5, credits=100, stats=Stats(strength=13, agility=8, intuition=8, endurance=13))
+    player = make_player(level=5, credits=90, stats=Stats(strength=13, agility=8, intuition=8, endurance=13))
     player.gear = [OwnedItem(item=CATALOGUE["pipe"], id=1, slot=Slot.WEAPON)]
 
     shop = build_shop(player, Service.WEAPONS)
     weapons = next(s for s in shop["sections"] if s["slot"] == "weapon")
     goods = {row["code"]: row for row in weapons["items"]}
 
-    assert shop["credits"] == 100
+    assert shop["credits"] == 90
     assert goods["pipe"]["owned"] == 1
     assert goods["pipe"]["unlocked"] is True
-    assert goods["pipe"]["affordable"] is False  # труба стоит 150
-    assert goods["knuckles"]["affordable"] is True
-    assert goods["bat"]["unlocked"] is False  # бита — с 6 уровня
-    assert goods["bat"]["level_required"] == 6
+    assert goods["pipe"]["affordable"] is False  # бита стоит 100, в кармане 90
+    assert goods["knuckles"]["affordable"] is True  # кастет — восемьдесят
+    assert goods["fire_axe"]["unlocked"] is False  # уличный топор — с 6 уровня
+    assert goods["fire_axe"]["level_required"] == 6
     # Бита дробящая, и предложена она одному танку: дробящее — его вид.
     # Воину её предлагали, пока его рубящая лестница была дырявая, —
     # теперь она сплошная с четвёртого уровня, и совет честный
     assert [c["code"] for c in goods["bat"]["suits"]] == ["tank"]
-    # Требования показываются и в лавке. Уровень и сила у трубы уже
-    # есть, а очков владения в дубинах боец не вкладывал — и эта строка
-    # стоит красной отдельно от роста
+    # Требования показываются и в лавке. Уровень и сила у деревянной
+    # биты уже есть, а очков владения в дубинах боец не вкладывал — и
+    # эта строка стоит красной отдельно от роста. Порог владения растёт
+    # с уровнем вещи: бита переехала на вторую ступень, и спрашивает
+    # теперь два очка вместо четырёх
     shown = {need["code"]: need for need in goods["pipe"]["requirements"]}
     assert shown["level"]["ok"] and shown["strength"]["ok"]
-    assert not shown["family"]["ok"] and shown["family"]["need"] == 4
+    assert not shown["family"]["ok"] and shown["family"]["need"] == 2
     assert weapons["open"] < len(weapons["items"])
 
 
 async def test_the_counter_refuses_goods_above_your_level(db):
-    player = make_player(level=5, credits=500, stats=Stats(strength=16, agility=8, intuition=8, endurance=13))
+    player = make_player(level=3, credits=500, stats=Stats(strength=16, agility=8, intuition=8, endurance=13))
     await db.save_player(player)
 
-    with pytest.raises(InventoryError, match="открывается на 6 уровне"):
+    with pytest.raises(InventoryError, match="открывается на 4 уровне"):
         await buy(db, player, "bat")
     assert player.credits == 500
 
-    player.level = 6
+    player.level = 4
     bought = await buy(db, player, "bat")
     assert bought.code == "bat"
     assert player.credits == 500 - CATALOGUE["bat"].price
@@ -798,11 +815,11 @@ async def test_mini_app_serves_the_shop_and_takes_the_money(client, db):
     assert body["bought"] == {
         "code": "pipe",
         "title": "Деревянная бита",
-        "price": 150,
+        "price": 100,
         "can_equip": True,
         "consumable": False,
     }
-    assert body["shop"]["credits"] == 50
+    assert body["shop"]["credits"] == 100
     assert [item["title"] for item in body["card"]["inventory"]] == ["Деревянная бита"]
     weapons = next(s for s in body["shop"]["sections"] if s["slot"] == "weapon")
     assert next(row for row in weapons["items"] if row["code"] == "pipe")["owned"] == 1

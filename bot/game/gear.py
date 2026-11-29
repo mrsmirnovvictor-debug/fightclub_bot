@@ -279,26 +279,26 @@ def gear_share_cap(level: int) -> float:
 # линии, которой у клубного соперника нет вовсе
 FAN_SHARE_CAP = 1.30
 
-WEAPON_SHARE_ANCHOR = 5  # уровень, на котором полоса известна точно
-WEAPON_SHARE_FLOOR = 0.10  # нижний край полосы на этом уровне
-WEAPON_SHARE_TOP = 0.15  # верхний
-WEAPON_SHARE_STEP = 0.07  # насколько полоса едет вверх за уровень
+# Полоса долей живёт в столе ступеней вместе с уроном, ценой и
+# требованием (`bot/content/ladder.py`): раньше она считалась своей
+# формулой от пятого уровня, и когда владелец разложил оружие по всей
+# игре, формула разошлась со столом. Два имени ниже остались, потому что
+# на них смотрит половина кода и проверок, — но считают они теперь по
+# столу, и другого источника у полосы нет.
 
 
 def weapon_share_cap(level: int) -> float:
-    """Верх полосы процентов для оружия этого уровня.
+    """Верх полосы процентов для оружия этого уровня."""
+    from bot.content.ladder import share_cap
 
-    Ниже пятого уровня лестница упирается в свой пол: на первых ступенях
-    бойцу важнее научиться бить, чем считать доли.
-    """
-    step = WEAPON_SHARE_TOP + WEAPON_SHARE_STEP * (level - WEAPON_SHARE_ANCHOR)
-    return round(max(EARLY_SHARE_CAP, step), 2)
+    return share_cap(level)
 
 
 def weapon_share_floor(level: int) -> float:
     """Низ полосы: оружие своей ступени обязано заметно прибавлять."""
-    step = WEAPON_SHARE_FLOOR + WEAPON_SHARE_STEP * (level - WEAPON_SHARE_ANCHOR)
-    return round(max(0.0, step), 2)
+    from bot.content.ladder import share_floor
+
+    return share_floor(level)
 
 
 

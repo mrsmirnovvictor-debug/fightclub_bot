@@ -328,10 +328,14 @@ def test_a_broken_block_lets_through_half_of_the_maximum():
     attacker = make(ASSASSIN, user_id=1)
     # на защитнике полный доспех: он не должен срезать пробитие
     armour = reference_equipment(ROGUE, 5)
-    # Антикрит с шапки гасил бы сам крит, а тест не про то, ляжет ли он:
-    # он про то, сколько проходит через уже пробитый блок.
-    head = armour.items[Slot.HEAD]
-    head.item = replace(head.item, anticrit=0.0)
+    # Антикрит гасил бы сам крит, а тест не про то, ляжет ли он: он про
+    # то, сколько проходит через уже пробитый блок. Поэтому антикрит
+    # снимается со всей сборки, а не с одной шапки: доли переезжают с
+    # вещи на вещь при каждой перекладке лестницы (с набором крупье
+    # антикрит приехал на оружие), и тест, который знает про одно
+    # место, ловит потом не пробитие, а переезд
+    for owned in armour.items.values():
+        owned.item = replace(owned.item, anticrit=0.0)
     defender = Fighter(
         2, "Марла", ROGUE, ROGUE.base_stats.merge(armour.bonus), equipment=armour
     )
