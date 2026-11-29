@@ -1837,7 +1837,7 @@ async def server(db):
 
 
 async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
-    """Сверочный лист оружейной: 94 карточки, и переименованные сверху.
+    """Сверочный лист оружейной: сто с лишним карточек, и переехавшие сверху.
 
     Лист живёт не в мини-аппе, а отдельной страницей на том же хосте, и
     открывается без подписи Telegram. Проверяется то, ради чего он
@@ -1856,7 +1856,7 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
         await page.wait_for_selector(".card")
 
-        assert await page.locator(".card").count() == 100
+        assert await page.locator(".card").count() == 105
         # Снятое с прилавка по умолчанию не показывается: шестнадцать
         # вещей ушли из игры, и в настройке характеристик они мешают
         assert await page.locator(".card.gone").count() == 0
@@ -1887,7 +1887,7 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         assert "дубинка" in (await page.locator(".card").inner_text()).lower()
         await page.get_by_role("button", name="Нужен арт").click()
         await page.wait_for_timeout(120)
-        assert await page.locator(".card").count() == 100
+        assert await page.locator(".card").count() == 105
         # А линию набора видно по второму переключателю
         await page.get_by_role("button", name="По наборам").click()
         await page.wait_for_timeout(120)
@@ -1898,7 +1898,7 @@ async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
         await page.get_by_role("button", name="По наборам").click()
         await page.wait_for_timeout(120)
         tally = await page.locator("#tally").inner_text()
-        assert "116" in tally and "93" in tally and "16 снято с прилавка" in tally
+        assert "121" in tally and "98" in tally and "16 снято с прилавка" in tally
 
         # Пометка остаётся в браузере: сервер её не хранит
         await page.locator(".card textarea").first.fill("проверка пометки")
@@ -20140,11 +20140,12 @@ async def test_the_ladder_page_draws_the_steps_and_their_holes(server):
         await page.wait_for_timeout(150)
         assert await page.locator(".card.gone").count() > 0
 
-        # Кнопка оставляет только ступени с дырами — их четыре
+        # Кнопка оставляет только ступени с дырами — их две, и обе
+        # выше лавки: с первой по десятую владелец дыры закрыл
         await page.get_by_role("button", name="Только с дырами").click()
         await page.wait_for_timeout(150)
         left = await page.locator("#steps .step").count()
-        assert left == 4, left
+        assert left == 2, left
         await page.get_by_role("button", name="Только с дырами").click()
         await page.wait_for_timeout(150)
         assert await page.locator("#steps .step").count() == len(STEPS)

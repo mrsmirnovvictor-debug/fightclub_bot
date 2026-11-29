@@ -51,6 +51,7 @@ FAMILIES: dict[str, str] = {
     "stiletto": PIERCING,
     "balisong": PIERCING,
     "ice_pick": PIERCING,
+    "docker_hook": PIERCING,
     "needle": PIERCING,
     "razor": PIERCING,
     "shiv": PIERCING,
@@ -93,6 +94,7 @@ FAMILIES: dict[str, str] = {
     "logger_axe": CHOPPING,
     "woodsman_axe": CHOPPING,
     "battle_axe": CHOPPING,
+    "fan_warrior_axe": CHOPPING,
     # ---------- дробящее: дубины и молоты ----------
     "chief_baton": CRUSHING,
     "crowbar": CRUSHING,
@@ -104,6 +106,7 @@ FAMILIES: dict[str, str] = {
     "nail_bat": CRUSHING,
     "fan_boss_bat": CRUSHING,
     "fan_warrior_bat": CRUSHING,
+    "pipe_wrench": CRUSHING,
     "vcpd_baton": CRUSHING,
     "bouncer_sledge": CRUSHING,
     "sledge": CRUSHING,
@@ -143,6 +146,8 @@ FAMILIES: dict[str, str] = {
     "twohand_sabre": SLASHING,
     "broadsword": SLASHING,
     "falchion": SLASHING,
+    "cutlass": SLASHING,
+    "scimitar": SLASHING,
 }
 
 # Тяжёлое: занимает обе руки. Секиры по постановке двуручны всегда,

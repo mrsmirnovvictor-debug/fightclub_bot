@@ -616,14 +616,14 @@ def test_the_trophy_tops_the_ladder_without_breaking_it():
         if one.is_weapon and one.shelf == "fan"
     )
 
-    # Лавка кончается на девятой ступени — выше одноручного в ней нет,
+    # Лавка кончается на десятой ступени — выше одноручного в ней нет,
     # — но лестница идёт до двенадцатой, и мерить трофей нужно её
     # вершиной, а не последней полкой магазина
     from bot.content.ladder import step_of
 
     ceiling = step_of(12).damage
 
-    assert top == 9 and club == step_of(top).damage and fan > club
+    assert top == 10 and club == step_of(top).damage and fan > club
     for item in CYBER_WEAPONS:
         mine = (item.damage_min + item.damage_max) / 2
         assert mine > fan, f"{item.code}: не обходит приз стычки"

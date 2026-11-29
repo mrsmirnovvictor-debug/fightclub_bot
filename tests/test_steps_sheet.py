@@ -126,17 +126,22 @@ def test_the_apart_things_say_how_far_from_their_step_they_are():
 def test_an_empty_step_and_a_missing_family_are_named_outright():
     """Пустая ступень и дыра по виду урона названы, а не выведены глазами.
 
-    Одиннадцатая и двенадцатая ступени стоят в лавке пустыми, на
-    восьмой и десятой по одному оружию. Это уровни, на которых классу
-    нечего купить, и страница обязана говорить об этом сама: считать
-    вещи по карточкам владелец не станет.
+    Одиннадцатая и двенадцатая ступени стоят в лавке пустыми: выше
+    десятой покупать нечего, там призовая зона. Это уровни, на которых
+    классу нечего купить, и страница обязана говорить об этом сама:
+    считать вещи по карточкам владелец не станет.
+
+    С первой по десятую дыр нет вовсе — владелец закрыл их 29 ноября, —
+    и проверка держит это с той же стороны: появится дыра на пройденной
+    ступени, и строка ниже упадёт.
     """
     payload = steps_payload()
     steps = {step["level"]: step for step in payload["steps"]}
 
     assert steps[11]["gaps"] and steps[12]["gaps"]
-    assert "Дубины и молоты" in steps[10]["gaps"]
-    assert not steps[9]["gaps"], steps[9]["gaps"]
+    assert all(not steps[level]["gaps"] for level in range(1, 11)), [
+        (level, steps[level]["gaps"]) for level in range(1, 11)
+    ]
     assert payload["counts"]["empty"] == sum(
         1
         for step in payload["steps"]
@@ -162,9 +167,11 @@ def test_what_left_the_counter_does_not_close_a_gap():
     all_families = {family.title for family in WeaponFamily}
 
     # Дыра — это ровно то, чего на ступени нет живого: не меньше и не
-    # больше. На восьмой ступени лежат снятые парные ножи, лом и катана,
-    # и пока дыры считались вместе с ними, ступень с одним топором
-    # читалась как полная
+    # больше. Правило писалось по восьмой ступени: на ней лежали снятые
+    # парные ножи, лом и катана, и пока дыры считались вместе с ними,
+    # ступень с одним боевым топором читалась как полная. Теперь
+    # восьмую закрыли живыми вещами, но снятые на ней так и лежат — и
+    # равенство ниже следит, чтобы они снова не начали считаться
     for level, step in steps.items():
         live = {
             row["family"]
@@ -172,7 +179,8 @@ def test_what_left_the_counter_does_not_close_a_gap():
             if row["family"] and not row["retired"]
         }
         assert set(step["gaps"]) == all_families - live, level
-    assert set(steps[8]["gaps"]) == {"Ножи и кастеты", "Дубины и молоты", "Мечи"}
+    eighth = {row["title"] for row in steps[8]["items"] if row["retired"]}
+    assert "Катана" in eighth and "Лом" in eighth, eighth
 
     gone = [
         row

@@ -1154,7 +1154,33 @@ LADDER_WEAPONS: tuple[Item, ...] = (
         ASSASSIN, 4, 150, Stats(intuition=14),
         intuition=1, damage_min=4, damage_max=10, accuracy=0.2, crit=0.18,
     ),
-    # ---------- дробящее: танку на третью ступень ----------
+    _ladder(
+        "cutlass", "Абордажная сабля", "⚔", "абордажной саблей",
+        ASSASSIN, 8, 350, Stats(intuition=18),
+        intuition=2, damage_min=6, damage_max=19, accuracy=0.4, crit=0.36,
+    ),
+    _ladder(
+        "scimitar", "Скимитар", "⚔", "скимитаром",
+        ASSASSIN, 10, 550, Stats(intuition=20),
+        intuition=3, damage_min=8, damage_max=26, accuracy=0.5, crit=0.45,
+    ),
+    # ---------- дробящее: танку ----------
+    _ladder(
+        "fan_warrior_bat", "Бейсбольная бита", "🏏", "бейсбольной битой",
+        TANK, 8, 350, Stats(strength=18),
+        strength=2, damage_min=11, damage_max=14, accuracy=0.4, anticrit=0.4,
+    ),
+    _ladder(
+        "pipe_wrench", "Разводной ключ", "🔧", "разводным ключом",
+        TANK, 10, 550, Stats(strength=20),
+        strength=3, damage_min=15, damage_max=19, accuracy=0.5, anticrit=0.5,
+    ),
+    # ---------- колющее: трикстеру ----------
+    _ladder(
+        "docker_hook", "Крюк докера", "🪝", "крюком докера",
+        ROGUE, 10, 550, Stats(intuition=20),
+        intuition=3, damage_min=9, damage_max=25, accuracy=0.5, crit=0.42,
+    ),
 )
 
 # ---------- прилавок ювелира: кольца и ожерелья ----------
@@ -2056,11 +2082,6 @@ CYBER_WEAPONS: tuple[Item, ...] = (
         "assassin_energy_wakizashi", "Энергетический вакидзаси",
         "энергетическим вакидзаси",
         "🔪", intuition=6, damage_min=18, damage_max=42, crit=0.6,
-        level=8,
-        # То же, что с энергетическим мечом: на восьмой ступени
-        # выносливости двенадцатой у ассасина нет, а интуиция — его
-        # характеристика, и спрашиваем её по требованию ступени
-        requires=Stats(intuition=18),
         for_classes=(ASSASSIN,),
     ),
     _cyber(
@@ -3041,13 +3062,17 @@ ITEMS: tuple[Item, ...] = tuple(
         "🗡️",
         kind=ItemKind.WEAPON,
         instrumental="иглой",
-        intuition=1,
-        damage_min=3,
-        damage_max=11,
-        crit=0.11,
-        accuracy=0.15,
+        # Игла переехала с наградной полки на прилавок: владелец отдал
+        # её трикстеру восьмой ступени, и числа у неё теперь ступени, а
+        # не назначенные руками. Колющее рвано́е — этим оно и живёт
+        intuition=2,
+        damage_min=7,
+        damage_max=18,
+        crit=0.34,
+        accuracy=0.4,
         level_required=8,
-        reward=True,
+        requires=Stats(intuition=18),
+        price=350,
         for_classes=(ROGUE,),
     ),
     # Кувалда Босса Казино. Не товар и не награда игроку: её носит один
@@ -3543,6 +3568,34 @@ ITEMS: tuple[Item, ...] = tuple(
         shelf=FAN_SHELF,
     ),
     Item(
+        "fan_warrior_axe",
+        "Фанатский топор",
+        Slot.WEAPON,
+        "🪓",
+        kind=ItemKind.WEAPON,
+        instrumental="фанатским топором",
+        # Пришёл на место бейсбольной биты, уехавшей в клубную лавку.
+        # Воину в линии положено рубящее — это его вид урона, и в рейде
+        # гопник-воин выходит теперь с топором, а не с дробящей битой,
+        # которой он не владеет.
+        #
+        # Числа у него битины, до единого: это перерисовка, а не новая
+        # вещь. Дай топору десятую ступень — и гопники-воины станут
+        # бить на треть сильнее, а рейд втроём провалится вдвое чаще
+        # (61% побед против 76%). Владелец просил перерисовать оружие,
+        # а не усилить банду
+        strength=3,
+        damage_min=12,
+        damage_max=20,
+        accuracy=0.4,
+        anticrit=0.37,
+        level_required=8,
+        requires=Stats(strength=22),
+        price=1500,
+        for_classes=(WARRIOR,),
+        shelf=FAN_SHELF,
+    ),
+    Item(
         "fan_boss_shield",
         "Щит фанатского сектора",
         Slot.OFFHAND,
@@ -3734,24 +3787,12 @@ ITEMS: tuple[Item, ...] = tuple(
         for_classes=(TANK,),
         shelf=FAN_SHELF,
     ),
-    Item(
-        "fan_warrior_bat",
-        "Бейсбольная бита",
-        Slot.WEAPON,
-        "🏏",
-        kind=ItemKind.WEAPON,
-        instrumental="бейсбольной битой",
-        strength=3,
-        damage_min=12,
-        damage_max=20,
-        accuracy=0.4,
-        anticrit=0.37,
-        level_required=8,
-        requires=Stats(strength=22),
-        price=1500,
-        for_classes=(WARRIOR, TANK),
-        shelf=FAN_SHELF,
-    ),
+    # Бейсбольная бита с фанатской полки ушла в обычную лавку (ниже, в
+    # `LADDER_WEAPONS`): владелец поставил её на восьмую ступень
+    # прилавка. Код у неё остался фанатский — на коды ссылаются чужие
+    # рюкзаки, и переименовать его значит отнять вещь у владельцев. В
+    # рейде вместо неё у воина «Фанатский топор», и это правильнее: бита
+    # дробящая, а воину положено рубящее
     Item(
         "fan_warrior_tee",
         "Спортивная футболка",
