@@ -20092,6 +20092,81 @@ async def test_the_sheet_changes_whom_a_weapon_is_meant_for(server):
         await browser.close()
 
 
+async def test_the_ladder_page_draws_the_steps_and_their_holes(server):
+    """Лестница ступеней: стол на двенадцать строк, вещи по ступеням, дыры.
+
+    Страница отвечает на вопрос, которого не видно по сверочному листу:
+    сошлись ли числа со столом и не осталось ли ступени, на которой
+    классу нечего купить. Поэтому проверяется ровно это — стол на месте,
+    вещи стоят на своих ступенях, пустая ступень говорит, что пуста, а
+    дыра по виду называется словами.
+
+    Картинки режем маршрутом, как и всюду: страница обязана стоять и
+    без бакета.
+    """
+    from bot.content.ladder import STEPS
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/steps")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Стол: строка на ступень, и в строке её числа
+        rows = await page.locator("#board tbody tr").all_inner_texts()
+        assert len(rows) == len(STEPS), rows
+        assert "3.5" in rows[0] and "80" in rows[0], rows[0]
+        assert "наборная" in rows[2], rows[2]
+
+        # Ступени идут по порядку, и у каждой свои числа в шапке
+        heads = await page.locator(".step > header h2").all_inner_texts()
+        # Заголовки набраны прописными в вёрстке: сверяем в нижнем
+        # регистре — проверяется порядок, а не начертание
+        assert heads[0].lower().startswith("ступень 1 ·"), heads[0]
+        assert "вне стола" in heads[-1].lower(), heads[-1]
+        first = await page.locator("#step-1 .numbers").inner_text()
+        assert "3.5" in first and "5.2" in first, first
+
+        # Пустая ступень говорит, что пуста, а дыра зовётся по виду
+        twelfth = await page.locator("#step-12").inner_text()
+        assert "Вещей на ступени нет вовсе" in twelfth, twelfth
+        assert "Дубины и молоты — пусто" in twelfth, twelfth
+        # Снятое с прилавка по умолчанию скрыто, как и на сверочном листе
+        assert await page.locator(".card.gone").count() == 0
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card.gone").count() > 0
+
+        # Кнопка оставляет только ступени с дырами — их четыре
+        await page.get_by_role("button", name="Только с дырами").click()
+        await page.wait_for_timeout(150)
+        left = await page.locator("#steps .step").count()
+        assert left == 4, left
+        await page.get_by_role("button", name="Только с дырами").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator("#steps .step").count() == len(STEPS)
+
+        # Вещь вне стола несёт причину и расхождение со ступенью
+        shocker = page.locator(
+            "#apart-section .card", has=page.get_by_text("Электрошокер", exact=True)
+        )
+        said = await shocker.inner_text()
+        assert "наградное" in said and "от ступени" in said, said
+        assert "far" in (await shocker.get_attribute("class") or ""), said
+
+        # И по ширине телефона страница не разъезжается
+        await page.set_viewport_size({"width": 390, "height": 900})
+        await page.wait_for_timeout(120)
+        slack = await page.evaluate(
+            "() => document.documentElement.scrollWidth - window.innerWidth"
+        )
+        assert slack <= 1, slack
+        await browser.close()
+
+
 async def test_the_belt_does_not_jump_every_five_seconds(server, db):
     """Лента не подменяет товар и не начинает круг заново.
 

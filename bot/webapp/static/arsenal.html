@@ -36,6 +36,7 @@
     text-transform: uppercase;
   }
   .lede { color: var(--muted); margin: 6px 0 0; max-width: 64ch; }
+  .lede a { color: var(--steel); }
   .tally {
     display: flex; flex-wrap: wrap; gap: 6px 18px;
     margin: 14px 0 0; padding: 0; list-style: none;
@@ -192,6 +193,9 @@
   <p class="lede">Снятое с прилавка на листе тусклое и по умолчанию скрыто: эти вещи
     вне игры, и настраивать их обычно незачем. Кнопка «Снятые» показывает их
     наравне с остальным.</p>
+  <p class="lede">Лист показывает вещи списком. Чтобы увидеть, что стоит на какой
+    ступени и где ступень пуста, откройте <a href="/steps">лестницу ступеней</a>:
+    там тот же каталог, но разложенный по столу ступеней.</p>
   <ul class="tally" id="tally"></ul>
 
   <div class="bar">

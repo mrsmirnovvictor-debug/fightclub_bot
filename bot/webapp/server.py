@@ -449,6 +449,27 @@ async def api_arsenal(request: web.Request) -> web.Response:
     return web.json_response(arsenal_payload(), headers=NO_STORE)
 
 
+async def steps_page(request: web.Request) -> web.Response:
+    """Лестница ступеней. Та же дверь, что у сверочного листа.
+
+    Внутри один каталог: ступени со своими числами и вещи, которые на
+    них стоят. Бойца, его денег и его вещей здесь нет, и кеша тоже —
+    страница нужна ровно одним: показать лестницу этого выката.
+    """
+    return web.Response(
+        text=(STATIC_DIR / "steps.html").read_text(encoding="utf-8"),
+        content_type="text/html",
+        headers=NO_STORE,
+    )
+
+
+async def api_steps(request: web.Request) -> web.Response:
+    """Двенадцать ступеней с их вещами, и отдельно всё, что вне стола."""
+    from bot.webapp.steps import steps_payload
+
+    return web.json_response(steps_payload(), headers=NO_STORE)
+
+
 async def index(request: web.Request) -> web.Response:
     return web.Response(
         text=stamped_page(request.app[STAMP_KEY]),
@@ -4677,6 +4698,10 @@ def create_app(
             # картинками, числами и полем для пометок. Владельцу, не игре
             web.get("/arsenal", arsenal_page),
             web.get("/api/arsenal", api_arsenal),
+            # Лестница ступеней: стол на двенадцать строк и вещи по
+            # ступеням, с пустыми ступенями и дырами по видам урона
+            web.get("/steps", steps_page),
+            web.get("/api/steps", api_steps),
             web.get("/api/card", api_card),
             web.get("/api/map", api_map),
             web.post("/api/travel", api_travel),
