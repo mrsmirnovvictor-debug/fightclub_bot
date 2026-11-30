@@ -899,6 +899,40 @@ def test_the_fan_shelf_is_a_counter_of_its_own():
         assert item.level_required == 10, item.code
 
 
+def test_raid_loot_stands_on_the_level_of_its_raid():
+    """С рейда падает только то, что стоит на его ступени.
+
+    Рейд — это уровень: стычка с футбольными фанатами десятого,
+    секретная база двенадцатого. Добыча обязана быть той же ступени, и
+    держать это правилом, а не памятью, пришлось после двух случаев
+    подряд: складной нож уехал на вторую ступень, а энергетический меч
+    на десятую, и обе вещи продолжали падать с рейдов, которым они не
+    по росту. На листе такое видно только если знать, куда смотреть.
+
+    Украшения — названное исключение: числа у них ровно девятой
+    ступени ювелира, так решил владелец, и уровень с ценой у них
+    поэтому ювелирные (`test_the_fan_jewels_are_the_jewellers_ninth_step`).
+    """
+    from bot.game.equipment import JEWEL_SLOTS, shelf_of
+    from bot.game.raid import HOOLIGAN_RAID, MILITARY_RAID
+
+    checked = 0
+    for raid in (HOOLIGAN_RAID, MILITARY_RAID):
+        shelf = raid.spoils.item_shelf
+        assert shelf, raid.title
+        loot = shelf_of(shelf)
+        assert loot, shelf
+        for item in loot:
+            if item.slot in JEWEL_SLOTS:
+                continue
+            checked += 1
+            assert item.level_required == raid.foe_level, (
+                f"{item.title}: {item.level_required} ступень, "
+                f"а рейд {raid.foe_level}"
+            )
+    assert checked >= 45, f"добычи нашлось {checked}"
+
+
 def test_the_fan_shelf_has_a_ceiling_of_its_own():
     """У фанатской одежды полоса своя и на ступень выше клубной.
 

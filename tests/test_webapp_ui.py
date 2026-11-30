@@ -19963,6 +19963,47 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
         await browser.close()
 
 
+async def test_the_sheet_drops_a_tweak_that_is_already_in_the_game(server):
+    """Правка, перенесённая в игру, снимается с листа сама.
+
+    Правки живут в браузере владельца и переживают выкат. Пока их не
+    снимать, лист после переноса показывает «было 2 → стало 10» там,
+    где в каталоге уже стоит 10: владелец открывает свежую страницу и
+    видит на ней свои старые пометки, будто ничего не уехало. Так и
+    вышло после перекладки лестницы.
+
+    Поэтому лист сверяет каждую сохранённую правку с каталогом этого
+    выката: совпала — снимается, не совпала — остаётся ждать переноса.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Две правки: одна уже в игре (бита бьёт 5–9), вторая ещё нет
+        await page.evaluate(
+            """() => localStorage.setItem("arsenal-tweaks", JSON.stringify({
+              bat: { damage_min: 5 },
+              cleaver: { damage_min: 7 },
+            }))"""
+        )
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        said = await page.locator("#tally").inner_text()
+        assert "1 чисел поменяно" in said, said
+        state = await page.locator("#general-state").inner_text()
+        assert "уже в игре" in state, state
+        # Осталась ровно та, что ждёт переноса
+        out = await page.evaluate("() => window.arsenalTweaks()")
+        assert "cleaver" in out and "bat" not in out, out
+        await browser.close()
+
+
 async def test_the_sheet_says_which_counter_a_thing_came_from(server):
     """Прилавок виден на карточке, и по нему же идёт отбор.
 
@@ -19985,11 +20026,10 @@ async def test_the_sheet_says_which_counter_a_thing_came_from(server):
         club = page.locator(".card", has=page.get_by_text("Бита", exact=True))
         assert "лавка клуба" in await club.inner_text()
 
-        # Отбор оставляет один прилавок. Кибернетики шестнадцать
-        # клинков, и все они с рейда на секретную базу, — но пять
-        # владелец снял с игры, и по умолчанию их не показывают:
-        # отборы складываются, а не спорят
-        await page.select_option("#counter", "кибернетика")
+        # Отбор оставляет один прилавок. С базы падает шестнадцать
+        # клинков, — но пять владелец снял с игры, и по умолчанию их
+        # не показывают: отборы складываются, а не спорят
+        await page.select_option("#counter", "добыча: база")
         await page.wait_for_timeout(150)
         assert await page.locator(".card").count() == 11
         said = await page.locator("#list").inner_text()
@@ -20000,7 +20040,7 @@ async def test_the_sheet_says_which_counter_a_thing_came_from(server):
         await page.get_by_role("button", name="Снятые").click()
         await page.wait_for_timeout(150)
 
-        await page.select_option("#counter", "фанатская полка")
+        await page.select_option("#counter", "добыча: фанаты")
         await page.wait_for_timeout(150)
         names = await page.locator(".card .name").all_inner_texts()
         assert "Фанатский топор" in names, names

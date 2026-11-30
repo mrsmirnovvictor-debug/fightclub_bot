@@ -1187,8 +1187,8 @@ LADDER_WEAPONS: tuple[Item, ...] = (
     # ---------- колющее: трикстеру ----------
     _ladder(
         "docker_hook", "Тактический штык-нож", "🔪", "тактическим штык-ножом",
-        ROGUE, 10, 550, Stats(intuition=20),
-        intuition=3, damage_min=9, damage_max=25, accuracy=0.5, crit=0.42,
+        ROGUE, 10, 550, Stats(agility=20),
+        agility=3, damage_min=9, damage_max=25, dodge=0.5, anticrit=0.25,
     ),
 )
 
@@ -1981,12 +1981,6 @@ CYBER_WEAPONS: tuple[Item, ...] = (
     _cyber(
         "warrior_energy_sword", "Энергетический меч", "энергетическим мечом",
         "⚔️", strength=5, damage_min=24, damage_max=38, accuracy=0.6,
-        level=10,
-        # Трофей ушёл с двенадцатой ступени на десятую, и требование
-        # ушло вместе с ним: выносливости двенадцатой ступени у
-        # ассасина на десятом нет, и меч, отданный ассасину, лежал бы у
-        # него в рюкзаке. Спрашиваем его интуицию по требованию ступени
-        requires=Stats(intuition=20),
         for_classes=(ASSASSIN,),
     ),
     _cyber(
@@ -2197,19 +2191,16 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Brass_knuckle_game_inventory_icon_202608280127.jpeg",
         instrumental="кастетом",
-        strength=1,
+        agility=1,
         damage_min=2,
         damage_max=5,
-        accuracy=0.05,
-        # Вторая доля есть у каждого оружия первой ступени: у кортика
-        # крит, у топора с дубинкой антикрит. Кастет стоял без второй
-        # доли один, и круг классов на первом уровне на этом и
-        # ломался — танк брал у трикстера 56%. Уворот здесь не полный
-        # (полоса ступени — пять пунктов): на потолке трикстера уже не
-        # догоняет ассасин, а точность у того и так на потолке
-        dodge=0.03,
+        # Колющее — вид трикстера, и доли у него трикстерские: уворот
+        # на полосе своей ступени, антикрит вполовину от него. Точности
+        # и крита на ножах нет вовсе: ими живут воин с ассасином
+        dodge=0.05,
+        anticrit=0.03,
         level_required=1,
-        requires=Stats(strength=6),
+        requires=Stats(agility=6),
         price=80,
         for_classes=(ROGUE,),
     ),
@@ -2367,13 +2358,13 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Utility_knife_game_inventory_icon_202608280152.jpeg",
         instrumental="строительным ножом",
-        intuition=1,
+        agility=1,
         damage_min=3,
         damage_max=11,
-        crit=0.1,
-        accuracy=0.2,
+        dodge=0.2,
+        anticrit=0.1,
         level_required=4,
-        requires=Stats(intuition=14),
+        requires=Stats(agility=14),
         price=150,
         for_classes=(ROGUE,),
     ),
@@ -2609,13 +2600,13 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Stiletto_game_inventory_icon_202608280134.jpeg",
         instrumental="стилетом",
-        intuition=1,
+        agility=1,
         damage_min=2,
         damage_max=5,
-        crit=0.04,
-        accuracy=0.05,
+        dodge=0.05,
+        anticrit=0.03,
         level_required=1,
-        requires=Stats(intuition=6),
+        requires=Stats(agility=6),
         price=80,
         for_classes=(ROGUE,),
     ),
@@ -2756,13 +2747,13 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Karambit_knife_game_icon_202608280141.jpeg",
         instrumental="керамбитом",
-        intuition=1,
+        agility=1,
         damage_min=3,
         damage_max=11,
-        crit=0.17,
-        accuracy=0.2,
+        dodge=0.2,
+        anticrit=0.1,
         level_required=4,
-        requires=Stats(intuition=14),
+        requires=Stats(agility=14),
         price=150,
         for_classes=(ROGUE,),
     ),
@@ -2887,13 +2878,13 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Tactical_knife_game_inventory_icon_202608280151.jpeg",
         instrumental="тактическим ножом",
-        intuition=1,
+        agility=1,
         damage_min=1,
         damage_max=6,
-        crit=0.04,
-        accuracy=0.05,
+        dodge=0.05,
+        anticrit=0.03,
         level_required=1,
-        requires=Stats(intuition=6),
+        requires=Stats(agility=6),
         price=80,
         for_classes=(ROGUE,),
     ),
@@ -3029,13 +3020,13 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{ADDED_ART}/Shiv_game_inventory_icon_202608280250.jpeg",
         instrumental="заточкой",
-        intuition=1,
+        agility=1,
         damage_min=2,
         damage_max=9,
-        crit=0.09,
-        accuracy=0.1,
+        dodge=0.1,
+        anticrit=0.05,
         level_required=2,
-        requires=Stats(intuition=12),
+        requires=Stats(agility=12),
         price=100,
         for_classes=(ROGUE,),
     ),
@@ -3074,13 +3065,13 @@ ITEMS: tuple[Item, ...] = tuple(
         # Игла переехала с наградной полки на прилавок: владелец отдал
         # её трикстеру восьмой ступени, и числа у неё теперь ступени, а
         # не назначенные руками. Колющее рвано́е — этим оно и живёт
-        intuition=2,
+        agility=2,
         damage_min=7,
         damage_max=18,
-        crit=0.34,
-        accuracy=0.4,
+        dodge=0.4,
+        anticrit=0.2,
         level_required=8,
-        requires=Stats(intuition=18),
+        requires=Stats(agility=18),
         price=350,
         for_classes=(ROGUE,),
     ),
@@ -3588,18 +3579,17 @@ ITEMS: tuple[Item, ...] = tuple(
         # гопник-воин выходит теперь с топором, а не с дробящей битой,
         # которой он не владеет.
         #
-        # Числа у него битины, до единого: это перерисовка, а не новая
-        # вещь. Дай топору десятую ступень — и гопники-воины станут
-        # бить на треть сильнее, а рейд втроём провалится вдвое чаще
-        # (61% побед против 76%). Владелец просил перерисовать оружие,
-        # а не усилить банду
-        strength=3,
-        damage_min=12,
-        damage_max=20,
-        accuracy=0.4,
-        anticrit=0.37,
-        level_required=8,
-        requires=Stats(strength=22),
+        # Стоит он на десятой ступени, как и вся добыча стычки: с неё
+        # падает только то, что по её уровню. Числа фанатские — треть
+        # сверху над ступенью, — и бьёт гопник-воин ими заметно
+        # сильнее, чем прежней битой восьмой ступени
+        strength=4,
+        damage_min=18,
+        damage_max=27,
+        accuracy=0.5,
+        anticrit=0.45,
+        level_required=10,
+        requires=Stats(strength=25),
         price=1500,
         for_classes=(WARRIOR,),
         shelf=FAN_SHELF,
@@ -3985,13 +3975,16 @@ ITEMS: tuple[Item, ...] = tuple(
         "🔪",
         kind=ItemKind.WEAPON,
         instrumental="складным ножом",
-        intuition=2,
-        damage_min=3,
-        damage_max=11,
-        crit=0.09,
-        accuracy=0.1,
-        level_required=2,
-        requires=Stats(intuition=15),
+        # Добыча стычки, а стычка десятого уровня: всё, что с неё
+        # падает, стоит на её ступени. Числа фанатские — треть сверху
+        # над десятой, — а доли трикстерские, как у всего колющего
+        agility=4,
+        damage_min=14,
+        damage_max=31,
+        dodge=0.5,
+        anticrit=0.25,
+        level_required=10,
+        requires=Stats(agility=25),
         price=1500,
         for_classes=(ROGUE,),
         shelf=FAN_SHELF,

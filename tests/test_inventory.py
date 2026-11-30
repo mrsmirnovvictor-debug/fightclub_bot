@@ -158,16 +158,17 @@ def test_requirements_are_counted_by_own_stats():
     """Сила и уровень спрашиваются порознь, и оба обязательны.
 
     Кастет — первая ступень лестницы: уровня он не спрашивает совсем,
-    зато шесть силы спрашивает сразу. Бита стоит на четвёртой: силы на
+    зато шесть проворства спрашивает сразу — колющее это вид трикстера,
+    и живёт оно его характеристикой. Бита стоит на четвёртой: силы на
     неё хватит задолго до того, как город её продаст. Берём обе, чтобы
     в проверке было видно и то требование, что упирается в статы, и то,
     что упирается в уровень.
     """
     weak = Stats(strength=5, agility=5, intuition=5, endurance=5)
-    strong = Stats(strength=6, agility=5, intuition=5, endurance=5)
-    assert not can_equip(KNUCKLES, level=5, stats=weak)  # не хватает силы
+    strong = Stats(strength=5, agility=6, intuition=5, endurance=5)
+    assert not can_equip(KNUCKLES, level=5, stats=weak)  # не хватает проворства
     assert can_equip(KNUCKLES, level=1, stats=strong)
-    assert describe_requirements(KNUCKLES) == "уровень 1, сила 6"
+    assert describe_requirements(KNUCKLES) == "уровень 1, проворство 6"
 
     bat = CATALOGUE["bat"]
     mighty = Stats(strength=14, agility=5, intuition=5, endurance=5)

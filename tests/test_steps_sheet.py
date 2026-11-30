@@ -94,8 +94,8 @@ def test_a_thing_whose_numbers_the_owner_sets_stands_apart():
     assert apart["vcpd_stun_device"]["apart"] == "награда"
     assert apart["lightsaber"]["apart"] == "за звёзды"
     assert apart["chief_baton"]["apart"] == "форма должности"
-    assert apart["fan_boss_bat"]["apart"] == "фанатская полка"
-    assert apart["tank_energy_maul"]["apart"] == "кибернетика"
+    assert apart["fan_boss_bat"]["apart"] == "добыча: фанаты"
+    assert apart["tank_energy_maul"]["apart"] == "добыча: база"
     for row in payload["apart"]:
         assert row["apart"], row["code"]
         assert apart_reason(CATALOGUE[row["code"]]) == row["apart"]

@@ -168,8 +168,10 @@ def test_every_row_says_which_counter_it_came_from():
 
     assert rows["bat"]["counter"] == CLUB_COUNTER
     assert rows["set_hero_weapon"]["counter"] == CLUB_COUNTER, "набор — та же лавка"
-    assert rows["fan_boss_bat"]["counter"] == "фанатская полка"
-    assert rows["tank_energy_maul"]["counter"] == "кибернетика"
+    # Полки рейдов названы рейдом: добычу владелец смотрит целиком —
+    # вся ли она по уровню своего рейда
+    assert rows["fan_boss_bat"]["counter"] == "добыча: фанаты"
+    assert rows["tank_energy_maul"]["counter"] == "добыча: база"
     assert rows["vcpd_stun_device"]["counter"] == "награда"
     assert rows["chief_baton"]["counter"] == "форма должности"
     assert rows["lightsaber"]["counter"] == "за звёзды"
