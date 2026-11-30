@@ -173,10 +173,10 @@ def test_requirements_are_counted_by_own_stats():
     # Бита — дробящее, то есть вид танка, и спрашивает она его
     # характеристику: выносливость
     bat = CATALOGUE["bat"]
-    hardy = Stats(strength=5, agility=5, intuition=5, endurance=14)
+    hardy = Stats(strength=5, agility=5, intuition=5, endurance=15)
     assert not can_equip(bat, level=2, stats=hardy)  # не хватает уровня
     assert can_equip(bat, level=4, stats=hardy)
-    assert describe_requirements(bat) == "уровень 4, выносливость 14"
+    assert describe_requirements(bat) == "уровень 4, выносливость 15"
 
 
 # ---------- лавка и инвентарь ----------

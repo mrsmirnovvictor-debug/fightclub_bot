@@ -8,7 +8,13 @@
 
 from __future__ import annotations
 
-from bot.game.classes import START_POINTS, FighterClass, Stat, Stats
+from bot.game.classes import (
+    START_POINTS,
+    START_POINTS_PER_STAT_CAP,
+    FighterClass,
+    Stat,
+    Stats,
+)
 from bot.game.economy import MICRO_UPS_PER_LEVEL
 from bot.game.equipment import (
     ALL_SLOTS,
@@ -39,6 +45,28 @@ def developed_stats(fclass: FighterClass, level: int) -> Stats:
     for step in range(START_POINTS + MICRO_UPS_PER_LEVEL * (level - 1)):
         stats = stats.plus(Stat(plan[step % len(plan)]))
     return stats
+
+
+def focused_stat(fclass: FighterClass, level: int, stat: Stat) -> int:
+    """Сколько этой характеристики у бойца, вложившего в неё всё, что можно.
+
+    Эталонная сборка (`developed_stats`) — боец осмысленный, а не
+    крайний: она делит очки между профильной характеристикой, силой и
+    выносливостью. Верхнее оружие требует больше: с правок владельца от
+    30 ноября требование десятой ступени — 30, а эталон к десятому
+    уровню приходит с 25–26. Вещь от этого не становится мёртвой — её
+    держит боец, вложившийся в одно, — и чтобы отличить «требует
+    специализации» от «не надеть никому», нужна вторая граница: предел.
+
+    Предел считается по правилам прокачки, а не на глаз: при создании в
+    один стат нельзя вложить больше `START_POINTS_PER_STAT_CAP`,
+    дальше каждый уровень даёт `MICRO_UPS_PER_LEVEL` очков, и
+    выносливость вдобавок растёт сама по очку за уровень.
+    """
+    base = fclass.base_stats.plus(Stat.ENDURANCE, level - 1)
+    pool = min(START_POINTS, START_POINTS_PER_STAT_CAP)
+    pool += MICRO_UPS_PER_LEVEL * (level - 1)
+    return base.get(stat) + pool
 
 
 def advised_families(class_code: str):

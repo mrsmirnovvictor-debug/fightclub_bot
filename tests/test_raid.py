@@ -1051,23 +1051,35 @@ def test_the_boss_carries_his_own_hammer():
 def test_the_hammer_sits_on_the_tenth_rung_of_the_ladder():
     """Числа кувалды — десятой ступени, а не выдуманные.
 
-    Доли оружия растут по полосе своей ступени — её считает
-    `bot/content/ladder.py`, по пять пунктов за уровень. Кувалда,
-    выпавшая из полосы, читалась бы как чужая вещь: первая её редакция
-    с точностью 0.12 стояла на четвёртой ступени.
+    Главная доля оружия держится полосы своей ступени — её считает
+    `bot/content/ladder.py`. Кувалда, выпавшая из полосы, читалась бы
+    как чужая вещь: первая её редакция с точностью 0.12 стояла на
+    четвёртой ступени.
 
     Сверяемся с фанатской битой той же ступени, а не со ступенью ниже:
     когда владелец переложил уровни, «Колун» встал на ту же десятую, и
     «ступень ниже» сравнивала вещь сама с собой.
+
+    Сравниваем главные доли, а не точность с точностью: правкой 30
+    ноября владелец снял с фанатской биты точность вовсе и отдал ей крит
+    с антикритом — она стала танковой, как и положено дробящему. Общего
+    у двух вещей осталось главное: обе несут долю на потолке десятой
+    ступени и обе просят ту же выносливость.
     """
-    from bot.content.ladder import share_cap
+    from bot.content.ladder import share_cap, share_floor
     from bot.game.equipment import get_item
+
+    def lead(item):
+        return max(item.accuracy, item.dodge, item.crit, item.anticrit, item.counter)
 
     hammer = get_item(CELLAR_BOSS.weapon)
     tenth = get_item("fan_boss_bat")
 
     assert hammer.level_required == GEAR_TOP_LEVEL
-    assert hammer.accuracy == tenth.accuracy == share_cap(GEAR_TOP_LEVEL)
+    for one in (hammer, tenth):
+        assert share_floor(GEAR_TOP_LEVEL) <= lead(one) <= share_cap(GEAR_TOP_LEVEL), (
+            f"{one.title}: главная доля {lead(one):.0%} вне полосы ступени"
+        )
     assert hammer.anticrit == tenth.anticrit
     assert hammer.requires.endurance == tenth.requires.endurance
 

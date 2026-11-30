@@ -102,11 +102,15 @@ def test_the_whole_catalogue_lives_in_one_bucket():
 def test_percent_bonuses_stay_within_their_caps():
     """Проценты идут лестницей, и у одежды с оружием она разная.
 
-    Главные доли живут на оружии: 10–15% на пятом уровне, 45–50% на
-    десятом. Числа крупные намеренно — в бою они вычитаются парами, и
+    Главные доли живут на оружии: 30% на пятой ступени, 75% на
+    десятой. Числа крупные намеренно — в бою они вычитаются парами, и
     решает разница, а не величина. Мелкая доля тонула в характеристиках:
     у трикстера с ассасином уворот и крит и без вещей упирались в свой
     потолок, и написанное на оружии в бой просто не доходило.
+
+    Потолок у каждой ступени свой и стоит столбцом в
+    `bot/content/ladder.py`: ровной формулы в нём нет — на восьмой
+    ступени владелец осадил его обратно до сорока.
 
     У одежды полоса своя и держит сумму долей на одной вещи, а не каждую
     по отдельности: набор воина размазывает проценты по всем четырём
@@ -135,10 +139,16 @@ def test_percent_bonuses_stay_within_their_caps():
 def test_every_weapon_of_its_tier_carries_the_share_of_its_tier():
     """Оружие своей ступени прибавляет заметно — иначе доля ничего не решает.
 
-    Полоса узкая (пять пунктов), и главная доля обязана в неё попасть.
-    Вторая доля — ответ той паре, которой этот класс держит удар, — может
-    быть и меньше: у трикстера контрудар вполовину уворота, потому что
-    гасить крит — дело танка, и в этом весь круг.
+    Низ полосы — половина потолка своей ступени, и главная доля вещи
+    обязана до него дотянуть. Вторая доля — ответ той паре, которой этот
+    класс держит удар, — может быть и меньше: у трикстера контрудар
+    вполовину уворота, потому что гасить крит — дело танка, и в этом весь
+    круг.
+
+    Половина, а не «пять пунктов»: с правок 30 ноября вещь несёт две-четыре
+    доли, и у каждой ступени свой потолок. «Топор героя» девятой ступени
+    стоит ровно на половине (25% против потолка 50%) — ниже него не
+    опускается никто.
     """
     for item in SHOWCASE:
         if not item.is_weapon or item.level_required < EARLY_LEVELS:
@@ -733,8 +743,9 @@ def test_a_set_weapon_alone_does_not_beat_the_club_one():
     уровнем выше. Так и платят — за комплект, который поднимает это
     оружие множителем, а не за саму вещь.
 
-    Доля у набора по низу полосы, у лавки по верху: ещё одна причина
-    собирать комплект, а не обходиться вещью.
+    Доля у набора в полосе своей ступени, как и у лавочного оружия:
+    наборная ступень стоит выше клубной, и платят за комплект и за
+    множитель, который он даёт, а не за долю.
     """
     from bot.content.items import SET_WEAPONS
     from bot.content.ladder import share_cap, share_floor, step_of
@@ -774,10 +785,12 @@ def test_a_set_weapon_alone_does_not_beat_the_club_one():
             assert middle(item) < min(middle(one) for one in upper), item.code
         top = max(shares(item))
         if top:
-            assert abs(top - share_floor(level)) <= 0.015, (
+            assert top >= share_floor(level) - 1e-9, (
                 f"{item.title}: доля {top:.0%}, низ полосы {share_floor(level):.0%}"
             )
-            assert top < share_cap(level) + 1e-9, item.code
+            assert top <= share_cap(level) + 1e-9, (
+                f"{item.title}: доля {top:.0%}, потолок {share_cap(level):.0%}"
+            )
 
     assert checked >= 8, f"наборных вещей между ступенями нашлось {checked}"
 
@@ -1456,9 +1469,16 @@ def test_a_weapon_asks_the_stat_of_the_class_whose_kind_it_is():
     глазами, по двум таблицам сразу.
 
     Правило про главное требование, а не про все: герой девятой
-    ступени просит силу 19 и выносливость 15, и это честно — тяжёлую
-    секиру держат и тем, и другим. Главное требование у него силовое,
-    как и положено рубящему.
+    ступени просит силу 19 и выносливость 27, и тяжёлую секиру правда
+    держат и тем, и другим.
+
+    **Набор героя — единственное изъятие, и оно владельцево.** Правкой
+    30 ноября он поднял герою выносливость с 15 до 27 — до требования
+    девятой ступени, — а силу оставил на 19. Вышло рубящее оружие, у
+    которого главное требование выносливое, и это осознанно: набор
+    героя — самый тяжёлый в игре, секиру с топором в нём держат корпусом.
+    Изъятие названо кодами, а не видом: заедет на выносливость ещё одно
+    рубящее — правило упадёт, и так и надо.
     """
     from bot.game.classes import FIGHTER_CLASSES
     from bot.game.mastery import WeaponFamily
@@ -1472,6 +1492,8 @@ def test_a_weapon_asks_the_stat_of_the_class_whose_kind_it_is():
         WeaponFamily.SLASHING.value: ("assassin", "intuition"),
     }
     fields = ("strength", "agility", "intuition", "endurance")
+    # Набор героя: выносливость главнее силы по воле владельца
+    BY_BODY = {"set_hero_weapon", "set_hero_pair"}
 
     checked = 0
     for item in CATALOGUE.values():
@@ -1488,6 +1510,12 @@ def test_a_weapon_asks_the_stat_of_the_class_whose_kind_it_is():
         checked += 1
         code, stat = OWN[item.family]
         top = max(need, key=lambda name: need[name])
+        if item.code in BY_BODY:
+            # Герой держит своё корпусом: выносливость на требовании
+            # ступени, сила — второй строкой, но она есть
+            assert top == "endurance", f"{item.title}: {top} вместо выносливости"
+            assert need.get(stat), f"{item.title}: силу у героя не спрашивают вовсе"
+            continue
         assert top == stat, (
             f"{item.title}: {item.family} — вид {FIGHTER_CLASSES[code].title}, "
             f"а спрашивает {top}"
@@ -1503,10 +1531,10 @@ def test_a_weapon_asks_the_stat_of_the_class_whose_kind_it_is():
     assert tank.strength < 14, "сила у танка всё-таки растёт — правило пересмотреть"
 
 
-def test_a_crushing_weapon_holds_its_anticrit_on_the_band():
-    """Дробящее держит антикрит на полосе своей ступени — всё, без изъятий.
+def test_a_crushing_weapon_leads_with_its_anticrit():
+    """У дробящего антикрит — главная доля, и не ниже половины ступени.
 
-    Антикрит на дробящем — не вторая доля, а главная. Дробящее — вид
+    Антикрит на дробящем — не вторая доля, а первая. Дробящее — вид
     танка, а танк в круге держит ассасина именно антикритом: нет
     антикрита — нет третьей ноги круга, и выбор между классами
     перестаёт быть выбором.
@@ -1518,12 +1546,24 @@ def test_a_crushing_weapon_holds_its_anticrit_on_the_band():
     такое не ловится: доля стоит в полосе, лестница сходится, а круг
     сломан.
 
-    Полоса у клубного оружия и у наборов разная: клубное стоит на
-    потолке своей ступени, набор — на полу (свою половину он добирает
-    комплектом). Обе считает `bot/content/ladder.py`, и сравниваем с
-    тем же числом, что проверяет стол ступеней.
+    **Проверяем главенство, а не потолок.** Прежде правило требовало
+    ровно потолка ступени, и с правками 30 ноября это стало неправдой:
+    «Армейский молот» седьмой ступени несёт антикрит 30% при потолке 50%
+    — владелец отдал верх полосы «Армейской бите» того же набора. Круг
+    держится не от того, что антикрит упёрся в потолок, а от того, что
+    на дробящем он крупнее остальных долей и дотягивает до низа полосы.
+
+    **«Деревянная бита» — изъятие, и оно владельцево.** Правкой 30
+    ноября он снял с неё антикрит вовсе (10% → 0) и отдал ей крит.
+    Вторая ступень, первая вещь после кастета, — цена ошибки там
+    невелика; изъятие названо кодом, и заедет на крит ещё одно дробящее
+    — правило упадёт.
     """
-    from bot.content.ladder import share_cap, share_floor
+    from bot.content.ladder import share_floor
+
+    # Единственное дробящее без антикрита: так решил владелец
+    NO_ANTICRIT = {"pipe"}
+    OTHERS = ("accuracy", "dodge", "crit", "counter")
 
     checked = 0
     for item in CATALOGUE.values():
@@ -1533,13 +1573,72 @@ def test_a_crushing_weapon_holds_its_anticrit_on_the_band():
         # своих, числа берут не из стола: их назначает владелец
         if item.shelf or item.reward or item.stars:
             continue
+        where = f"{item.title} (ур. {item.level_required})"
+        if item.code in NO_ANTICRIT:
+            assert not item.anticrit, f"{where}: антикрит вернулся — снять изъятие"
+            continue
         checked += 1
-        band = share_floor if item.kit else share_cap
-        assert abs(item.anticrit - band(item.level_required)) <= 0.015, (
-            f"{item.title} (ур. {item.level_required}): антикрит "
-            f"{item.anticrit:.0%} против полосы {band(item.level_required):.0%}"
+        floor = share_floor(item.level_required)
+        assert item.anticrit >= floor - 1e-9, (
+            f"{where}: антикрит {item.anticrit:.0%} ниже низа полосы {floor:.0%}"
         )
+        for field in OTHERS:
+            assert getattr(item, field) <= item.anticrit + 1e-9, (
+                f"{where}: {field} {getattr(item, field):.0%} выше антикрита "
+                f"{item.anticrit:.0%} — дробящее перестало быть танковым"
+            )
     assert checked >= 12, f"дробящего по столу нашлось {checked}"
+
+
+def test_the_requirement_of_a_step_is_reachable_by_a_focused_fighter():
+    """Требование ступени берётся вложившимся бойцом — пусть и не эталоном.
+
+    Правкой 30 ноября владелец поднял требования всей лестницы: 6, 10,
+    12, 15, 18, 20, 22, 25, 27, 30. Растут они быстрее бойца —
+    эталонная сборка (`developed_stats`) добавляет в профильную
+    характеристику по два очка за уровень и со второй ступени до
+    требования своего оружия не дотягивается: на десятой ступени воину,
+    трикстеру и ассасину не хватает четырёх-пяти очков. Танка это не
+    касается — выносливость идёт сама по очку за уровень.
+
+    Значит ли это, что верхнее оружие надеть некому? Нет: эталон — боец
+    осмысленный, а не крайний, он делит очки между своим статом, силой и
+    выносливостью. Боец, вложившийся в одно, приходит на десятом уровне
+    к 44–45, и требование 30 — это три пятых его пути. Эта граница и
+    проверяется: за ней вещь стала бы мёртвым грузом, как кибернетика с
+    требованием выносливости двенадцатой ступени на восьмой.
+
+    Правило держит ровно то, что отличает «требует специализации» от
+    «не надеть никому», — и падает, если лестница требований уйдёт выше
+    предела прокачки.
+    """
+    from bot.content.ladder import STEPS
+    from bot.game.classes import FIGHTER_CLASSES, Stat
+    from bot.game.mastery import WeaponFamily
+    from bot.game.reference import developed_stats, focused_stat
+
+    # Чей вид и какой характеристикой живёт этот класс
+    OWN = {
+        WeaponFamily.PIERCING.value: ("rogue", Stat.AGILITY),
+        WeaponFamily.CHOPPING.value: ("warrior", Stat.STRENGTH),
+        WeaponFamily.CRUSHING.value: ("tank", Stat.ENDURANCE),
+        WeaponFamily.SLASHING.value: ("assassin", Stat.INTUITION),
+    }
+
+    for level, step in STEPS.items():
+        for code, stat in OWN.values():
+            fclass = FIGHTER_CLASSES[code]
+            limit = focused_stat(fclass, level, stat)
+            assert limit >= step.requires, (
+                f"ступень {level}: {code} не доберёт {stat.value} до "
+                f"{step.requires} даже вложив всё ({limit})"
+            )
+        # Танк доходит до своего и эталоном: выносливость ему идёт сама
+        tank = developed_stats(FIGHTER_CLASSES["tank"], level)
+        assert tank.get(Stat.ENDURANCE) >= step.requires, (
+            f"ступень {level}: эталонный танк не надел своё дробящее "
+            f"({tank.get(Stat.ENDURANCE)} против {step.requires})"
+        )
 
 
 def test_the_catalogue_follows_the_ladder_of_steps():
@@ -1554,6 +1653,10 @@ def test_the_catalogue_follows_the_ladder_of_steps():
     Призы по столу не считаются: у фанатской полки своя треть сверху, у
     кибернетики и наградного числа назначает владелец. Стол отвечает за
     то, что продаётся в лавке и выдаётся в наборах.
+
+    Требование — одно число на ступень, и берём у вещи главное из её
+    требований: герой девятой просит силу 19 и выносливость 27, и 27 —
+    это и есть требование ступени.
     """
     from bot.content.ladder import HEAVY_TIMES, share_cap, share_floor, step_of
     from bot.game.classes import ALL_STATS
@@ -1585,9 +1688,10 @@ def test_the_catalogue_follows_the_ladder_of_steps():
 
         top = max((getattr(item, field) for field in SHARES), default=0.0)
         if top:
-            band = share_floor if item.kit else share_cap
-            assert abs(top - band(item.level_required)) <= 0.015, (
-                f"{where}: доля {top:.0%} против {band(item.level_required):.0%}"
+            floor = share_floor(item.level_required)
+            cap = share_cap(item.level_required)
+            assert floor - 1e-9 <= top <= cap + 1e-9, (
+                f"{where}: доля {top:.0%} вне полосы {floor:.0%}–{cap:.0%}"
             )
 
         needs = max(

@@ -24,7 +24,14 @@
 
 from __future__ import annotations
 
-from bot.content.ladder import HEAVY_TIMES, STEPS, share_cap, share_floor, step_of
+from bot.content.ladder import (
+    HEAVY_TIMES,
+    PRIZE_STEPS,
+    STEPS,
+    share_cap,
+    share_floor,
+    step_of,
+)
 from bot.game.equipment import CATALOGUE, Item, ItemKind
 from bot.game.mastery import WeaponFamily
 from bot.webapp.arsenal import (
@@ -72,7 +79,12 @@ def step_row(level: int, items: list[dict]) -> dict:
     # Ступень клубная или наборная — по тому, чья цена на ней стоит.
     # Владелец переложил лавку через ступень: клубные вещи на чётных и
     # первой, наборы между ними
-    kind = "наборная" if step.set_price else "клубная"
+    # Призовая ступень — та, до которой лавка не доходит: выше десятой
+    # покупать нечего, и доли стол там не держит. Писать на ней полосу
+    # значило бы обещать потолок, которого нет: числа трофеям назначает
+    # владелец руками
+    prize = level in PRIZE_STEPS
+    kind = "призовая" if prize else ("наборная" if step.set_price else "клубная")
     # Дыру считаем по живому: снятое с прилавка ступень не закрывает,
     # хоть и лежит на ней. Иначе ступень, с которой владелец убрал
     # последний нож, выглядела бы полной
@@ -90,8 +102,8 @@ def step_row(level: int, items: list[dict]) -> dict:
         "heavy_gain": round(step.gain * HEAVY_TIMES),
         "price": step.set_price or step.club_price,
         "requires": step.requires,
-        "cap": round(share_cap(level) * 100),
-        "floor": round(share_floor(level) * 100),
+        "cap": None if prize else round(share_cap(level) * 100),
+        "floor": None if prize else round(share_floor(level) * 100),
         "items": items,
         # Дыры — только по оружию: щит вида не имеет, и спрашивать с
         # ступени «где дробящий щит» бессмысленно

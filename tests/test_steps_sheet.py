@@ -11,7 +11,13 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bot.config import Config
-from bot.content.ladder import HEAVY_TIMES, STEPS, share_cap, share_floor
+from bot.content.ladder import (
+    HEAVY_TIMES,
+    PRIZE_STEPS,
+    STEPS,
+    share_cap,
+    share_floor,
+)
 from bot.game.equipment import CATALOGUE, ItemKind
 from bot.webapp.server import STATIC_DIR, create_app
 from bot.webapp.steps import apart_reason, off_the_step, steps_payload
@@ -47,6 +53,13 @@ def test_the_sheet_holds_every_step_of_the_table():
         assert mine["gain"] == step.gain
         assert mine["requires"] == step.requires
         assert mine["price"] == (step.set_price or step.club_price)
+        # Выше десятой лавка не торгует: ступень призовая, и полосу
+        # долей стол на ней не держит — писать её значило бы обещать
+        # потолок, которого нет. Трофеям числа назначает владелец
+        if level in PRIZE_STEPS:
+            assert mine["kind"] == "призовая", level
+            assert mine["cap"] is None and mine["floor"] is None, level
+            continue
         assert mine["cap"] == round(share_cap(level) * 100)
         assert mine["floor"] == round(share_floor(level) * 100)
         # Чья ступень — по тому, чья цена на ней стоит: клубная лавка

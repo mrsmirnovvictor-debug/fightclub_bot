@@ -38,7 +38,7 @@ from bot.game.equipment import (
     Slot,
     shelf_of,
 )
-from bot.game.gear import ALL_SLOTS, weapon_share_cap, weapon_share_floor
+from bot.game.gear import ALL_SLOTS
 from bot.game.locations import Service, get_location
 from bot.game.potions import BASE_PASS, STADIUM_PASS, get_potion
 from bot.game.raid import (
@@ -66,6 +66,13 @@ from tests.test_duel_flow import FakeBot
 BASE = "military_base"
 CHAT_ID = -100500
 THREAD_ID = 7
+
+# Главная доля кибернетической полки. Со столом ступеней она не
+# считается: выше десятой клуб не торгует, и числа призовой зоне
+# назначает владелец руками — см.
+# `test_the_trophy_keeps_the_ladder_of_its_tier`, где названы и два
+# трофея, которым он сделал исключение
+SHELF_LEAD = 0.60
 
 MONDAY = date(2026, 10, 26)  # понедельник
 TUESDAY = date(2026, 10, 27)
@@ -288,8 +295,8 @@ def test_the_pistol_is_the_guards_own_and_nowhere_on_sale():
         "https://pub-44581ebfe3a240b9b46b8d169429b1c0.r2.dev"
         "/items_new/soldier/pistol.jpg"
     )
-    # Точность на потолке своей ступени, и ни пунктом выше
-    assert pistol.accuracy <= weapon_share_cap(MILITARY_LEVEL) + 1e-9
+    # Точность на главной доле своей полки, и ни пунктом выше
+    assert pistol.accuracy <= SHELF_LEAD + 1e-9
 
 
 def test_the_pistol_holds_eight_shots_and_hits_for_a_hundred_and_fifty():
@@ -415,9 +422,15 @@ def test_the_magazine_costs_a_top_set_fighter_most_of_his_health():
     median = losses[runs // 2]
     full = a_club_fighter().max_hp
     assert median > full * 0.5, f"магазин снимает только {median} из {full}"
-    # Каждый шестой магазин кладёт бойца насмерть
+    # Каждый двадцатый магазин кладёт бойца насмерть. Прежде был каждый
+    # десятый: правкой 30 ноября владелец переложил доли наборам девятой
+    # ступени — у оружия вышибалы антикрит с 40% до 50%, у героя целиком
+    # новый набор долей, — и эталонный воин города (а он на десятом
+    # уровне донашивает именно оружие девятой) стал держать выстрел
+    # крепче. Медиана при этом так и снимает больше половины запаса —
+    # смысл правила цел
     deadly = sum(1 for one in losses if one >= full) / runs
-    assert deadly >= 0.1, f"смертельных магазинов всего {deadly:.0%}"
+    assert deadly >= 0.05, f"смертельных магазинов всего {deadly:.0%}"
 
     # А клинком — ровно вдвое меньше: это и есть разница, из-за которой
     # рейд проходили в соло без потерь
@@ -543,12 +556,21 @@ def test_the_trophy_is_worn_by_the_class_it_was_given_to():
 
     Правило от этого не изменилось, только стало строже к уровню:
     клинок спрашивает ровно одну характеристику, и к своей ступени она
-    есть у каждого класса, которому клинок предложен. Без этого вещь
-    лежит в рюкзаке мёртвым грузом — именно так и вышло, когда два
-    трофея съехали на восьмую и десятую ступень с требованием
-    выносливости двенадцатой: ассасину до неё ещё четыре уровня.
+    есть у того, кому клинок предложен. Без этого вещь лежит в рюкзаке
+    мёртвым грузом — именно так и вышло, когда два трофея съехали на
+    восьмую и десятую ступень с требованием выносливости двенадцатой:
+    ассасину до неё ещё четыре уровня.
+
+    **Мерим пределом, а не эталоном.** Правкой 30 ноября владелец
+    выставил всей полке требование 40 — выше, чем приходит эталонная
+    сборка к двенадцатому уровню (29–30 в профильной характеристике).
+    Это не мёртвый груз, а цена верхнего трофея: вложившийся боец
+    приходит к 52, и четыре пятых пути ему хватает. Поэтому границей
+    служит `focused_stat` — сколько у бойца будет, если вложить в одно
+    всё, что дают правила прокачки, — а не середина.
     """
     from bot.game.classes import ALL_STATS
+    from bot.game.reference import focused_stat
 
     for item in CYBER_WEAPONS:
         need = item.requires
@@ -556,21 +578,32 @@ def test_the_trophy_is_worn_by_the_class_it_was_given_to():
         assert len(asked) == 1, f"{item.code}: спрашивает {asked}"
         mine = item.for_classes or tuple(FIGHTER_CLASSES)
         for code in mine:
-            grown = developed_stats(FIGHTER_CLASSES[code], item.level_required)
-            assert grown.get(asked[0]) >= need.get(asked[0]), (
-                f"{item.code}: {code} не дотягивается до {asked[0]}"
+            limit = focused_stat(
+                FIGHTER_CLASSES[code], item.level_required, asked[0]
+            )
+            assert limit >= need.get(asked[0]), (
+                f"{item.code}: {code} не дотягивается до {asked[0]} "
+                f"даже вложив всё ({limit} против {need.get(asked[0])})"
             )
 
 
 def test_the_trophy_keeps_the_ladder_of_its_tier():
-    """Доли трофея идут по полосе двенадцатой ступени, и пары сходятся.
+    """Доли трофея идут по числу своей полки, и пары сходятся.
 
-    Полоса узкая, и обе стороны обеих пар обязаны быть на ступени: иначе
-    уворот трикстера некому сбить точностью, а крит ассасина — антикритом,
-    и круг классов переворачивается на одном трофее.
+    Обе стороны обеих пар обязаны быть на полке: иначе уворот трикстера
+    некому сбить точностью, а крит ассасина — антикритом, и круг классов
+    переворачивается на одном трофее.
+
+    **Число полки — её собственное, а не со стола ступеней.** Выше
+    десятой ступени клуб не торгует, и потолок долей там снят: числа
+    призовой зоне назначает владелец руками. У кибернетики это ровно
+    60% — и так у десяти клинков из двенадцати. Двум он сделал
+    исключение правкой 30 ноября, и оба названы кодом: энергетической
+    кувалде отдал антикрит 100% (её и брать стоит только за него), а
+    энергетическому мечу оставил 30% на все четыре доли — вещь слабее
+    своей полки, и это выбор, а не просчёт.
     """
-    floor = weapon_share_floor(12)
-    cap = weapon_share_cap(12)
+    APART = {"tank_energy_maul": 1.00, "warrior_energy_sword": 0.30}
     best: dict[str, float] = {}
     for item in CYBER_WEAPONS:
         shares = {
@@ -581,14 +614,17 @@ def test_the_trophy_keeps_the_ladder_of_its_tier():
             "counter": item.counter,
         }
         top = max(shares.values())
-        assert floor <= top <= cap, f"{item.code}: {top:.0%}"
+        want = APART.get(item.code, SHELF_LEAD)
+        assert abs(top - want) <= 1e-9, f"{item.code}: {top:.0%} против {want:.0%}"
         for name, value in shares.items():
             best[name] = max(best.get(name, 0.0), value)
         # Плоская прибавка не обгоняет свой уровень
         assert max(item.strength, item.agility, item.intuition) <= 7, item.code
         assert item.bonus.endurance == 0, item.code
     for one, other in (("dodge", "accuracy"), ("crit", "anticrit")):
-        assert best[one] >= floor and best[other] >= floor, f"{one}/{other}"
+        assert best[one] >= SHELF_LEAD and best[other] >= SHELF_LEAD, (
+            f"{one}/{other}: {best[one]:.0%} против {best[other]:.0%}"
+        )
 
 
 def test_the_trophy_tops_the_ladder_without_breaking_it():
@@ -870,8 +906,8 @@ def test_the_sword_of_the_guard_holds_the_chiefs_level():
     # ассасинские — уворот с критом вместо точности с антикритом
     assert lead(sword) >= lead(chief)
     assert sword.strength >= chief.strength
-    # И по полосе своей ступени он всё ещё проходит
-    assert sword.accuracy <= weapon_share_cap(MILITARY_LEVEL)
+    # И главной долей своей полки он всё ещё не обгоняет
+    assert max(sword.crit, sword.anticrit) <= SHELF_LEAD + 1e-9
 
 
 def test_the_level_of_the_guards_matches_their_uniform():

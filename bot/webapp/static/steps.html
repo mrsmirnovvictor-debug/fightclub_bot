@@ -152,8 +152,9 @@
     цена, требование и полоса долей — берутся из стола ступеней, а не из
     головы: клубные вещи стоят на ступенях 1-2-4-6-8-10-12, наборы между
     ними, двуручное написано на половину сильнее своей ступени и стоит те
-    же деньги. Пустая ступень и дыра по виду урона — это уровень, на
-    котором классу нечего купить, и они названы прямо.
+    же деньги. Выше десятой лавка не торгует — там призовая зона, и доли
+    стол на ней не держит. Пустая ступень и дыра по виду урона — это
+    уровень, на котором классу нечего купить, и они названы прямо.
   </p>
   <p class="lede">
     Числа правят не здесь, а на <a href="/arsenal">сверочном листе
@@ -365,7 +366,7 @@
         "+" + step.gain + " / +" + step.heavy_gain,
         String(step.price),
         String(step.requires),
-        step.floor + "–" + step.cap + "%",
+        step.cap === null ? "—" : step.floor + "–" + step.cap + "%",
         String(live.length),
         step.gaps.length ? String(step.gaps.length) : "—",
       ];
@@ -400,7 +401,12 @@
         ["прибавка ", "+" + step.gain + " (двуручное +" + step.heavy_gain + ")"],
         ["цена ", String(step.price)],
         ["требование ", String(step.requires)],
-        ["полоса долей ", step.floor + "–" + step.cap + "%"],
+        [
+          "полоса долей ",
+          step.cap === null
+            ? "стол не держит"
+            : step.floor + "–" + step.cap + "%",
+        ],
       ].forEach(function (pair) {
         const span = el("span");
         span.appendChild(document.createTextNode(pair[0]));

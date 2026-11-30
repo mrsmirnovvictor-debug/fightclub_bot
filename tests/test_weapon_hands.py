@@ -544,7 +544,10 @@ async def test_a_trickster_pairs_two_copies_of_his_own_weapon(db):
         level=9,
         mastery={PIERCING: 9},
         holds={OFFHAND: 9},
-        **Stats(strength=20, agility=25, intuition=20, endurance=20).as_dict(),
+        # Проворства ровно под «Кинжал с пикой» девятой ступени: правкой
+        # 30 ноября владелец поднял требования всей лестницы, и с
+        # двадцатью пятью шулер своё парное оружие уже не надевал
+        **Stats(strength=20, agility=27, intuition=20, endurance=20).as_dict(),
     )
     await db.save_player(player)
 
