@@ -46,6 +46,9 @@ from bot.game.trainer import (  # noqa: E402
 )
 from bot.game.reference import (  # noqa: E402
     developed_stats,
+    equipment_of,
+    fan_kit,
+    jewel_kit,
     kit_price,
     reference_equipment,
 )
@@ -271,31 +274,81 @@ CIRCLE_SEEDS = (2024, 4048, 6072, 8096)
 # третьим и пятым уровнями у танка против ассасина всего полтора очка.
 CIRCLE_EDGE = 0.53
 
+# Полоса, в которую круг должен попадать: перевес заметен, но не решает
+# бой за игрока. Ниже низа выбор класса ничего не значит, выше верха
+# встреча с «своим» соперником перестаёт быть боем — и тот, кому не
+# повезло с классом, уходит из игры. Числа выбраны владельцем.
+CIRCLE_BAND = (0.55, 0.70)
+
+# Три гардероба, в которых круг обязан держаться одинаково. Эталонный
+# клубный решает лестницу, но игрок доходит и до ювелира, и до
+# фанатского прилавка — а доли там крупнее, и круг на них ломался уже
+# дважды. Уровни у каждого свои: фанатские вещи есть только на десятом,
+# украшения — с третьего
+WARDROBES = (
+    ("клубный эталон", reference_equipment, tuple(range(1, 11))),
+    ("украшения", lambda fclass, level: equipment_of(jewel_kit(fclass, level)),
+     (3, 6, 10)),
+    ("фанатское", lambda fclass, level: equipment_of(fan_kit(fclass, level)),
+     (10,)),
+)
+
+# Мерок две, и обе настоящие — круг обязан держаться в каждой.
+#
+# «До победы» — дуэль: `bot/duel_service.py` передаёт `NO_GONG`, судьи
+# нет, дерутся насмерть. «До гонга» — групповой бой, рейд и станция:
+# там бой кончается по ходам, и считает судья по нанесённому.
+#
+# Расходятся они не на проценты. Танк против ассасина в фанатском: до
+# победы 68%, до гонга 13% — то есть танк соперника всё-таки ломает, но
+# к гонгу стоит позади. Мерить одну мерку значит не знать половины игры:
+# правка, выпрямившая дуэль, может перевернуть рейд.
+MEASURES = (
+    ("до победы", {"gong": NO_GONG}),
+    ("до гонга", {}),
+)
+
 
 def triangle(runs: int, seed: int | None) -> None:
-    """Держится ли круг на каждом уровне: трикстер → танк → ассасин → трикстер.
+    """Держится ли круг: трикстер → танк → ассасин → трикстер, в трёх гардеробах.
 
     Ворота контентного пака. Новая вещь попадает в эталонный комплект
     сразу, а комплект и решает круг, — поэтому после каждого пака матрицу
     гоняют целиком, и красная клетка означает, что править надо числа
     вещи, а не тест.
+
+    **Гардеробов три, и мерить один — значит не мерить.** Клубный эталон
+    решает лестницу, но игрок доходит и до ювелира, и до фанатского
+    прилавка, а доли там крупнее клубных. Круг ломался на них дважды при
+    целом клубном: в последний раз правками 30 ноября, когда у танка
+    снялась точность и фанатская «Бита с гвоздями» осталась без ответа
+    на уворот — 13% против ассасина при 91% в клубном.
+
+    **Полоса, а не просто «больше половины».** `CIRCLE_BAND` — 55–70%:
+    ниже низа выбор класса ничего не решает, выше верха встреча со
+    «своим» соперником перестаёт быть боем. Поэтому в сводке клетки
+    делятся на четыре: разорвано, впритык, в полосе и перебор.
     """
-    levels = tuple(range(1, 11))
     seeds = (seed,) if seed is not None else CIRCLE_SEEDS
+    low, high = CIRCLE_BAND
 
-    def fighter(code: str, level: int, user_id: int) -> Fighter:
-        fclass = FIGHTER_CLASSES[code]
-        equipment = reference_equipment(fclass, level)
-        stats = developed_stats(fclass, level).merge(equipment.bonus)
-        return Fighter(user_id, fclass.title, fclass, stats, level, equipment=equipment)
+    def share(
+        gear, how: dict, winner: str, loser: str, level: int, count: int
+    ) -> float:
+        def fighter(code: str, user_id: int) -> Fighter:
+            fclass = FIGHTER_CLASSES[code]
+            equipment = gear(fclass, level)
+            stats = developed_stats(fclass, level).merge(equipment.bonus)
+            return Fighter(
+                user_id, fclass.title, fclass, stats, level, equipment=equipment
+            )
 
-    def share(winner: str, loser: str, level: int, count: int) -> float:
         total = 0.0
         for one in seeds:
             rng = random.Random(one + level)
             wins = 0.0
             for _ in range(count):
-                a, b = fighter(winner, level, 1), fighter(loser, level, 2)
+                a, b = fighter(winner, 1), fighter(loser, 2)
                 number = 1
                 while True:
                     result = resolve_round(
@@ -310,47 +363,69 @@ def triangle(runs: int, seed: int | None) -> None:
                         # проценты: танк против ассасина на шестом
                         # уровне брал по этой мерке 57%, а до победы
                         # берёт 96%
-                        gong=NO_GONG,
+                        **how,
                     )
                     if result.finished:
                         break
                     number += 1
-                wins += 1 if result.winner_id == 1 else 0.5 if result.winner_id is None else 0
+                wins += (
+                    1 if result.winner_id == 1
+                    else 0.5 if result.winner_id is None
+                    else 0
+                )
             total += wins / count
         return total / len(seeds)
 
-    print(f"круг: кто кого бьёт (в комплектах своего уровня, "
-          f"{runs * len(seeds)} боёв на клетку, спорные — вчетверо больше)\n")
-    print(f"{'пара':26}" + "".join(f"{'ур.' + str(level):>7}" for level in levels))
     broken: list[str] = []
     tight: list[str] = []
-    for winner, loser, why in CIRCLE:
-        shares = []
-        for level in levels:
-            value = share(winner, loser, level, runs)
-            where = f"{FIGHTER_CLASSES[winner].title} → {FIGHTER_CLASSES[loser].title}"
-            if value < CIRCLE_EDGE:
-                # Клетка на грани: на такой доле разброс решает больше
-                # правки, поэтому спорное место пересчитываем вчетверо
-                # длиннее — иначе ворота отвечают по-разному через раз
-                value = share(winner, loser, level, runs * 4)
-                if value <= 0.5:
-                    broken.append(f"{where} на {level} уровне: {value:.1%}")
-                else:
-                    tight.append(f"{where} на {level} уровне: {value:.1%}")
-            shares.append(value)
-        pair = f"{FIGHTER_CLASSES[winner].title} → {FIGHTER_CLASSES[loser].title}"
-        print(f"{pair:26}" + "".join(f"{s:>7.0%}" for s in shares) + f"   {why}")
-    if tight:
-        print("\nвпритык (в пределах разброса, но перевес на своей стороне):")
-        for line in tight:
-            print(f"  {line}")
-    if broken:
-        print("\nкруг разорван:")
-        for line in broken:
-            print(f"  {line}")
-    else:
-        print("\nкруг держится")
+    over: list[str] = []
+    print(
+        f"круг: кто кого бьёт, полоса {low:.0%}–{high:.0%} "
+        f"({runs * len(seeds)} боёв на клетку, спорные — вчетверо больше)"
+    )
+    for name, gear, levels in WARDROBES:
+        print(f"\n— {name} —")
+        print(f"{'пара':26}{'мерка':11}"
+              + "".join(f"{'ур.' + str(one):>7}" for one in levels))
+        for winner, loser, why in CIRCLE:
+            where_pair = (
+                f"{FIGHTER_CLASSES[winner].title} → {FIGHTER_CLASSES[loser].title}"
+            )
+            for number, (measure, how) in enumerate(MEASURES):
+                shares = []
+                for level in levels:
+                    value = share(gear, how, winner, loser, level, runs)
+                    where = f"{where_pair} ({name}, {measure}) на {level} уровне"
+                    if value < CIRCLE_EDGE or value > high:
+                        # Клетка на грани: на такой доле разброс решает
+                        # больше правки, поэтому спорное место
+                        # пересчитываем вчетверо длиннее — иначе ворота
+                        # отвечают по-разному через раз
+                        value = share(gear, how, winner, loser, level, runs * 4)
+                    if value <= 0.5:
+                        broken.append(f"{where}: {value:.1%}")
+                    elif value < low:
+                        tight.append(f"{where}: {value:.1%}")
+                    elif value > high:
+                        over.append(f"{where}: {value:.1%}")
+                    shares.append(value)
+                head = where_pair if not number else ""
+                print(f"{head:26}{measure:11}"
+                      + "".join(f"{one:>7.0%}" for one in shares)
+                      + (f"   {why}" if not number else ""))
+    for title, rows in (
+        ("впритык (перевес на своей стороне, но ниже полосы)", tight),
+        ("перебор (выше полосы: бой решён классом, а не игрой)", over),
+        ("круг разорван", broken),
+    ):
+        if rows:
+            print(f"\n{title}:")
+            for line in rows:
+                print(f"  {line}")
+    if not broken and not over and not tight:
+        print(f"\nкруг держится, и весь он в полосе {low:.0%}–{high:.0%}")
+    elif not broken:
+        print("\nкруг держится, но не весь в полосе")
 
 
 def _developed(fclass: FighterClass, level: int, rng: random.Random):
