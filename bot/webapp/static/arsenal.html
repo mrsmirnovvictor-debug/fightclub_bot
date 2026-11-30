@@ -80,6 +80,13 @@
     resize: vertical;
   }
   .state { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; min-height: 1.2em; }
+  /* Все заметки одним текстом: в мини-аппе буфер обмена закрыт, и
+     единственный надёжный способ забрать их — выделить руками */
+  .out { margin: 10px 0 0; }
+  .out label {
+    display: block; font-size: 12.5px; color: var(--muted); margin: 0 0 4px;
+  }
+  .out textarea { min-height: 150px; }
   .state.saved { color: var(--steel); }
 
   .group { margin: 26px 0 0; }
@@ -208,6 +215,10 @@
   <p class="lede">Правка, которую уже перенесли в игру, снимается сама: лист
     сверяет сохранённые правки с каталогом этого выката и оставляет только те,
     что ещё ждут переноса. Сколько снялось, напишет строка под кнопками.</p>
+  <p class="lede">Заметки пишутся у каждой вещи и в общей записке, живут в этом
+    браузере и никуда не уходят сами. Кнопка «Показать заметки» собирает их
+    одним текстом прямо на странице — выделил, скопировал, отдал. Счётчик
+    наверху показывает, сколько их написано.</p>
   <p class="lede">Лист показывает вещи списком. Чтобы увидеть, что стоит на какой
     ступени и где ступень пуста, откройте <a href="/steps">лестницу ступеней</a>:
     там тот же каталог, но разложенный по столу ступеней.</p>
@@ -220,6 +231,7 @@
     <div class="chips" id="chips"></div>
     <button type="button" class="ghost" id="reload">Обновить картинки</button>
     <button type="button" class="ghost" id="copy">Скопировать пометки</button>
+    <button type="button" class="ghost" id="show-notes">Показать заметки</button>
     <button type="button" class="ghost" id="save">Скачать пометки</button>
     <button type="button" class="ghost" id="copy-tweaks">Скопировать правки</button>
     <button type="button" class="ghost" id="save-tweaks">Скачать правки</button>
@@ -230,6 +242,10 @@
     <h2>Общая записка</h2>
     <textarea id="general" placeholder="Что поправить по всему арсеналу: стиль, фон, кадрирование"></textarea>
     <p class="state" id="general-state"></p>
+    <div class="out" id="notes-out" hidden>
+      <label for="notes-text">Все заметки одним текстом — выдели и скопируй</label>
+      <textarea id="notes-text" readonly rows="8"></textarea>
+    </div>
   </section>
 
   <div id="list"><p class="empty">Загружаю каталог…</p></div>
@@ -271,6 +287,9 @@
     } catch (e) {
       said("Браузер не дал сохранить пометки — скопируй их кнопкой сверху", "");
     }
+    // Счётчик заметок наверху идёт за написанным: по нему видно, что
+    // заметка не потерялась, не листая весь лист
+    paintTally();
   }
 
   // Правки чисел живут рядом с пометками и так же только в этом
@@ -543,6 +562,12 @@
     said("Картинки запрошены заново", "saved");
   });
 
+  function noteCount() {
+    let total = 0;
+    notes.forEach((text) => { if (text.trim()) total += 1; });
+    return total;
+  }
+
   function asText() {
     const lines = [];
     const general = (notes.get("__general") || "").trim();
@@ -554,6 +579,29 @@
     return lines.length ? lines.join("\n") : "Пометок пока нет.";
   }
 
+  // Заметки одним текстом, прямо на странице. Буфер обмена в
+  // телеграмном браузере закрыт, и раньше на отказе лист сваливал весь
+  // текст в поле общей записки — то есть затирал написанное там. Теперь
+  // на отказе открывается эта панель: выделить и скопировать руками
+  // можно всегда, а записка остаётся запиской
+  function showNotes(reason) {
+    const box = document.getElementById("notes-out");
+    const area = document.getElementById("notes-text");
+    area.value = asText();
+    box.hidden = false;
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    area.focus();
+    area.select();
+    if (reason) said(reason, "");
+  }
+
+  document.getElementById("show-notes").addEventListener("click", () => {
+    showNotes(noteCount()
+      ? noteCount() + " " + plural(noteCount(), "заметка", "заметки", "заметок")
+        + " — выдели и скопируй"
+      : "Заметок пока нет");
+  });
+
   document.getElementById("copy").addEventListener("click", async (e) => {
     const out = asText();
     try {
@@ -561,10 +609,7 @@
       e.target.textContent = "Скопировано";
       setTimeout(() => { e.target.textContent = "Скопировать пометки"; }, 1600);
     } catch (err) {
-      const box = document.getElementById("general");
-      box.value = out;
-      box.focus();
-      box.select();
+      showNotes("Буфер обмена закрыт — заметки ниже, выдели и скопируй");
     }
   });
 
@@ -583,6 +628,7 @@
   // браузерном тесте, и по ней же её читают из консоли, когда
   // буфер обмена в мини-аппе недоступен
   window.arsenalTweaks = tweaksText;
+  window.arsenalNotes = asText;
 
   document.getElementById("copy-tweaks").addEventListener("click", async (e) => {
     const out = tweaksText();
@@ -947,6 +993,7 @@
       ["оружие", COUNTS.weapons],
       ["щиты", COUNTS.shields],
       ["в лавке клуба", COUNTS.in_club],
+      ["моих заметок", noteCount()],
       ["в наборах", COUNTS.in_sets],
       ["нужен арт", COUNTS.drawn_apart],
       ["снято с прилавка", COUNTS.retired],

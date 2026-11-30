@@ -19963,6 +19963,56 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
         await browser.close()
 
 
+async def test_the_sheet_hands_the_notes_back_without_the_clipboard(server):
+    """Заметки забираются с листа, даже когда буфер обмена закрыт.
+
+    Лист — рабочее место владельца: заметки он пишет там, а потом
+    отдаёт их мне текстом. В телеграмном браузере `navigator.clipboard`
+    обычно недоступен, и на отказе лист сваливал весь текст в поле
+    общей записки — то есть затирал написанное там. Теперь на отказе
+    открывается панель «все заметки одним текстом»: выделить и
+    скопировать руками можно всегда, а записка остаётся запиской.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Буфер обмена закрыт, как в мини-аппе
+        await page.evaluate(
+            """() => { navigator.clipboard.writeText =
+                 () => Promise.reject(new Error("нет буфера")); }"""
+        )
+        await page.locator("#general").fill("фон у всего арсенала светлее")
+        await page.locator(".card textarea").first.fill("кадр ближе")
+        await page.wait_for_timeout(700)
+
+        # Счётчик наверху считает заметки, не листая лист
+        assert "2 моих заметок" in await page.locator("#tally").inner_text()
+
+        await page.get_by_role("button", name="Скопировать пометки").click()
+        await page.wait_for_timeout(200)
+        out = await page.locator("#notes-text").input_value()
+        assert "фон у всего арсенала светлее" in out, out
+        assert "кадр ближе" in out, out
+        # И записка осталась запиской, а не копией всего списка
+        assert await page.locator("#general").input_value() == (
+            "фон у всего арсенала светлее"
+        )
+
+        # Та же панель открывается и кнопкой, без отказа буфера
+        await page.locator("#notes-out").evaluate("box => box.hidden = true")
+        await page.get_by_role("button", name="Показать заметки").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator("#notes-out").is_visible()
+        assert "выдели и скопируй" in await page.locator("#general-state").inner_text()
+        await browser.close()
+
+
 async def test_the_sheet_drops_a_tweak_that_is_already_in_the_game(server):
     """Правка, перенесённая в игру, снимается с листа сама.
 
