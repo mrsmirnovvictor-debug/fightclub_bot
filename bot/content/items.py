@@ -1172,7 +1172,7 @@ LADDER_WEAPONS: tuple[Item, ...] = (
     # ---------- дробящее: танку ----------
     _ladder(
         "fan_warrior_bat", "Бейсбольная бита", "🏏", "бейсбольной битой",
-        TANK, 8, 350, Stats(strength=18),
+        TANK, 8, 350, Stats(endurance=18),
         strength=2, damage_min=11, damage_max=14, accuracy=0.4, anticrit=0.4,
     ),
     # Тяжёлое дробящее зовётся кувалдой, лёгкое — молотом: это правило
@@ -2324,7 +2324,7 @@ ITEMS: tuple[Item, ...] = tuple(
         # ниже: этим танк и держит ассасина
         anticrit=0.1,
         level_required=2,
-        requires=Stats(strength=12),
+        requires=Stats(endurance=12),
         price=100,
         # Дробящее — вид танка. Воину дубины предлагали, пока его
         # рубящая лестница была дырявой: своего оружия у него не было
@@ -2566,7 +2566,7 @@ ITEMS: tuple[Item, ...] = tuple(
         # ниже: этим танк и держит ассасина
         anticrit=0.2,
         level_required=4,
-        requires=Stats(strength=14),
+        requires=Stats(endurance=14),
         price=150,
         # Дробящее — вид танка. Воину дубины предлагали, пока его
         # рубящая лестница была дырявой: своего оружия у него не было
@@ -3008,7 +3008,7 @@ ITEMS: tuple[Item, ...] = tuple(
         accuracy=0.3,
         anticrit=0.3,
         level_required=6,
-        requires=Stats(strength=16),
+        requires=Stats(endurance=16),
         price=200,
         for_classes=(TANK,),
     ),
@@ -3044,7 +3044,9 @@ ITEMS: tuple[Item, ...] = tuple(
         accuracy=0.5,
         anticrit=0.5,
         level_required=10,
-        requires=Stats(endurance=20),
+        # Рубящее — вид воина, и спрашивает оно его силу, а не чужую
+        # выносливость
+        requires=Stats(strength=20),
         price=550,
         for_classes=(WARRIOR,),
     ),
@@ -3426,7 +3428,7 @@ ITEMS: tuple[Item, ...] = tuple(
         accuracy=0.1,
         anticrit=0.1,
         level_required=2,
-        requires=Stats(strength=10, endurance=12),
+        requires=Stats(endurance=12),
         price=100,
         for_classes=(TANK,),
     ),
@@ -3478,13 +3480,18 @@ ITEMS: tuple[Item, ...] = tuple(
         "🏏",
         kind=ItemKind.WEAPON,
         instrumental="дубинкой",
+        # Дробящее — вид танка, и спрашивает оно его характеристику:
+        # выносливость. Силу танк не растит вовсе — она у него третья
+        # по счёту, — и собственная бита четвёртой ступени оказывалась
+        # ему не по росту: сила 14 при его девяти. У наборных дубин
+        # требование стояло правильное с самого начала
         strength=1,
         damage_min=2,
         damage_max=4,
         accuracy=0.05,
         anticrit=0.04,
         level_required=1,
-        requires=Stats(strength=6),
+        requires=Stats(endurance=6),
         price=80,
         # Дробящее — вид танка. Воину дубины предлагали, пока его
         # рубящая лестница была дырявой: своего оружия у него не было

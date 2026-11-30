@@ -170,11 +170,13 @@ def test_requirements_are_counted_by_own_stats():
     assert can_equip(KNUCKLES, level=1, stats=strong)
     assert describe_requirements(KNUCKLES) == "уровень 1, проворство 6"
 
+    # Бита — дробящее, то есть вид танка, и спрашивает она его
+    # характеристику: выносливость
     bat = CATALOGUE["bat"]
-    mighty = Stats(strength=14, agility=5, intuition=5, endurance=5)
-    assert not can_equip(bat, level=2, stats=mighty)  # не хватает уровня
-    assert can_equip(bat, level=4, stats=mighty)
-    assert describe_requirements(bat) == "уровень 4, сила 14"
+    hardy = Stats(strength=5, agility=5, intuition=5, endurance=14)
+    assert not can_equip(bat, level=2, stats=hardy)  # не хватает уровня
+    assert can_equip(bat, level=4, stats=hardy)
+    assert describe_requirements(bat) == "уровень 4, выносливость 14"
 
 
 # ---------- лавка и инвентарь ----------
@@ -366,7 +368,7 @@ async def test_what_is_worn_is_not_taken_back(db):
 
     player = make_player(
         credits=500, level=8, mastery={CRUSHING: 6},
-        stats=Stats(strength=20, agility=8, intuition=8, endurance=8),
+        stats=Stats(strength=8, agility=8, intuition=8, endurance=20),
     )
     await db.save_player(player)
     owned = await buy(db, player, "bat")
@@ -521,6 +523,8 @@ def test_inventory_rows_carry_everything_the_screen_draws():
     assert row["can_equip"] is False
     gain = {line["title"]: line for line in row["bonuses"]}
     assert gain["Сила"]["value"] == CATALOGUE["bat"].strength
+    # Прибавку бита даёт в силу — выносливости вещи не дают вовсе, — а
+    # спрашивает выносливость: это характеристика танка, чей это вид
     # у оружия в свойствах стоит диапазон урона, а не прибавка со знаком плюс
     assert gain["Урон"]["text"] == CATALOGUE["bat"].describe_damage()
     # Уровень, сила и владение дубинами — три строки требований, и все
@@ -528,7 +532,7 @@ def test_inventory_rows_carry_everything_the_screen_draws():
     # по одному «нельзя» не понять, что докупать
     assert [need["code"] for need in row["requirements"]] == [
         "level",
-        "strength",
+        "endurance",
         "family",
     ]
     assert [need["ok"] for need in row["requirements"]] == [False, False, False]
@@ -752,7 +756,7 @@ def test_goods_are_sorted_by_type_and_level():
 
 
 def test_shop_marks_what_is_locked_owned_and_affordable():
-    player = make_player(level=5, credits=90, stats=Stats(strength=13, agility=8, intuition=8, endurance=13))
+    player = make_player(level=5, credits=90, stats=Stats(strength=13, agility=8, intuition=8, endurance=14))
     player.gear = [OwnedItem(item=CATALOGUE["pipe"], id=1, slot=Slot.WEAPON)]
 
     shop = build_shop(player, Service.WEAPONS)
@@ -776,13 +780,13 @@ def test_shop_marks_what_is_locked_owned_and_affordable():
     # с уровнем вещи: бита переехала на вторую ступень, и спрашивает
     # теперь два очка вместо четырёх
     shown = {need["code"]: need for need in goods["pipe"]["requirements"]}
-    assert shown["level"]["ok"] and shown["strength"]["ok"]
+    assert shown["level"]["ok"] and shown["endurance"]["ok"]
     assert not shown["family"]["ok"] and shown["family"]["need"] == 2
     assert weapons["open"] < len(weapons["items"])
 
 
 async def test_the_counter_refuses_goods_above_your_level(db):
-    player = make_player(level=3, credits=500, stats=Stats(strength=16, agility=8, intuition=8, endurance=13))
+    player = make_player(level=3, credits=500, stats=Stats(strength=8, agility=8, intuition=8, endurance=16))
     await db.save_player(player)
 
     with pytest.raises(InventoryError, match="открывается на 4 уровне"):
@@ -798,7 +802,7 @@ async def test_the_counter_refuses_goods_above_your_level(db):
 async def test_mini_app_serves_the_shop_and_takes_the_money(client, db):
     player = make_player(
         user_id=42, level=4, credits=200, location="weapon_shop",
-        stats=Stats(strength=12, agility=8, intuition=8, endurance=10),
+        stats=Stats(strength=8, agility=8, intuition=8, endurance=12),
     )
     await db.save_player(player)
 

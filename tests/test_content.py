@@ -1438,6 +1438,71 @@ def test_every_family_has_its_own_weapon_on_every_step():
             assert step, f"{family.title}: на {level} ступени нет вещи этого вида"
 
 
+def test_a_weapon_asks_the_stat_of_the_class_whose_kind_it_is():
+    """Оружие спрашивает характеристику своего класса, а не чужую.
+
+    Вид урона и есть класс: колющее — трикстера, рубящее — воина,
+    дробящее — танка, режущее — ассасина. Главная характеристика у
+    классов своя, и растят они именно её — значит, её и должно
+    спрашивать оружие их вида. Иначе выходит вещь, которую её же класс
+    надеть не может.
+
+    Так и было дважды подряд. Клубные ножи просили интуицию, хотя
+    трикстер растит проворство. А дубины просили силу, которую танк не
+    растит вовсе (она у него третья в порядке), — и собственная бита
+    четвёртой ступени была ему не по росту: четырнадцать силы при его
+    девяти. У наборных дубин требование с самого начала стояло
+    правильное, выносливостью, и расхождение это было видно только
+    глазами, по двум таблицам сразу.
+
+    Правило про главное требование, а не про все: герой девятой
+    ступени просит силу 19 и выносливость 15, и это честно — тяжёлую
+    секиру держат и тем, и другим. Главное требование у него силовое,
+    как и положено рубящему.
+    """
+    from bot.game.classes import FIGHTER_CLASSES
+    from bot.game.mastery import WeaponFamily
+    from bot.game.reference import developed_stats
+
+    # Чей вид и какой характеристикой живёт этот класс
+    OWN = {
+        WeaponFamily.PIERCING.value: ("rogue", "agility"),
+        WeaponFamily.CHOPPING.value: ("warrior", "strength"),
+        WeaponFamily.CRUSHING.value: ("tank", "endurance"),
+        WeaponFamily.SLASHING.value: ("assassin", "intuition"),
+    }
+    fields = ("strength", "agility", "intuition", "endurance")
+
+    checked = 0
+    for item in CATALOGUE.values():
+        if not item.is_weapon or item.retired or not item.family:
+            continue
+        # Награды, звёзды, полки рейдов и форма числа берут не со стола:
+        # их назначает владелец, и требования у них свои
+        if item.shelf or item.reward or item.stars or item.duty:
+            continue
+        need = {name: getattr(item.requires, name) for name in fields}
+        need = {name: value for name, value in need.items() if value}
+        if not need:
+            continue
+        checked += 1
+        code, stat = OWN[item.family]
+        top = max(need, key=lambda name: need[name])
+        assert top == stat, (
+            f"{item.title}: {item.family} — вид {FIGHTER_CLASSES[code].title}, "
+            f"а спрашивает {top}"
+        )
+
+    assert checked >= 50, f"оружия с требованием нашлось {checked}"
+
+    # И это не бумажное правило: сильнее всего оно про танка, которому
+    # выносливость идёт сама по очку за уровень
+    tank = developed_stats(FIGHTER_CLASSES["tank"], 4)
+    bat = CATALOGUE["bat"]
+    assert tank.endurance >= bat.requires.endurance, "танк не надел свою биту"
+    assert tank.strength < 14, "сила у танка всё-таки растёт — правило пересмотреть"
+
+
 def test_a_crushing_weapon_holds_its_anticrit_on_the_band():
     """Дробящее держит антикрит на полосе своей ступени — всё, без изъятий.
 
