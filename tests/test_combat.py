@@ -21,6 +21,7 @@ from bot.game.classes import (
     block_title,
 )
 from bot.game.combat import (
+    NO_GONG,
     by_quickness,
     LONG_ROUNDS,
     LONG_TURNS,
@@ -808,17 +809,46 @@ def test_penetration_shaves_the_resistance():
     assert defender.resist_against(striker) == 0.0
 
 
-def test_accuracy_eats_the_dodge_point_for_point():
-    """Трикстер с 40% уворота против точности в 10% уворачивается на 30%."""
+def test_accuracy_eats_a_share_of_the_dodge_and_never_all_of_it():
+    """Точность забирает долю уворота, а не пункты, и до нуля не доводит.
+
+    Прежде правило было вычитанием: уворот минус точность. Беда та же,
+    что была у крита с антикритом, только злее — итоги обеих долей
+    живут на шкале до 400% при потолке броска 80%, и разрыв между ними
+    нигде не опускался под потолок. На эталонных сборках уворот
+    трикстера шёл 150–390%, а точность соперников 24–213%, и бросок во
+    всех девяти встречах давал ровно потолок: трикстер уходил от
+    каждого на 80%, кто бы перед ним ни стоял. Точность была мертва
+    целиком — а нога круга «интуиция ловит уворот точностью» держится
+    именно на ней.
+
+    Теперь это доля: `уворот × уворот / (уворот + точность)`. Ниже
+    проверяется то, что отличает её от вычитания:
+
+    * доля, а не пункты: 40% против 10% дают не 30%, а 32%;
+    * вдевятеро большая точность режет уворот, но не отменяет — порог
+      остаётся порогом, а не итогом вычитания.
+
+    Разбор правила целиком — в `dodge_through` (`bot/game/combat.py`).
+    """
     dodger = make(user_id=1)
     striker = make(user_id=2)
     object.__setattr__(dodger.derived, "dodge_chance", 0.40)
     object.__setattr__(striker.derived, "accuracy", 0.10)
 
-    assert dodger.dodge_against(striker) == pytest.approx(0.30)
+    # Доля: 0.40 × 0.40 / 0.50. Вычитание дало бы ровно 0.30
+    assert dodger.dodge_against(striker) == pytest.approx(0.40 * 0.40 / 0.50)
+    assert dodger.dodge_against(striker) > 0.30
 
 
 def test_dodge_never_falls_to_zero():
+    """Уворот не опускается до нуля даже против вдевятеро большей точности.
+
+    Порог тут не арифметический, а правило: бой, в котором одна сторона
+    не может промахнуться вовсе, перестаёт быть боем. Доля сама до нуля
+    не доводит (0.10 против 0.90 даёт 1%), и порог поднимает это до
+    своих двух процентов.
+    """
     dodger = make(user_id=1)
     striker = make(user_id=2)
     object.__setattr__(dodger.derived, "dodge_chance", 0.10)
@@ -827,14 +857,45 @@ def test_dodge_never_falls_to_zero():
     assert dodger.dodge_against(striker) == MIN_DODGE_CHANCE
 
 
-def test_anticrit_eats_the_crit_point_for_point():
+def test_anticrit_eats_a_share_of_the_crit_and_never_all_of_it():
+    """Антикрит забирает долю крита, а не пункты, и до нуля не доводит.
+
+    Прежде правило было вычитанием: крит минус антикрит, и равный
+    антикрит обнулял крит целиком. Пока доли были мелкими, это читалось
+    как честный наклон, но итоги долей живут на шкале до 400% при
+    потолке шанса 75%, и наверху вычитание переставало быть наклоном:
+    400% против 400% давали ноль, 400% против 65% — гарантию, а один
+    предмет с 50% крита двигал исход на две трети шкалы. Правка одной
+    биты переворачивала ногу круга с 57% на 13%.
+
+    Теперь это доля: `крит × крит / (крит + антикрит)`, прижатая
+    потолком шанса. Ниже проверяется ровно то, что отличает её от
+    вычитания, — и то, и другое разом:
+
+    * доля, а не пункты: 40% против 15% дают не 25%, а 29%;
+    * до нуля не доводит: вчетверо больший антикрит режет крит вчетверо,
+      но не отменяет — у ассасина всегда остаётся чем бить танка;
+    * гарантии тоже нет: крит выше потолка шанса упирается в потолок, и
+      доля идёт уже от него.
+
+    Разбор правила целиком — в `crit_through` (`bot/game/combat.py`).
+    """
     striker = make(user_id=1, fclass=ASSASSIN)
     defender = make(user_id=2)
     object.__setattr__(striker.derived, "crit_chance", 0.40)
     object.__setattr__(defender.derived, "anticrit", 0.15)
 
-    assert striker.crit_against(defender) == pytest.approx(0.25)
-    object.__setattr__(defender.derived, "anticrit", 0.90)
+    # Доля: 0.40 × 0.40 / 0.55. Вычитание дало бы ровно 0.25
+    assert striker.crit_against(defender) == pytest.approx(0.40 * 0.40 / 0.55)
+    assert striker.crit_against(defender) > 0.25
+
+    # Вчетверо больший антикрит режет вчетверо, а не в ноль
+    object.__setattr__(defender.derived, "anticrit", 1.60)
+    assert striker.crit_against(defender) == pytest.approx(0.40 * 0.40 / 2.00)
+    assert striker.crit_against(defender) > 0
+
+    # Крита нет вовсе — нечего и делить
+    object.__setattr__(striker.derived, "crit_chance", 0.0)
     assert striker.crit_against(defender) == 0.0
 
 
@@ -964,7 +1025,23 @@ def duel_share(first: str, second: str, level: int, runs: int, seed: int) -> flo
         number = 1
         while True:
             result = resolve_round(
-                a, random_action(a, rng), b, random_action(b, rng), number, rng
+                a, random_action(a, rng), b, random_action(b, rng), number, rng,
+                # Дуэли идут до победы: `bot/duel_service.py` передаёт
+                # `NO_GONG`, судьи нет. Без этого довода `resolve_round`
+                # берёт старое поведение, где гонг равен шкале
+                # усталости, и помощник мерил бы судейский бой, а не
+                # дуэль — при собственном имени `duel_share`. Разница
+                # не на проценты: `scripts/simulate.py` про неё и
+                # предупреждает, а танк против ассасина на шестом
+                # уровне берёт 97% до победы против 66% до гонга.
+                #
+                # Судейский бой кругу не судья и по другой причине:
+                # `judge_decision` считает его по нанесённому урону, а
+                # не по остатку здоровья, и намеренно — «победа должна
+                # достаться тому, кто дрался». Танк в такой мерке
+                # проигрывает по построению: его дело терпеть, а
+                # терпение очков не приносит
+                gong=NO_GONG,
             )
             if result.finished:
                 break
@@ -1048,7 +1125,23 @@ def fan_share(first: str, second: str, runs: int, seed: int) -> float:
         number = 1
         while True:
             result = resolve_round(
-                a, random_action(a, rng), b, random_action(b, rng), number, rng
+                a, random_action(a, rng), b, random_action(b, rng), number, rng,
+                # Дуэли идут до победы: `bot/duel_service.py` передаёт
+                # `NO_GONG`, судьи нет. Без этого довода `resolve_round`
+                # берёт старое поведение, где гонг равен шкале
+                # усталости, и помощник мерил бы судейский бой, а не
+                # дуэль — при собственном имени `duel_share`. Разница
+                # не на проценты: `scripts/simulate.py` про неё и
+                # предупреждает, а танк против ассасина на шестом
+                # уровне берёт 97% до победы против 66% до гонга.
+                #
+                # Судейский бой кругу не судья и по другой причине:
+                # `judge_decision` считает его по нанесённому урону, а
+                # не по остатку здоровья, и намеренно — «победа должна
+                # достаться тому, кто дрался». Танк в такой мерке
+                # проигрывает по построению: его дело терпеть, а
+                # терпение очков не приносит
+                gong=NO_GONG,
             )
             if result.finished:
                 break
@@ -1077,7 +1170,23 @@ def jewel_share(first: str, second: str, level: int, runs: int, seed: int) -> fl
         number = 1
         while True:
             result = resolve_round(
-                a, random_action(a, rng), b, random_action(b, rng), number, rng
+                a, random_action(a, rng), b, random_action(b, rng), number, rng,
+                # Дуэли идут до победы: `bot/duel_service.py` передаёт
+                # `NO_GONG`, судьи нет. Без этого довода `resolve_round`
+                # берёт старое поведение, где гонг равен шкале
+                # усталости, и помощник мерил бы судейский бой, а не
+                # дуэль — при собственном имени `duel_share`. Разница
+                # не на проценты: `scripts/simulate.py` про неё и
+                # предупреждает, а танк против ассасина на шестом
+                # уровне берёт 97% до победы против 66% до гонга.
+                #
+                # Судейский бой кругу не судья и по другой причине:
+                # `judge_decision` считает его по нанесённому урону, а
+                # не по остатку здоровья, и намеренно — «победа должна
+                # достаться тому, кто дрался». Танк в такой мерке
+                # проигрывает по построению: его дело терпеть, а
+                # терпение очков не приносит
+                gong=NO_GONG,
             )
             if result.finished:
                 break

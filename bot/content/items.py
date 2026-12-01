@@ -795,7 +795,7 @@ SET_WEAPONS: tuple[Item, ...] = (
         TANK, 3, 120, Stats(endurance=12),
         strength=1, damage_min=6, damage_max=7, anticrit=0.1,
         crit=0.05,
-    ),
+        ),
     _weapon(
         'sport', 'Серебристо-синий топор', '🪓', 'серебристо-синим топором',
         WARRIOR, 3, 120, Stats(strength=12),
@@ -819,7 +819,7 @@ SET_WEAPONS: tuple[Item, ...] = (
         'boxer', 'Бронзовая бита', '🔨', 'бронзовой битой',
         TANK, 5, 180, Stats(endurance=18),
         strength=1, damage_min=7, damage_max=9, anticrit=0.3,
-    ),
+        ),
     _weapon(
         'biker', 'Топор с крылатым черепом', '🪓', 'топором с крылатым черепом',
         WARRIOR, 5, 180, Stats(strength=18),
@@ -836,6 +836,7 @@ SET_WEAPONS: tuple[Item, ...] = (
         'strangler', 'Клинок душителя', '⚔️', 'клинком душителя',
         ASSASSIN, 5, 180, Stats(intuition=18),
         intuition=1, damage_min=3, damage_max=13, crit=0.3,
+        accuracy=0.15,
     ),
     # ---------- 7 ступень: средний урон 14 ----------
     _weapon(
@@ -857,7 +858,7 @@ SET_WEAPONS: tuple[Item, ...] = (
     _weapon(
         'camouflage', 'Сабля со змеёй', '⚔️', 'саблей со змеёй',
         ASSASSIN, 7, 300, Stats(intuition=22),
-        intuition=2, damage_min=4, damage_max=18, accuracy=0.15, crit=0.3,
+        intuition=2, damage_min=4, damage_max=18, accuracy=0.25, crit=0.3,
     ),
     # ---------- 9 ступень: средний урон 23 ----------
     _weapon(
@@ -865,7 +866,7 @@ SET_WEAPONS: tuple[Item, ...] = (
         TANK, 9, 500, Stats(endurance=27),
         strength=3, damage_min=14, damage_max=16, anticrit=0.5,
         crit=0.25,
-    ),
+        ),
     _weapon(
         'hero', 'Секира героя', '🪓', 'секирой героя',
         WARRIOR, 9, 500, Stats(strength=19, endurance=27),
@@ -985,7 +986,7 @@ SET_HANDS: tuple[Item, ...] = (
         'mercenary', 'heavy', 'Двуручный меч с волком', '⚔️', 'двуручным мечом с волком',
         ASSASSIN, 3, 120, Stats(intuition=12),
         intuition=2, damage_min=4, damage_max=16, crit=0.1,
-        accuracy=0.1,
+        accuracy=0.05,
         dodge=0.1,
     ),
     # ---------- 5 ступень ----------
@@ -994,7 +995,7 @@ SET_HANDS: tuple[Item, ...] = (
         TANK, 5, 180, Stats(endurance=18),
         strength=2, damage_min=10, damage_max=14, anticrit=0.3,
         crit=0.3,
-    ),
+        ),
     _hand(
         'biker', 'heavy', 'Секира с крылатым черепом', '🪓', 'секирой с крылатым черепом',
         WARRIOR, 5, 180, Stats(strength=18),
@@ -1005,7 +1006,7 @@ SET_HANDS: tuple[Item, ...] = (
     _hand(
         'strangler', 'heavy', 'Палаш душителя', '⚔️', 'палашом душителя',
         ASSASSIN, 5, 180, Stats(intuition=18),
-        intuition=2, damage_min=5, damage_max=19, accuracy=0.3, crit=0.3,
+        intuition=2, damage_min=5, damage_max=19, accuracy=0.15, crit=0.3,
     ),
     # ---------- 7 ступень ----------
     _hand(
@@ -1013,7 +1014,7 @@ SET_HANDS: tuple[Item, ...] = (
         TANK, 7, 300, Stats(endurance=22),
         strength=2, damage_min=10, damage_max=12, anticrit=0.3,
         crit=0.15,
-    ),
+        ),
     _hand(
         'fighter', 'heavy', 'Стальная секира', '🪓', 'стальной секирой',
         WARRIOR, 7, 300, Stats(strength=22),
@@ -1024,7 +1025,7 @@ SET_HANDS: tuple[Item, ...] = (
     _hand(
         'camouflage', 'heavy', 'Двуручная сабля со змеёй', '⚔️', 'двуручной саблей со змеёй',
         ASSASSIN, 7, 300, Stats(intuition=22),
-        intuition=3, damage_min=7, damage_max=26, accuracy=0.3, crit=0.5,
+        intuition=3, damage_min=7, damage_max=26, accuracy=0.25, crit=0.5,
         anticrit=0.1,
     ),
     # ---------- 9 ступень ----------
@@ -1045,7 +1046,7 @@ SET_HANDS: tuple[Item, ...] = (
     _hand(
         'killer', 'heavy', 'Двуручный рубиновый меч', '⚔️', 'двуручным рубиновым мечом',
         ASSASSIN, 9, 500, Stats(intuition=27),
-        intuition=4, damage_min=12, damage_max=33, accuracy=0.5, crit=0.5,
+        intuition=4, damage_min=12, damage_max=33, accuracy=0.25, crit=0.5,
         anticrit=0.25,
         dodge=0.25,
     ),
@@ -1165,7 +1166,7 @@ LADDER_WEAPONS: tuple[Item, ...] = (
     _ladder(
         "dirk", "Кортик", "🗡", "кортиком",
         ASSASSIN, 1, 80, Stats(intuition=6),
-        intuition=1, damage_min=1, damage_max=6, accuracy=0.05, crit=0.05,
+        intuition=1, damage_min=1, damage_max=6, accuracy=0.03, crit=0.05,
     ),
     _ladder(
         "shashka", "Шашка", "⚔", "шашкой",
@@ -1175,7 +1176,7 @@ LADDER_WEAPONS: tuple[Item, ...] = (
     _ladder(
         "twohand_sabre", "Двуручная сабля", "⚔", "двуручной саблей",
         ASSASSIN, 2, 100, Stats(intuition=10),
-        intuition=2, damage_min=5, damage_max=12, accuracy=0.1, crit=0.1,
+        intuition=2, damage_min=5, damage_max=12, accuracy=0.05, crit=0.1,
         dodge=0.1,
     ),
     _ladder(
@@ -1201,7 +1202,7 @@ LADDER_WEAPONS: tuple[Item, ...] = (
     _ladder(
         "scimitar", "Катана", "⚔", "катаной",
         ASSASSIN, 10, 550, Stats(intuition=30),
-        intuition=4, damage_min=18, damage_max=33, accuracy=0.5, crit=0.75,
+        intuition=4, damage_min=18, damage_max=33, accuracy=0.38, crit=0.75,
         anticrit=0.25,
         dodge=0.5,
     ),
@@ -3654,6 +3655,7 @@ ITEMS: tuple[Item, ...] = tuple(
         damage_max=25,
         anticrit=0.5,
         crit=0.5,
+        accuracy=0.5,
         level_required=10,
         requires=Stats(endurance=30),
         price=1600,

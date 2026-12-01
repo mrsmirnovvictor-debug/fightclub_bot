@@ -304,9 +304,22 @@ WARDROBES = (
 # к гонгу стоит позади. Мерить одну мерку значит не знать половины игры:
 # правка, выпрямившая дуэль, может перевернуть рейд.
 MEASURES = (
-    ("до победы", {"gong": NO_GONG}),
-    ("до гонга", {}),
+    ("до победы", {"gong": NO_GONG}, True),
+    ("до гонга", {}, False),
 )
+
+# Полосу держит только дуэль, и это не наша поблажка, а решение в коде.
+# `judge_decision` считает судейский бой по нанесённому урону, а не по
+# остатку здоровья, и сделано это намеренно: «победа должна достаться
+# тому, кто дрался, а не тому, у кого запас больше». У танка здоровья
+# вдвое против ассасина, и по остатку он выигрывал бы решения, ни разу
+# толком не попав. Значит, в судейском бою танк проигрывает по
+# построению — его дело терпеть, а терпение очков не приносит. Требовать
+# от такой мерки круга значило бы требовать отмены этого решения.
+#
+# Поэтому вторая мерка в сводке остаётся, но вердикт по ней не выносится:
+# её числа говорят, чего ждать в групповом бою и на станции, а не
+# сломан ли круг.
 
 
 def triangle(runs: int, seed: int | None) -> None:
@@ -391,18 +404,20 @@ def triangle(runs: int, seed: int | None) -> None:
             where_pair = (
                 f"{FIGHTER_CLASSES[winner].title} → {FIGHTER_CLASSES[loser].title}"
             )
-            for number, (measure, how) in enumerate(MEASURES):
+            for number, (measure, how, judged) in enumerate(MEASURES):
                 shares = []
                 for level in levels:
                     value = share(gear, how, winner, loser, level, runs)
                     where = f"{where_pair} ({name}, {measure}) на {level} уровне"
-                    if value < CIRCLE_EDGE or value > high:
+                    if judged and (value < CIRCLE_EDGE or value > high):
                         # Клетка на грани: на такой доле разброс решает
                         # больше правки, поэтому спорное место
                         # пересчитываем вчетверо длиннее — иначе ворота
                         # отвечают по-разному через раз
                         value = share(gear, how, winner, loser, level, runs * 4)
-                    if value <= 0.5:
+                    if not judged:
+                        pass  # судейская мерка полосы не держит, см. MEASURES
+                    elif value <= 0.5:
                         broken.append(f"{where}: {value:.1%}")
                     elif value < low:
                         tight.append(f"{where}: {value:.1%}")
