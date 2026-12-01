@@ -595,11 +595,23 @@ async def test_accepting_while_having_own_challenge_withdraws_it(bot, db):
 
 
 async def heal_everyone(db, *user_ids: int) -> None:
-    """Отмотать восстановление: как будто прошло десять минут."""
+    """Отмотать восстановление: боец выходит на следующий бой свежим.
+
+    Запас восстанавливаем и травму снимаем. Травму — потому, что
+    `heal_full` её не трогает, а на ринг с ней не выпускают вовсе: если
+    травма увела характеристику в минус, боец «калека»
+    (`Player.crippled`), и `start_duel` отказывает. Помощник для того и
+    есть, чтобы следующий бой начался, и без снятия травмы серия из
+    трёх боёв разваливалась на третьем — ровно это и случилось, когда
+    правило доли добавило критов, а с ними и травм.
+    """
     for user_id in user_ids:
         player = await db.get_player(user_id)
         player.heal_full()
         await db.save_player(player)
+        # Травма живёт своей таблицей, и `save_player` её не пишет:
+        # снять её можно только так
+        await db.drop_injury(user_id)
 
 
 async def fight_to_the_end(service: DuelService, session) -> None:
