@@ -55,16 +55,36 @@
 лежит: поднялся хозяин — боец догоняет. Иначе прокачанный отряд обгонял
 бы владельца и дрался за него, а не с ним.
 
+**Главный заработок бойца — рейд, и ставку он даёт по уровню босса.**
+Обычное правило ставки («по старшему, но не выше моего плюс два»)
+оставляло бойца третьего уровня против босса двенадцатого со ставкой
+пятого, то есть ниже спарринга. Апов у бойца нет, расти ему больше
+нечем — поэтому в рейде ставка идёт целиком по боссу (`raid_exp`).
+
+**Одевает бойца хозяин, и владения с бойца не спрашивают.** Вещи ему
+выдают из своего рюкзака (`bot.squad_service.hand_over`, `wear`), и
+лежат они в том же `inventory` на его номер — потому увольнение и
+возвращает их построчно. Очков владения у бойца нет и не бывает:
+двуручное, парное и щит он берёт без них, а уровень и статы с него
+спрашивают как с человека (`Player.mastery_gaps`).
+
 Цены и доли — здесь, действия — в `bot.squad_service`, экраны — в
 `bot.webapp.squad`, имена и лица — в `bot.content.recruits`.
 """
 
 from __future__ import annotations
 
+import math
 import random
 
 from bot.game.classes import START_POINTS, FighterClass, Stat, Stats
-from bot.game.economy import MICRO_UPS_PER_LEVEL, win_exp
+from bot.game.economy import (
+    MAX_LEVEL,
+    MICRO_UPS_PER_LEVEL,
+    base_exp,
+    damage_share,
+    win_exp,
+)
 from bot.game.reference import FOCUS, developed_stats
 
 # Сколько бойцов держит один хозяин. Шесть — это две полные тройки на
@@ -152,6 +172,33 @@ def fight_exp(
         fighters,
         group=True,
     )
+
+
+def raid_exp(
+    damage_dealt: int, level: int, boss_level: int, hp_total: int, fighters: int
+) -> int:
+    """Опыт бойца отряда за выигранный рейд: ставка по уровню босса.
+
+    **Рейд — основной заработок отряда, и ставку он даёт свою.** В
+    обычном бою ставку считает `base_level`, и он режет её «по
+    старшему, но не выше моего плюс два»: за победу над тем, кто сильно
+    выше, платят почти как за ровню. Правило верное для людей — иначе
+    первый уровень рос бы на боссах, — но для бойца отряда оно и было
+    тем, из-за чего отряд не растёт: боец третьего уровня против босса
+    двенадцатого получал ставку пятого (150 вместо 400), и рейд
+    приносил ему меньше спарринга.
+
+    Апов у бойца нет, расти ему больше нечем, и выше хозяина он всё
+    равно не поднимется (`add_exp`), — поэтому ставку рейда он берёт
+    целиком по уровню босса. Потолок у неё один, общий: выше
+    `MAX_LEVEL` ставок не бывает.
+
+    Доля урона считается как всюду: больше набил — больше получил, и
+    ниже целой ставки плата не падает.
+    """
+    stake = base_exp(min(max(1, boss_level), MAX_LEVEL))
+    share = damage_share(damage_dealt, hp_total, max(1, fighters), group=True)
+    return max(1, math.ceil(stake * share))
 
 
 def bonus_points(stars: int, level: int) -> int:
@@ -253,6 +300,7 @@ def capped_level(npc_level: int, owner_level: int) -> int:
 __all__ = [
     "HIRE_PRICE",
     "fight_exp",
+    "raid_exp",
     "REROLL_LIMIT",
     "REROLL_PRICES",
     "SHOWCASE_SIZE",

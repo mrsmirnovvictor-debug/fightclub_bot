@@ -978,7 +978,19 @@ def raid_lobby_card(lobby, timeout: int) -> str:
     отсчёт идёт в карточке, а здесь честная отметка на момент правки.
     """
     kind = lobby.kind
-    names = ", ".join(esc(name) for name in lobby.members.values()) or "—"
+    # Рядом с человеком — его бойцы отряда: они выйдут с ним, и банда
+    # против отряда вырастет ровно на них. Прежде объявление их не
+    # называло вовсе, и записывающийся не знал, во что идёт
+    squads = getattr(lobby, "squads", {}) or {}
+    said = []
+    for user_id, name in lobby.members.items():
+        mine = squads.get(user_id) or []
+        tail = " + " + ", ".join(esc(one) for one in mine) if mine else ""
+        said.append(f"{esc(name)}{tail}")
+    names = ", ".join(said) or "—"
+    kulaks = getattr(lobby, "fighters_total", lobby.total)
+    # «Кулаков» пишем только когда отряды есть: без них это то же число
+    fists = f" · кулаков <b>{kulaks}</b>" if kulaks != lobby.total else ""
     left = lobby.seconds_left(timeout)
     clock = f"выходим через {format_duration(left)}" if left else "время вышло"
     need = kind.min_party
@@ -987,7 +999,7 @@ def raid_lobby_card(lobby, timeout: int) -> str:
             f"{kind.emoji} <b>{esc(kind.title)}</b>",
             "",
             esc(kind.tagline) if kind.tagline else "",
-            f"Отряд: <b>{lobby.total}/{lobby.size}</b> · {clock}",
+            f"Отряд: <b>{lobby.total}/{lobby.size}</b>{fists} · {clock}",
             f"Идут: {names}",
             "",
             raid_terms(kind),

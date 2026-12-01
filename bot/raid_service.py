@@ -41,7 +41,7 @@ from bot.game.combat import (
     spread_heal,
 )
 from bot.game.fightlog import turn_payload
-from bot.game.squad import fight_exp
+from bot.game.squad import raid_exp
 from bot.game.narrator import (
     echo_lines,
     plural,
@@ -143,6 +143,11 @@ class RaidLobby:
     record_id: int = 0
     members: dict[int, str] = field(default_factory=dict)  # боец → прозвище
     levels: dict[int, int] = field(default_factory=dict)
+    # Кто идёт за каждым записавшимся: прозвища его бойцов отряда.
+    # Объявление обязано их называть — банда против отряда выходит
+    # больше ровно на них (`RaidKind.roster`), и записывающийся должен
+    # видеть, с кем встретится, а не узнавать это в подвале
+    squads: dict[int, list[str]] = field(default_factory=dict)
     message_id: int | None = None
     task: asyncio.Task | None = None
     # Объявления о сборе, развешанные по веткам клуба
@@ -158,7 +163,18 @@ class RaidLobby:
 
     @property
     def total(self) -> int:
+        """Сколько мест занято. Бойцы отряда мест не занимают.
+
+        Места в сборе — людские: минимальный отряд проверяется по живым
+        игрокам, иначе один человек с отрядом открывал бы любой рейд в
+        одиночку.
+        """
         return len(self.members)
+
+    @property
+    def fighters_total(self) -> int:
+        """Сколько кулаков выйдет: люди и все их бойцы отряда."""
+        return self.total + sum(len(one) for one in self.squads.values())
 
     @property
     def is_full(self) -> bool:
@@ -574,6 +590,9 @@ class RaidService:
             self._by_chat[lobby.key] = lobby.id
         self._busy[opener.user_id] = "lobby"
         self._results.pop(opener.user_id, None)
+        # Отряд созвавшего — сразу в объявление: оно висит до первой
+        # правки, и до тех пор это единственное, что видит чат
+        await self._count_the_squads(lobby)
 
         message = await self.voice.send(
             chat_id,
@@ -653,6 +672,7 @@ class RaidService:
         return await self._start_from_lobby(lobby)
 
     async def _refresh_lobby(self, lobby: RaidLobby) -> None:
+        await self._count_the_squads(lobby)
         await self.voice.edit(
             lobby.chat_id,
             lobby.message_id,
@@ -660,6 +680,23 @@ class RaidService:
             reply_markup=raid_lobby_keyboard(lobby),
             cosmetic=True,
         )
+
+    async def _count_the_squads(self, lobby: RaidLobby) -> None:
+        """Пересобрать, кто идёт за каждым записавшимся.
+
+        Считаем на каждую правку объявления, а не один раз при записи:
+        состав хозяин меняет в карточке бойца, и между «записался» и
+        «вышли» он успевает передумать. Битых и занятых точкой
+        `companions` не берёт сам — значит, в объявлении стоят ровно те,
+        кто и выйдет.
+        """
+        from bot.squad_service import companions
+
+        lobby.squads = {}
+        for user_id in lobby.members:
+            party = await companions(self.db, user_id)
+            if party:
+                lobby.squads[user_id] = [npc.nickname for _, npc in party]
 
     async def _lobby_timer(self, lobby: RaidLobby) -> None:
         try:
@@ -1196,14 +1233,35 @@ class RaidService:
         spoils = session.kind.spoils
         # Один бросок на весь отряд: пьют все или никто
         shared = spoils.potion_for(self.rng) if outcome.won else None
-        # Делят добычу люди: боец отряда получает опыт, а не долю.
-        # Иначе хозяин, пришедший с бойцом, забирал бы из общего котла
-        # две доли вместо одной
-        party = [user_id for user_id in session.fighters if user_id > 0]
+        # **Доля идёт за каждого, кто вышел, а бойцовскую забирает
+        # хозяин.** Прежде кошель делили только люди, и хозяин с
+        # отрядом получал столько же, сколько пришедший один, — при
+        # том, что банда против него выходит больше ровно на его
+        # бойцов (`RaidKind.roster`). Нанимать отряд в рейд было
+        # невыгодно вдвойне: платить за него, чтобы противников стало
+        # больше, а заработать столько же.
+        #
+        # Теперь доля считается на всех вышедших, а потом бойцовские
+        # складываются к хозяйской: в поединке с боссом казино игрок с
+        # двумя бойцами забирает 300 кредитов вместо 100. Рейдов с
+        # делёжкой кошелька (`split=True`) в игре сейчас нет вовсе, а
+        # появится — такой кошель поделится на весь вышедший отряд, и
+        # бойцы разбавят долю чужим людям, но не своему хозяину.
+        #
         # Платим всем, кто вышел, а не только выжившим: упавший тоже
         # дрался, и его урон валил банду
-        shares = session.kind.shares(len(party)) if outcome.won else []
-        session.shares = dict(zip(party, shares))
+        everyone = list(session.fighters)
+        shares = session.kind.shares(len(everyone)) if outcome.won else []
+        mine = dict(zip(everyone, shares))
+        session.shares = {}
+        for user_id, share in mine.items():
+            taker = user_id
+            if user_id < 0:
+                row = await self.db.squad_row(user_id)
+                if row is None:  # pragma: no cover - бойца уволили по ходу
+                    continue
+                taker = int(row["owner_id"])
+            session.shares[taker] = session.shares.get(taker, 0) + share
         # Лучший по урону может оказаться бойцом отряда — тогда вещь с
         # полки забирает его хозяин: он за бойца платил, он его и
         # растил. В ведомости урона боец при этом остаётся собой, и
@@ -1318,7 +1376,10 @@ class RaidService:
         if owner is None:  # pragma: no cover - хозяина удалили
             return
         party = session.fighters
-        got = fight_exp(
+        # Ставка — по уровню босса целиком, без обычной оговорки «не
+        # выше моего плюс два»: рейд и есть то, на чём отряд растёт, и
+        # разбор этого решения — в `raid_exp`
+        got = raid_exp(
             fighter.damage_dealt,
             npc.level,
             max((one.level for one in session.enemies.values()), default=1),

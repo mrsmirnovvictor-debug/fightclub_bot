@@ -442,6 +442,189 @@ async def test_the_start_leaves_a_correct_fighter_alone(db, tmp_path):
     assert after.credits == 777 and after.total_exp == 99
 
 
+# ---------- вещи бойца ----------
+
+
+async def a_fighter(db, level: int = 9, stars_seed: int = 1):
+    """Хозяин десятого уровня и один наёмный боец при нём."""
+    owner = await enlist(db, a_player(level=level + 1, credits=50_000))
+    shop = await showcase(db, owner, WEEK, random.Random(stars_seed))
+    npc = await hire(db, owner, shop["cards"][0]["slot"], WEEK)
+    # Боец выходит первым уровнем; поднимаем его до нужного и
+    # пересчитываем характеристики тем же `restat`, которым их считает
+    # повышение. Без пересчёта вышел бы боец девятого уровня со
+    # статами первого — и не надел бы ничего
+    from bot.squad_service import restat
+
+    row = await db.squad_row(npc.user_id)
+    npc.level = level
+    restat(npc, int(row["stars"]))
+    npc.heal_full()
+    await db.save_player(npc)
+    owner = await db.get_player(owner.user_id)
+    return owner, await db.get_player(npc.user_id)
+
+
+async def test_the_owner_hands_a_weapon_over_to_his_fighter_and_takes_it_back(db):
+    """Вещь едет от хозяина к бойцу, надевается и возвращается назад.
+
+    Это и есть «кнопка инвентарь» у бойца: прежде отдать ему оружие
+    было нечем вовсе — `api/equip` работает только со своим
+    персонажем, а вещи бойца появлялись только при увольнении, когда
+    возвращались хозяину.
+
+    Рюкзак у бойца не новый: он лежит в том же `inventory` на его
+    отрицательный номер, поэтому выдача — это передача вещи
+    (`hand_over_gear`), а надевание — обычный `equip` по его карточке.
+    """
+    from bot.game.equipment import Slot
+    from bot.squad_service import hand_over, strip, take_back, wear
+
+    owner, npc = await a_fighter(db)
+    mine = (await db.add_gear(owner.user_id, "bat")).id
+    owner = await db.get_player(owner.user_id)
+
+    # Выдали — вещь в рюкзаке бойца и больше не у хозяина
+    npc, title = await hand_over(db, owner, npc.user_id, mine)
+    assert title == "Бита"
+    owner = await db.get_player(owner.user_id)
+    npc = await db.get_player(npc.user_id)
+    assert [one.id for one in npc.backpack] == [mine]
+    assert not owner.gear
+
+    # Надели — вещь в руке бойца
+    npc, _ = await wear(db, owner, npc.user_id, mine)
+    npc = await db.get_player(npc.user_id)
+    assert npc.gear_in_slot(Slot.WEAPON).id == mine
+
+    # Сняли — она в его рюкзаке, а не у хозяина
+    npc, _ = await strip(db, owner, npc.user_id, Slot.WEAPON)
+    npc = await db.get_player(npc.user_id)
+    assert npc.gear_in_slot(Slot.WEAPON) is None
+    assert [one.id for one in npc.backpack] == [mine]
+
+    # Забрали — она снова у хозяина
+    npc, _ = await take_back(db, owner, npc.user_id, mine)
+    owner = await db.get_player(owner.user_id)
+    assert [one.id for one in owner.backpack] == [mine]
+    assert not (await db.get_player(npc.user_id)).gear
+
+
+async def test_taking_a_weapon_back_strips_the_fighter_first(db):
+    """Надетую вещь забирают, не заставляя сперва снимать.
+
+    Вещь хозяйская, и держать её на бойце против воли хозяина боец не
+    вправе. Отказ «сначала сними» заставлял бы жать две кнопки ради
+    одного.
+    """
+    from bot.squad_service import take_back, wear
+
+    owner, npc = await a_fighter(db)
+    mine = (await db.add_gear(owner.user_id, "bat")).id
+    owner = await db.get_player(owner.user_id)
+    await wear(db, owner, npc.user_id, mine)
+
+    await take_back(db, owner, npc.user_id, mine)
+    owner = await db.get_player(owner.user_id)
+    npc = await db.get_player(npc.user_id)
+    assert [one.id for one in owner.backpack] == [mine]
+    assert not npc.gear
+
+
+async def test_a_weapon_that_does_not_fit_stays_in_the_owners_bag(db):
+    """Не надевшаяся вещь не остаётся у бойца.
+
+    Надевание из хозяйского рюкзака идёт одним нажатием — вещь
+    передаётся и тут же надевается. Если надеть её бойцу не по плечу,
+    выдача откатывается: иначе вещь уезжала бы из рюкзака хозяина
+    насовсем за одну неудачную попытку.
+    """
+    from bot.squad_service import wear
+
+    owner, npc = await a_fighter(db, level=2)
+    mine = (await db.add_gear(owner.user_id, "pipe_wrench")).id  # десятая ступень
+    owner = await db.get_player(owner.user_id)
+
+    with pytest.raises(SquadError):
+        await wear(db, owner, npc.user_id, mine)
+
+    owner = await db.get_player(owner.user_id)
+    assert [one.id for one in owner.backpack] == [mine]
+    assert not (await db.get_player(npc.user_id)).gear
+
+
+async def test_a_fighter_wears_what_he_has_no_mastery_for(db):
+    """Боец берёт двуручное, парное и щит без очков владения.
+
+    Очков владения у бойца нет и не бывает: апов ему не раздают, и
+    требовать с него то, чего не выдают, значило бы оставить отряд
+    голоруким. Поэтому вид оружия и хват с него не спрашивают вовсе —
+    правило живёт в `Player.mastery_gaps`.
+
+    А уровень и статы спрашивают как с человека: это проверяет
+    соседний тест, и вместе они и есть всё правило.
+    """
+    from bot.game.equipment import CATALOGUE, Slot
+    from bot.squad_service import wear
+
+    owner, npc = await a_fighter(db, level=10)
+    # Человеку на всё это нужны очки: вид оружия на катану, хват на
+    # двуручный, второй хват на щит
+    katana = CATALOGUE["scimitar"]
+    assert katana.two_handed and katana.family
+    assert owner.mastery_gaps(katana, Slot.WEAPON), "человеку катана без очков"
+
+    first = (await db.add_gear(owner.user_id, "twohand_sabre")).id
+    owner = await db.get_player(owner.user_id)
+    await wear(db, owner, npc.user_id, first)
+    npc = await db.get_player(npc.user_id)
+    assert npc.gear_in_slot(Slot.WEAPON).code == "twohand_sabre"
+    assert not npc.mastery and not npc.holds, "очков владения бойцу не выдают"
+
+    # Щит рядом с двуручным не встаёт — но это правило рук, а не
+    # владения: оно одно на всех, и бойца оно тоже держит
+    shield = (await db.add_gear(owner.user_id, "chief_shield")).id
+    owner = await db.get_player(owner.user_id)
+    with pytest.raises(SquadError):
+        await wear(db, owner, npc.user_id, shield, Slot.OFFHAND)
+
+
+async def test_a_fighter_still_needs_the_level_and_the_stats(db):
+    """Уровень и статы с бойца спрашивают — он не всемогущий.
+
+    Без этого отряд первого уровня выходил бы в вещах десятой ступени,
+    и сила хозяина считалась бы деньгами, а не ростом.
+    """
+    from bot.game.equipment import CATALOGUE
+    from bot.squad_service import wear
+
+    owner, npc = await a_fighter(db, level=2)
+    heavy = CATALOGUE["pipe_wrench"]
+    assert heavy.level_required == 10
+    assert not npc.can_equip(heavy), "вторым уровнем десятая ступень не по плечу"
+
+    mine = (await db.add_gear(owner.user_id, "pipe_wrench")).id
+    owner = await db.get_player(owner.user_id)
+    with pytest.raises(SquadError) as refused:
+        await wear(db, owner, npc.user_id, mine)
+    assert "не по плечу" in str(refused.value)
+
+
+async def test_another_owners_fighter_is_off_limits(db):
+    """В чужой отряд вещи не выдают и из него не забирают."""
+    from bot.squad_service import hand_over, take_back
+
+    owner, npc = await a_fighter(db)
+    stranger = await enlist(db, a_player(user_id=777, credits=5_000))
+    mine = (await db.add_gear(stranger.user_id, "bat")).id
+    stranger = await db.get_player(stranger.user_id)
+
+    with pytest.raises(SquadError):
+        await hand_over(db, stranger, npc.user_id, mine)
+    with pytest.raises(SquadError):
+        await take_back(db, stranger, npc.user_id, mine)
+
+
 # ---------- больница и увольнение ----------
 
 
@@ -686,6 +869,66 @@ async def test_the_squad_window_takes_a_fighter_along(db):
         )
         body = await back.json()
         assert all(not row["in_party"] for row in body["rows"])
+
+
+async def test_the_fighter_gear_window_dresses_him_through_http(db):
+    """Экран вещей бойца: выдать, надеть, снять, забрать — и всё по бойцу.
+
+    Требования во всех трёх полках считаются по бойцу, а не по
+    хозяину: хозяину важно одно — наденет ли это он. Своя мерка
+    означала бы вещь, зелёную в его рюкзаке и не надевающуюся на
+    бойце, и узнать об этом можно было бы только нажатием.
+    """
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from bot.config import Config
+    from bot.webapp.server import create_app
+    from tests.test_inventory import FakeBot
+    from tests.test_webapp import TOKEN, make_init_data
+
+    owner, npc = await a_fighter(db)
+    mine = (await db.add_gear(owner.user_id, "bat")).id
+    app = create_app(FakeBot(), db, Config(bot_token=TOKEN))
+    headers = {"X-Telegram-Init-Data": make_init_data(owner.user_id)}
+    async with TestClient(TestServer(app)) as client:
+
+        async def squad(payload):
+            answer = await client.post("/api/squad", json=payload, headers=headers)
+            assert answer.status == 200, await answer.text()
+            return (await answer.json())["gear"]
+
+        gear = await squad({"action": "gear", "npc": npc.user_id})
+        assert gear["name"] == npc.nickname and gear["npc"] == npc.user_id
+        assert not gear["worn"] and not gear["bag"]
+        assert [one["id"] for one in gear["mine"]] == [mine]
+        # Требование биты — выносливость, и считается оно по бойцу
+        assert gear["mine"][0]["can_equip"] is True
+
+        gear = await squad(
+            {"action": "wear", "npc": npc.user_id, "item_id": mine}
+        )
+        assert [one["id"] for one in gear["worn"]] == [mine]
+        assert not gear["mine"], "вещь ушла из рюкзака хозяина"
+
+        gear = await squad(
+            {"action": "strip", "npc": npc.user_id, "slot": "weapon"}
+        )
+        assert not gear["worn"] and [one["id"] for one in gear["bag"]] == [mine]
+
+        gear = await squad(
+            {"action": "take_back", "npc": npc.user_id, "item_id": mine}
+        )
+        assert not gear["bag"] and [one["id"] for one in gear["mine"]] == [mine]
+
+        # Чужой боец не отдаёт своих вещей никому
+        other = await enlist(db, a_player(user_id=99, credits=100))
+        alien = {"X-Telegram-Init-Data": make_init_data(other.user_id)}
+        answer = await client.post(
+            "/api/squad",
+            json={"action": "gear", "npc": npc.user_id},
+            headers=alien,
+        )
+        assert answer.status == 404
 
 
 # ---------- плата бойцу за бой ----------

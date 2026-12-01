@@ -3868,10 +3868,14 @@ async def api_squad_action(request: web.Request) -> web.Response:
         SquadError,
         discharge,
         dismiss,
+        hand_over,
         leave_behind,
+        strip,
         take_along,
+        take_back,
+        wear,
     )
-    from bot.webapp.squad import build_fighter
+    from bot.webapp.squad import build_fighter, build_gear
 
     data = await _payload(request)
     action = str(data.get("action") or "")
@@ -3891,6 +3895,28 @@ async def api_squad_action(request: web.Request) -> web.Response:
             if card is None:
                 return web.json_response({"error": "Это не твой боец."}, status=404)
             return web.json_response({"fighter": card})
+        # Вещи бойца живут своим экраном, и отвечает он тем же куском,
+        # что и после каждой правки: иначе страница рисовала бы
+        # надетое по своей памяти, а не по тому, что в базе
+        if action in ("gear", "hand", "take_back", "wear", "strip"):
+            if action != "gear":
+                item_id = _int_field(data, "item_id") if action != "strip" else 0
+                slot = _slot_field(data, "slot")
+                if action == "hand":
+                    await hand_over(db, player, npc_id, item_id)
+                elif action == "take_back":
+                    await take_back(db, player, npc_id, item_id)
+                elif action == "wear":
+                    await wear(db, player, npc_id, item_id, slot)
+                else:
+                    if slot is None:
+                        raise web.HTTPBadRequest(text="нет поля slot")
+                    await strip(db, player, npc_id, slot)
+                player = await db.get_player(player.user_id) or player
+            gear = await build_gear(db, player, npc_id, now_ts())
+            if gear is None:
+                return web.json_response({"error": "Это не твой боец."}, status=404)
+            return web.json_response({"gear": gear})
         if action == "discharge":
             npc = await discharge(db, player, npc_id)
             said = f"{npc.nickname} снова на ногах."

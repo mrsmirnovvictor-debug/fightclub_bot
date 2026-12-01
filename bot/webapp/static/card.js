@@ -11677,6 +11677,16 @@ function fighterActions(card) {
       })
     );
   }
+  // Вещи бойца — своим экраном: оружие ему выдаёт хозяин из своего
+  // рюкзака, и до этой кнопки отдать бойцу что-либо было нечем вовсе
+  row.appendChild(
+    // Имя с уточнением: внизу экрана уже есть вкладка «🎒 Инвентарь»,
+    // и две одинаковые кнопки на одной странице читались бы как одна
+    button("Инвентарь бойца", {
+      secondary: true,
+      onClick: () => openFighterGear(card.user_id, card.name),
+    })
+  );
   row.appendChild(
     button("Уволить", {
       secondary: true,
@@ -11694,6 +11704,153 @@ function fighterActions(card) {
     })
   );
   return row;
+}
+
+// ---------- вещи бойца отряда ----------
+//
+// Три полки на одном экране: что на бойце, что у него в рюкзаке и что
+// можно выдать из своего. Своя мерка требований тут не годится — все
+// три полки показывают требования по бойцу, потому что хозяину важно
+// одно: наденет ли это он. Владения у бойца не спрашивают вовсе, а
+// уровень и статы спрашивают, и красным в строках бывают ровно они.
+
+let gearBusy = false;
+
+async function openFighterGear(npcId, name) {
+  openSheet("Вещи · " + (name || "боец"), "");
+  await drawFighterGear(npcId);
+}
+
+async function drawFighterGear(npcId, said) {
+  try {
+    const data = await post("api/squad", { action: "gear", npc: npcId });
+    renderFighterGear(data.gear, said);
+  } catch (error) {
+    el("sheet-note").textContent = error.message;
+  }
+}
+
+async function fighterGearAction(npcId, payload, said) {
+  if (gearBusy) return;
+  gearBusy = true;
+  try {
+    const data = await post("api/squad", { ...payload, npc: npcId });
+    renderFighterGear(data.gear, said);
+    // Карточка хозяина изменилась тоже: вещь ушла из его рюкзака
+    refresh();
+  } catch (error) {
+    el("sheet-note").textContent = error.message;
+  } finally {
+    gearBusy = false;
+  }
+}
+
+function renderFighterGear(gear, said) {
+  if (!gear) return;
+  el("sheet-title").textContent = "Вещи · " + gear.name + " [" + gear.level + "]";
+  el("sheet-note").textContent = said || gear.state_text || "";
+  const list = el("sheet-list");
+  list.textContent = "";
+
+  const shelves = [
+    {
+      title: "На бойце",
+      rows: gear.worn,
+      empty: "Боец пока ни во что не одет.",
+      act: (item) => [
+        button("Снять", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "strip", slot: item.slot },
+              "«" + item.title + "» снята — лежит у бойца."
+            ),
+        }),
+      ],
+    },
+    {
+      title: "В рюкзаке бойца",
+      rows: gear.bag,
+      empty: "",
+      act: (item) => [
+        button("Надеть", {
+          disabled: !item.can_equip,
+          hint: "Бойцу это пока не по плечу: смотри требования.",
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "wear", item_id: item.id },
+              "«" + item.title + "» на бойце."
+            ),
+        }),
+        button("Забрать", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "take_back", item_id: item.id },
+              "«" + item.title + "» вернулась к тебе."
+            ),
+        }),
+      ],
+    },
+    {
+      title: "Твой рюкзак",
+      rows: gear.mine,
+      empty: "В твоём рюкзаке нечего выдать.",
+      act: (item) => [
+        // Одним нажатием: хозяин хочет видеть вещь на бойце, а не в
+        // его рюкзаке. Не надевшаяся вещь остаётся у хозяина — откат
+        // делает сервер
+        button("Надеть на бойца", {
+          disabled: !item.can_equip,
+          hint: "Бойцу это пока не по плечу: смотри требования.",
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "wear", item_id: item.id },
+              "«" + item.title + "» на бойце."
+            ),
+        }),
+        button("Выдать", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "hand", item_id: item.id },
+              "«" + item.title + "» в рюкзаке бойца."
+            ),
+        }),
+      ],
+    },
+  ];
+
+  shelves.forEach((shelf) => {
+    const rows = shelf.rows || [];
+    if (!rows.length && !shelf.empty) return;
+    const head = document.createElement("div");
+    head.className = "thing-label";
+    head.textContent = shelf.title + (rows.length ? " · " + rows.length : "");
+    list.appendChild(head);
+    if (!rows.length) {
+      const empty = document.createElement("div");
+      empty.className = "squad-said";
+      empty.textContent = shelf.empty;
+      list.appendChild(empty);
+      return;
+    }
+    rows.forEach((item) => {
+      // Карточка без своих кнопок: вид вещи один на всю игру, а
+      // кнопки у бойца свои
+      const box = thingCard(item, 0, false, true);
+      const buttons = document.createElement("div");
+      buttons.className = "thing-buttons";
+      shelf.act(item).forEach((one) => buttons.appendChild(one));
+      (box.querySelector(".thing-body") || box).appendChild(buttons);
+      list.appendChild(box);
+    });
+  });
 }
 
 // ---------- страховая компания ----------

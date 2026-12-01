@@ -10002,7 +10002,13 @@ async def test_a_fighter_without_a_face_keeps_his_class_mark(server):
 
 
 async def test_the_fighter_card_offers_to_take_him_to_a_fight(server):
-    """Кнопка выбора спутника стоит в карточке бойца, пока он свободен."""
+    """Кнопка выбора спутника стоит в карточке бойца, пока он свободен.
+
+    «Инвентарь бойца» и «Уволить» стоят всегда: одеть бойца и уволить
+    его можно и с точки, и из больницы. А выбор спутника — только у
+    свободного: занятый никуда не идёт, и предлагать ему бой значило бы
+    обещать отказ после нажатия.
+    """
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
 
@@ -10023,14 +10029,15 @@ async def test_the_fighter_card_offers_to_take_him_to_a_fight(server):
                 [state, in_party],
             )
 
-        assert await labels("free", False) == ["Взять в бой", "Уволить"]
+        GEAR = "Инвентарь бойца"
+        assert await labels("free", False) == ["Взять в бой", GEAR, "Уволить"]
         # Взятого предлагают оставить дома — той же кнопкой
-        assert await labels("free", True) == ["Оставить дома", "Уволить"]
+        assert await labels("free", True) == ["Оставить дома", GEAR, "Уволить"]
         # Занятому выбирать нечего: он на точке или в больнице
         assert await labels("hospital", False) == [
-            "Забрать из больницы", "Уволить"
+            "Забрать из больницы", GEAR, "Уволить"
         ]
-        assert await labels("spot", False) == ["Уволить"]
+        assert await labels("spot", False) == [GEAR, "Уволить"]
         await browser.close()
 
 
@@ -23324,6 +23331,103 @@ async def test_the_club_opens_your_fighter_like_the_squad_does(server):
         # Подпись как в отряде: звёзды у имени, место службы под ним
         assert "⭐⭐" in await page.locator("#sheet-title").inner_text()
         assert "Свободен" in await page.locator("#sheet-note").inner_text()
+        await browser.close()
+
+
+def fighter_gear_state(worn: bool = False) -> dict:
+    """Вещи бойца так, как их отдаёт сервер: три полки на одном экране."""
+    from bot.webapp.card import item_payload
+
+    npc = make_player()
+    npc.user_id = -101
+    npc.level = 9
+    # Статы под биту: она просит выносливость, и без них кнопка
+    # «Надеть» погасла бы — проверка была бы ни о чём
+    npc.endurance = 20
+    bat = OwnedItem(item=CATALOGUE["bat"], id=7, slot=Slot.WEAPON if worn else None)
+    npc.gear = [bat] if worn else []
+    owner = make_player()
+    mine = OwnedItem(item=CATALOGUE["bat"], id=7, slot=None)
+    return {
+        "npc": -101,
+        "name": "Громила",
+        "level": 9,
+        "stars": 2,
+        "face": FIGHTER_FACE,
+        "state": "free",
+        "state_text": "Свободен",
+        "worn": [item_payload(npc, bat)] if worn else [],
+        "bag": [],
+        "mine": [] if worn else [item_payload(npc, mine)],
+        "at": 0,
+    }
+
+
+async def test_the_fighter_gear_window_dresses_him_from_the_owners_bag(server):
+    """Кнопка «Инвентарь» у бойца: три полки, и вещь надевается с хозяйской.
+
+    До этого экрана отдать бойцу оружие было нечем вовсе: `api/equip`
+    работает только со своим персонажем, и вещи бойца появлялись лишь
+    при увольнении. Теперь у карточки бойца своя кнопка, а на экране
+    три полки — что на нём, что при нём и что можно выдать из своего.
+
+    Требования во всех трёх полках считаются по бойцу: хозяину важно
+    одно — наденет ли это он.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    asked: list[dict] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=squad_state(1)
+        )
+
+        async def squad_of(route):
+            # Этот же маршрут отвечает и на GET списка отряда: без
+            # поля действия это он, и список надо отдать как есть,
+            # иначе вкладка останется пустой
+            raw = route.request.post_data
+            body = json.loads(raw) if raw else {}
+            if raw:
+                asked.append(body)
+            action = body.get("action")
+            if not raw:
+                answer = squad_state(1)
+            elif action == "open":
+                answer = {"fighter": a_fighter_card()}
+            elif action in ("gear", "wear", "strip", "hand", "take_back"):
+                answer = {"gear": fighter_gear_state(worn=action == "wear")}
+            else:  # pragma: no cover - прочие действия тут не жмут
+                answer = {"rows": [], "limit": 6, "note": ""}
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/squad", squad_of)
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+        await page.locator(".squad-row").first.click()
+        await page.wait_for_selector(".sheet-actions")
+
+        await page.get_by_role("button", name="Инвентарь бойца").click()
+        await page.wait_for_selector("#sheet-list .thing")
+
+        # Три полки названы, и пустые — тоже: иначе непонятно, куда
+        # уехала снятая вещь
+        said = await page.locator("#sheet-list").inner_text()
+        assert "На бойце" in said and "Твой рюкзак" in said, said
+        assert "Боец пока ни во что не одет" in said, said
+        assert "Вещи · Громила [9]" in await page.locator("#sheet-title").inner_text()
+
+        # Надеваем с хозяйской полки одним нажатием
+        await page.get_by_role("button", name="Надеть на бойца").click()
+        await page.wait_for_selector("#sheet-list .thing-buttons >> text=Снять")
+        sent = [one for one in asked if one.get("action") == "wear"]
+        assert sent and sent[0]["npc"] == -101 and sent[0]["item_id"] == 7
+        said = await page.locator("#sheet-list").inner_text()
+        assert "В твоём рюкзаке нечего выдать" in said, said
         await browser.close()
 
 

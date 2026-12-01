@@ -279,6 +279,117 @@ async def dismiss(db: Database, player: Player, npc_id: int) -> Player:
     return npc
 
 
+# ---------- вещи бойца ----------
+#
+# **Рюкзак у бойца свой, и это не прихоть, а то, как он уже устроен.**
+# Боец лежит в `players` с отрицательным номером, и вещи его лежат в
+# том же `inventory` на этот номер — потому увольнение и возвращает их
+# хозяину построчно. Значит, выдать бойцу вещь — это передать её
+# (`hand_over_gear`), а надеть — обычный `equip` по его карточке: ни
+# второго инвентаря, ни особых правил носки для отряда не нужно.
+#
+# **Владения с бойца не спрашивают, а уровень и статы — спрашивают.**
+# Это правило живёт в `Player.mastery_gaps` (пусто для всех, у кого
+# номер не положительный) и держится проверкой в `tests/test_squad.py`.
+# Боец берёт двуручное, парное и щит без очков хвата — очков у него
+# нет и не бывает, — но вещь не по уровню или не по статам не наденет,
+# как не наденет её и человек.
+
+
+async def _mine(db: Database, player: Player, npc_id: int) -> Player:
+    """Боец этого хозяина. Чужой или пропавший — отказ словами."""
+    row = await db.squad_row(npc_id)
+    if row is None or row["owner_id"] != player.user_id:
+        raise SquadError("Это не твой боец.")
+    npc = await db.get_player(npc_id)
+    if npc is None:  # pragma: no cover - сломанная база
+        raise SquadError("Этого бойца уже нет.")
+    return npc
+
+
+async def hand_over(
+    db: Database, player: Player, npc_id: int, item_id: int
+) -> tuple[Player, str]:
+    """Выдать бойцу вещь из своего рюкзака.
+
+    Надетое с себя не снимаем: хозяин сам решает, что ему не нужно, и
+    молча раздеть его было бы хуже отказа.
+    """
+    npc = await _mine(db, player, npc_id)
+    owned = player.find_gear(item_id)
+    if owned is None:
+        raise SquadError("Такой вещи в рюкзаке нет.")
+    if owned.is_equipped:
+        raise SquadError(f"«{owned.title}» надета на тебе. Сними сначала.")
+    if not await db.hand_over_gear(owned.id, player.user_id, npc_id):
+        raise SquadError("Вещь уже не твоя.")
+    return npc, owned.title
+
+
+async def take_back(
+    db: Database, player: Player, npc_id: int, item_id: int
+) -> tuple[Player, str]:
+    """Забрать у бойца вещь обратно. Надетую сперва снимаем сами.
+
+    Снять за него — не вольность: вещь принадлежит хозяину, и держать
+    её на бойце против воли хозяина боец не вправе. Отказ «сначала
+    сними» заставил бы жать две кнопки ради одного.
+    """
+    npc = await _mine(db, player, npc_id)
+    owned = npc.find_gear(item_id)
+    if owned is None:
+        raise SquadError("У бойца такой вещи нет.")
+    if owned.is_equipped:
+        from bot.inventory_service import unequip
+
+        await unequip(db, npc, owned.slot)
+    if not await db.hand_over_gear(owned.id, npc_id, player.user_id):
+        raise SquadError("Вещь уже не у бойца.")
+    return npc, owned.title
+
+
+async def wear(
+    db: Database, player: Player, npc_id: int, item_id: int, slot=None
+) -> tuple[Player, str]:
+    """Надеть вещь на бойца. Лежащую у хозяина — выдав по дороге.
+
+    Одно нажатие вместо двух: хозяин выбирает вещь из своего рюкзака и
+    хочет видеть её на бойце, а не в его рюкзаке. Отказ надевания при
+    этом не оставляет вещь у бойца — иначе не надевшаяся вещь уезжала
+    бы из рюкзака хозяина насовсем.
+    """
+    from bot.inventory_service import InventoryError, equip
+
+    npc = await _mine(db, player, npc_id)
+    handed = False
+    if npc.find_gear(item_id) is None:
+        npc, _ = await hand_over(db, player, npc_id, item_id)
+        npc = await db.get_player(npc_id)
+        handed = True
+    owned = npc.find_gear(item_id)
+    if owned is None:  # pragma: no cover - вещь увели между запросами
+        raise SquadError("Такой вещи у бойца нет.")
+    try:
+        await equip(db, npc, item_id, slot)
+    except InventoryError as error:
+        if handed:
+            await db.hand_over_gear(item_id, npc_id, player.user_id)
+        raise SquadError(str(error)) from error
+    return npc, owned.title
+
+
+async def strip(db: Database, player: Player, npc_id: int, slot) -> tuple[Player, str]:
+    """Снять с бойца вещь — она останется в его рюкзаке."""
+    from bot.inventory_service import InventoryError, unequip
+
+    npc = await _mine(db, player, npc_id)
+    try:
+        owned = await unequip(db, npc, slot)
+    except InventoryError as error:
+        raise SquadError(str(error)) from error
+    return npc, owned.title
+
+
 async def to_hospital(db: Database, npc_id: int, now: int | None = None) -> None:
     """Уложить бойца: его вынесли с точки.
 

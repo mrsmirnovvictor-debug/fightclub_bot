@@ -27,7 +27,7 @@ from bot.game.health import now_ts
 from bot.game.squad import SQUAD_LIMIT, hire_price
 from bot.models import Player
 from bot.squad_service import fighters, showcase
-from bot.webapp.card import build_card
+from bot.webapp.card import build_card, item_payload
 
 
 # Что написано под пустым отрядом. Строка вынесена сюда, потому что её
@@ -156,6 +156,51 @@ async def build_fighter(
         }
     )
     return card
+
+
+async def build_gear(
+    db: Database,
+    owner: Player,
+    npc_id: int,
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Вещи бойца: что на нём, что при нём и что можно выдать из своего.
+
+    **Требования считаем по бойцу, а не по хозяину** — и для его
+    рюкзака, и для хозяйского. Хозяину важно одно: наденет ли это
+    боец. Своя мерка в списке «выдать» означала бы, что вещь, которая
+    у хозяина светится зелёным, у бойца не надевается, и понять это
+    можно было бы только нажатием.
+
+    Владения у бойца не спрашивают вовсе (`Player.mastery_gaps`), а
+    уровень и статы спрашивают — поэтому в строках стоят обычные
+    требования, и красными в них бывают ровно эти две причины.
+
+    Пусто — боец не этого хозяина или его уже нет.
+    """
+    moment = now_ts() if now is None else now
+    row = await db.squad_row(npc_id)
+    if row is None or row["owner_id"] != owner.user_id:
+        return None
+    npc = await db.get_player(npc_id)
+    if npc is None:  # pragma: no cover - сломанная база
+        return None
+    state, said = where_is(row)
+    return {
+        "npc": npc_id,
+        "name": npc.nickname,
+        "level": npc.level,
+        "stars": row["stars"],
+        "face": recruit_face(int(row["face"])),
+        "state": state,
+        "state_text": said,
+        # На бойце, при бойце и у хозяина. Третий список — то, что
+        # можно выдать: надетое с себя хозяин снимает сам
+        "worn": [item_payload(npc, owned) for owned in npc.equipped],
+        "bag": [item_payload(npc, owned) for owned in npc.backpack],
+        "mine": [item_payload(npc, owned) for owned in owner.backpack],
+        "at": moment,
+    }
 
 
 async def build_hire(

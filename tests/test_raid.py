@@ -1290,6 +1290,54 @@ async def test_a_squad_fighter_goes_down_to_the_cellar_with_his_owner(bot, db):
     await service.shutdown()
 
 
+async def test_the_lobby_card_names_the_squad_going_along(bot, db):
+    """Объявление о сборе называет бойцов, которых берут с собой.
+
+    Банда против отряда выходит больше ровно на взятых бойцов
+    (`RaidKind.roster`), и до правки объявление их не называло вовсе:
+    записывающийся видел «Идут: Тайлер» и шёл против банды, собранной
+    на троих. Теперь рядом с человеком стоят его бойцы, а числом
+    кулаков написано, сколько выйдет на самом деле.
+
+    Пересчитывается это на каждую правку объявления, а не один раз при
+    записи: состав хозяин меняет в карточке бойца и успевает передумать
+    между «записался» и «вышли».
+    """
+    from bot.game.narrator import raid_lobby_card
+
+    service = make_service(bot, db)
+    players = await fill(db, 2)
+    npc = await a_companion(db, players[0])
+    lobby = await service.open_raid(CHAT_ID, THREAD_ID, players[0], chat_title="Клуб")
+
+    # Объявление висит до первой правки, и отряд созвавшего в нём уже есть
+    assert lobby.squads == {players[0].user_id: [npc.nickname]}
+    said = raid_lobby_card(lobby, 120)
+    assert npc.nickname in said, said
+    assert f"{players[0].nickname} + {npc.nickname}" in said, said
+    # Мест в сборе бойцы не занимают, а в кулаках считаются
+    assert lobby.total == 1 and lobby.fighters_total == 2
+    assert "кулаков <b>2</b>" in said, said
+
+    # Второй записавшийся без отряда стоит в строке один, без хвоста
+    await service.join(lobby.id, players[1])
+    said = raid_lobby_card(lobby, 120)
+    assert f"{players[1].nickname}," not in said.split("Идут: ")[1].split("\n")[0]
+    assert lobby.total == 2 and lobby.fighters_total == 3
+
+    # Хозяин оставил бойца дома — и объявление забыло про него на
+    # первой же правке, а не унесло в подвал по старой памяти
+    from bot.squad_service import leave_behind
+
+    await leave_behind(db, await db.get_player(players[0].user_id), npc.user_id)
+    await service.leave(lobby.id, players[1].user_id)
+    said = raid_lobby_card(lobby, 120)
+    assert lobby.squads == {} and lobby.fighters_total == 1
+    assert npc.nickname not in said, said
+    assert "кулаков" not in said, said
+    await service.shutdown()
+
+
 async def test_a_squad_fighter_does_not_make_up_the_party(bot, db):
     """Состав собирают люди: боец отряда не добивает его до нормы.
 
@@ -1328,9 +1376,20 @@ async def test_a_squad_fighter_works_the_wave_without_pressing(bot, db):
     await service.shutdown()
 
 
-async def test_a_won_raid_grows_the_squad_fighter_by_level_and_damage(bot, db):
-    """За победу боец получает своё: ставку уровня и долю за урон."""
-    from bot.game.squad import fight_exp
+async def test_a_won_raid_grows_the_squad_fighter_by_the_boss_level(bot, db):
+    """За победу боец получает ставку босса и долю за свой урон.
+
+    Ставка здесь не обычная. В прочих боях её режет `base_level` — «по
+    старшему, но не выше моего плюс два», — и для бойца это было тем
+    самым, из-за чего отряд не рос: третий уровень против босса
+    двенадцатого получал ставку пятого, то есть меньше, чем за
+    спарринг. Рейд же и есть то, на чём отряд растёт, поэтому ставку
+    он даёт целиком по уровню босса (`raid_exp`).
+
+    Денег бойцу по-прежнему не платят: его доля кошелька уходит
+    хозяину, а бойцу от подвала рост.
+    """
+    from bot.game.squad import fight_exp, raid_exp
 
     service = make_service(bot, db)
     players, npc, session = await raid_with_a_companion(service, db)
@@ -1340,31 +1399,57 @@ async def test_a_won_raid_grows_the_squad_fighter_by_level_and_damage(bot, db):
     assert service.raid_of_user(players[0].user_id) is None, "рейд должен был кончиться"
     saved = await db.get_player(npc.user_id)
     fighter = session.fighters[npc.user_id]
-    assert saved.total_exp == fight_exp(
+    boss_level = max(one.level for one in session.enemies.values())
+    want = raid_exp(
         fighter.damage_dealt,
         npc.level,
-        max(one.level for one in session.enemies.values()),
+        boss_level,
         sum(one.max_hp for one in session.fighters.values()),
         len(session.fighters),
     )
-    # Денег бойцу не платят: кошель делят люди
+    assert saved.total_exp == want
+    # И это заметно больше прежней урезанной ставки: правило меняли
+    # ровно за этим
+    assert boss_level > npc.level + 2, "босс должен быть выше бойца"
+    assert want > fight_exp(
+        fighter.damage_dealt,
+        npc.level,
+        boss_level,
+        sum(one.max_hp for one in session.fighters.values()),
+        len(session.fighters),
+    )
     assert saved.credits == 0
     assert not await db.list_gear(npc.user_id)
     await service.shutdown()
 
 
-async def test_the_purse_is_split_between_people_only(bot, db):
-    """Боец в отряде не размывает доли: кошель делится на людей."""
+async def test_the_purse_pays_the_owner_for_his_whole_squad(bot, db):
+    """Хозяин получает долю за себя и за каждого своего бойца.
+
+    Прежде кошель делили только люди, и хозяин с отрядом забирал
+    столько же, сколько пришедший в одиночку. Выходило наказание за
+    отряд: банда против него больше ровно на его бойцов
+    (`RaidKind.roster`), платить за них надо, а заработок тот же.
+    Теперь доля идёт за каждого вышедшего, а бойцовскую забирает
+    хозяин — он за бойца платил и он его растил.
+
+    Денег в руки бойцу при этом не дают по-прежнему: ему от подвала
+    рост, а не кошелёк.
+    """
     service = make_service(bot, db)
     players, npc, session = await raid_with_a_companion(service, db)
     weaken(session)
     await storm(service, session, players)
 
-    # Доли раздают по людям: боец отряда в делёжке не участвует
+    purse = session.kind.purse
+    owner_id = (await db.squad_row(npc.user_id))["owner_id"]
+    # В ведомости долей бойца нет: его доля записана хозяину
     assert set(session.shares) == {player.user_id for player in players}
     for player in players:
         saved = await db.get_player(player.user_id)
-        assert saved.credits - 500 == session.kind.purse
+        want = purse * 2 if player.user_id == owner_id else purse
+        assert saved.credits - 500 == want, player.nickname
+    assert session.shares[owner_id] == purse * 2
     assert (await db.get_player(npc.user_id)).credits == 0
     await service.shutdown()
 
