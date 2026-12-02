@@ -589,6 +589,54 @@ async def test_a_fighter_wears_what_he_has_no_mastery_for(db):
         await wear(db, owner, npc.user_id, shield, Slot.OFFHAND)
 
 
+async def test_the_second_hand_of_a_fighter_takes_a_weapon_and_a_shield(db):
+    """Вторая рука бойца берёт и второе оружие, и щит.
+
+    Экран бойца сперва надевал всё в основную руку: кнопка была одна и
+    слота не передавала, а `equip` без слота берёт слот вещи по
+    умолчанию. Вторая рука была недостижима вовсе — при том, что очков
+    хвата с бойца не спрашивают, и взять он может что угодно.
+
+    Порядок рук при этом остаётся общим правилом, а не поблажкой:
+    второе оружие живёт при первом, и в пустую основную руку его не
+    кладут ни бойцу, ни человеку.
+    """
+    from bot.game.equipment import Slot
+    from bot.squad_service import wear
+
+    owner, npc = await a_fighter(db)
+    # Бита берётся в любую руку и просит выносливость — её у бойца
+    # хватает; нож попросил бы проворство, которое воину идёт медленно
+    first = (await db.add_gear(owner.user_id, "bat")).id
+    second = (await db.add_gear(owner.user_id, "bat")).id
+    shield = (await db.add_gear(owner.user_id, "chief_shield")).id
+    owner = await db.get_player(owner.user_id)
+
+    # В пустую основную руку второе оружие не кладут — это правило рук
+    with pytest.raises(SquadError) as refused:
+        await wear(db, owner, npc.user_id, first, Slot.OFFHAND)
+    assert "основная рука пуста" in str(refused.value)
+    owner = await db.get_player(owner.user_id)
+    assert len(owner.backpack) == 3, "неудачная попытка вещь у хозяина не отняла"
+
+    # Основная, потом вторая — и обе руки заняты ножами
+    await wear(db, owner, npc.user_id, first, Slot.WEAPON)
+    owner = await db.get_player(owner.user_id)
+    await wear(db, owner, npc.user_id, second, Slot.OFFHAND)
+    npc = await db.get_player(npc.user_id)
+    assert npc.gear_in_slot(Slot.WEAPON).id == first
+    assert npc.gear_in_slot(Slot.OFFHAND).id == second
+    # Очков хвата «Второе оружие» у бойца нет и не бывает
+    assert not npc.holds
+
+    # Щит той же второй рукой — он её и просит
+    owner = await db.get_player(owner.user_id)
+    await wear(db, owner, npc.user_id, shield, Slot.OFFHAND)
+    npc = await db.get_player(npc.user_id)
+    assert npc.gear_in_slot(Slot.OFFHAND).id == shield
+    assert npc.gear_in_slot(Slot.WEAPON).id == first, "основную руку щит не тронул"
+
+
 async def test_a_fighter_still_needs_the_level_and_the_stats(db):
     """Уровень и статы с бойца спрашивают — он не всемогущий.
 

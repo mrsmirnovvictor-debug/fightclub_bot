@@ -11745,6 +11745,34 @@ async function fighterGearAction(npcId, payload, said) {
   }
 }
 
+/** Кнопки надевания на бойца — по одной на каждую руку, которую вещь берёт.
+ *
+ * Руки у вещи перечислены в её же строке (`item.slots`), и кнопок
+ * столько же: нож берут и в основную, и во вторую, щит только во
+ * вторую, двуручное — только в основную. Одна кнопка без слота
+ * отправляла бы вещь всегда в первую руку, и вторая рука бойца была
+ * недостижима вовсе — ровно этим экран и был сломан.
+ *
+ * Названия те же, что на своей карточке: «Надеть» и «Во вторую руку».
+ * Иначе одно и то же действие читалось бы в двух местах по-разному.
+ */
+function wearButtons(npcId, item, first) {
+  const hands = item.slots && item.slots.length ? item.slots : [{ slot: null }];
+  return hands.map((hand, index) =>
+    button(index === 0 ? first : "Во вторую руку", {
+      secondary: index > 0,
+      disabled: !item.can_equip,
+      hint: blockedHint(item) || "Бойцу это пока не по плечу.",
+      onClick: () =>
+        fighterGearAction(
+          npcId,
+          { action: "wear", item_id: item.id, slot: hand.slot },
+          "«" + item.title + "» на бойце."
+        ),
+    })
+  );
+}
+
 function renderFighterGear(gear, said) {
   if (!gear) return;
   el("sheet-title").textContent = "Вещи · " + gear.name + " [" + gear.level + "]";
@@ -11774,16 +11802,7 @@ function renderFighterGear(gear, said) {
       rows: gear.bag,
       empty: "",
       act: (item) => [
-        button("Надеть", {
-          disabled: !item.can_equip,
-          hint: "Бойцу это пока не по плечу: смотри требования.",
-          onClick: () =>
-            fighterGearAction(
-              gear.npc,
-              { action: "wear", item_id: item.id },
-              "«" + item.title + "» на бойце."
-            ),
-        }),
+        ...wearButtons(gear.npc, item, "Надеть"),
         button("Забрать", {
           secondary: true,
           onClick: () =>
@@ -11803,16 +11822,7 @@ function renderFighterGear(gear, said) {
         // Одним нажатием: хозяин хочет видеть вещь на бойце, а не в
         // его рюкзаке. Не надевшаяся вещь остаётся у хозяина — откат
         // делает сервер
-        button("Надеть на бойца", {
-          disabled: !item.can_equip,
-          hint: "Бойцу это пока не по плечу: смотри требования.",
-          onClick: () =>
-            fighterGearAction(
-              gear.npc,
-              { action: "wear", item_id: item.id },
-              "«" + item.title + "» на бойце."
-            ),
-        }),
+        ...wearButtons(gear.npc, item, "Надеть на бойца"),
         button("Выдать", {
           secondary: true,
           onClick: () =>
@@ -11847,7 +11857,17 @@ function renderFighterGear(gear, said) {
       const buttons = document.createElement("div");
       buttons.className = "thing-buttons";
       shelf.act(item).forEach((one) => buttons.appendChild(one));
-      (box.querySelector(".thing-body") || box).appendChild(buttons);
+      const body = box.querySelector(".thing-body") || box;
+      body.appendChild(buttons);
+      // Почему кнопка погасла — строкой под ней: нажать погасшую
+      // нельзя, и подсказка на ней осталась бы ненайденной
+      const why = item.can_equip ? "" : blockedHint(item);
+      if (why) {
+        const locked = document.createElement("div");
+        locked.className = "thing-blocked";
+        locked.textContent = why;
+        body.appendChild(locked);
+      }
       list.appendChild(box);
     });
   });

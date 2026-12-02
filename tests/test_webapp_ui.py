@@ -23363,6 +23363,12 @@ def fighter_gear_state(worn: bool = False) -> dict:
     }
 
 
+async def drawn(page):
+    """Снять вещь с бойца: полка хозяина снова с вещью, кнопки при ней."""
+    await page.get_by_role("button", name="Снять").click()
+    await page.wait_for_selector("#sheet-list .thing-buttons >> text=Надеть на бойца")
+
+
 async def test_the_fighter_gear_window_dresses_him_from_the_owners_bag(server):
     """Кнопка «Инвентарь» у бойца: три полки, и вещь надевается с хозяйской.
 
@@ -23421,11 +23427,23 @@ async def test_the_fighter_gear_window_dresses_him_from_the_owners_bag(server):
         assert "Боец пока ни во что не одет" in said, said
         assert "Вещи · Громила [9]" in await page.locator("#sheet-title").inner_text()
 
-        # Надеваем с хозяйской полки одним нажатием
-        await page.get_by_role("button", name="Надеть на бойца").click()
+        # Кнопок столько, сколько у вещи рук: бита берётся в любую, и
+        # вторая рука бойца должна быть достижима с экрана. Прежде
+        # кнопка была одна и слота не передавала — вторая рука не
+        # открывалась вовсе
+        assert await page.get_by_role("button", name="Во вторую руку").count() == 1
+        await page.get_by_role("button", name="Во вторую руку").click()
         await page.wait_for_selector("#sheet-list .thing-buttons >> text=Снять")
         sent = [one for one in asked if one.get("action") == "wear"]
         assert sent and sent[0]["npc"] == -101 and sent[0]["item_id"] == 7
+        assert sent[0]["slot"] == "offhand", sent[0]
+
+        # И первой рукой — тем же экраном, своей кнопкой
+        await drawn(page)
+        await page.get_by_role("button", name="Надеть на бойца").click()
+        await page.wait_for_selector("#sheet-list .thing-buttons >> text=Снять")
+        sent = [one for one in asked if one.get("action") == "wear"]
+        assert sent[-1]["slot"] == "weapon", sent[-1]
         said = await page.locator("#sheet-list").inner_text()
         assert "В твоём рюкзаке нечего выдать" in said, said
         await browser.close()
