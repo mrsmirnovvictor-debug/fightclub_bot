@@ -14,20 +14,27 @@ from uuid import uuid4
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.board_service import ARMED, FIST, Board, Pin
 from bot.config import Config
 from bot.database import Database
 from bot.game.classes import Zone, block_combo, block_title
+from bot.game.clock import day_opens
+from bot.game.combat import heal_line
 from bot.game.equipment import BARE_HANDS_ICON
 from bot.game.health import now_ts
 from bot.game.modes import FightMode
 from bot.game.scout import SCOUT_FIGHTS, Habits, read_habits
+from bot.game.squad import spar_exp
+from bot.game.trainer import TRAINER_ID, lesson_exp, trainer_moves
+from bot.trainer_service import calls, ensure_trainer, refuse, shaped_for
 from bot.game.combat import (
     MAX_MISSED_TURNS,
     NO_GONG,
     TURNS_PER_ROUND,
     Action,
     Fighter,
+    Outcome,
     RoundResult,
     boxing_round,
     resolve_round,
@@ -37,6 +44,7 @@ from bot.game.combat import (
 from bot.game.fightlog import turn_payload
 from bot.game.economy import (
     DRAW_EXP_SHARE,
+    base_exp,
     LOSS_EXP_SHARE,
     REPEAT_WINDOW_HOURS,
     apply_share,
@@ -55,10 +63,14 @@ from bot.game.narrator import (
     player_link,
     standoff_card,
     esc,
-    finish_report,
+    fight_verdict,
+    finish_text,
     health_warning,
     ready_mark,
+    fallen_line,
     rewards_report,
+    screen_rewards,
+    winners_line,
     plain,
     round_report,
     strike_lines,
@@ -72,7 +84,7 @@ from bot.models import Player, ProgressReport
 # Квесты слушают город: службы зовут `notice` и больше о них
 # ничего не знают
 from bot.game.quests import ring_mark
-from bot.quest_service import notice
+from bot.quest_service import notice, notice_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +157,22 @@ class Choice:
         return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Rewards:
+    """Итоги боя в двух видах: для ветки и для экрана.
+
+    Считаются они один раз — внутри сидит начисление, — а показываются
+    по-разному: в ветке под итогом стоит строка про отлёживание, на
+    экране её нет. Поэтому не строка, а пара.
+    """
+
+    report: str = ""  # в ветку, целиком
+    screen: str = ""  # на экран, без строки про отлёживание
+
+    def __bool__(self) -> bool:
+        return bool(self.report or self.screen)
+
+
 @dataclass
 class DuelSession:
     id: int
@@ -161,6 +189,10 @@ class DuelSession:
     mode: FightMode = FightMode.FIST
     round_number: int = 0
     choices: dict[int, Choice] = field(default_factory=dict)
+    # Кто раньше закончил выбирать. Номер по порядку, а не час: важен
+    # только порядок, и считать его часами значило бы зависеть от того,
+    # как быстро идёт сеть. Пустой у того, кто ход пропустил
+    pressed_at: dict[int, int] = field(default_factory=dict)
     players: dict[int, Player] = field(default_factory=dict)
     prompt_message_id: int | None = None
     # Кого позвать, когда бой кончится: турнир так узнаёт победителя пары
@@ -182,11 +214,20 @@ class DuelSession:
     # тот, чьи это привычки: разбирают ведь соперника. Пусто — подписки
     # нет ни у кого, и разбор никто не заказывал
     habits: dict[int, Habits] = field(default_factory=dict)
+    # Что случилось между разменами и о чём судья обязан сказать. Пока
+    # это лечение: оно не ждёт удара, случается в момент нажатия, и без
+    # своей строки исчезает бесследно — здоровье просто оказывается
+    # другим, чем было. Слова копятся здесь и уходят в журнал вместе с
+    # ближайшим разменом, первыми строками: лечились-то до него
+    notes: list[str] = field(default_factory=list)
     # Слова судьи в конце боя — уже без разметки. В ветке они остаются
     # сообщением, а в мини-аппе показывать нечего: бой из списка исчезает
     # ровно в тот момент, когда игроку и надо прочитать итог.
     summary: list[str] = field(default_factory=list)
     finished: bool = False
+    # Кто в этом бою дерётся сам, без игрока за кнопками. Пока такой
+    # один — Тренер, и ходит он наугад. Пусто — обе стороны живые
+    npc: int | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
@@ -204,6 +245,26 @@ class DuelSession:
 
     def choice_of(self, user_id: int) -> Choice:
         return self.choices.setdefault(user_id, Choice())
+
+    def note_press(self, user_id: int) -> None:
+        """Запомнить, что этот боец закончил выбирать.
+
+        Второй раз за ход не переписываем: передумавший бьёт в другую
+        зону, но очередь он уже занял. Иначе менять решение значило бы
+        отдавать ход сопернику.
+        """
+        self.pressed_at.setdefault(user_id, len(self.pressed_at) + 1)
+
+    def struck_first(self) -> int | None:
+        """Кто нажал раньше. None — не нажал никто.
+
+        По этому решается очередь удара, когда проворство вровень: на
+        равных ногах первым бьёт тот, кто раньше решился.
+        """
+        pressed = [uid for uid in self.order if uid in self.pressed_at]
+        if not pressed:
+            return None
+        return min(pressed, key=lambda uid: self.pressed_at[uid])
 
     @property
     def challenger_id(self) -> int:
@@ -242,6 +303,9 @@ class DuelService:
         self.voice = Announcer(bot)
         self.board = Board(db, self.voice)
         self.rng = rng or random.Random()
+        # Автобой: игра нажимает за того, кто его включил. Разбор — в
+        # `bot/game/autofight.py`, сам нажим — в `bot.autofight`
+        self.auto = AutoFight(self.handle_choice, DuelError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._challenges: dict[int, Challenge] = {}
         self._duels: dict[int, DuelSession] = {}
@@ -558,6 +622,9 @@ class DuelService:
         return session
 
     def _forget(self, session: DuelSession) -> None:
+        # Автобой живёт при бое: кончился бой — забыт и он. Иначе
+        # включённый однажды нажимал бы за игрока и в следующем бою
+        self.auto.forget(session.id)
         self._duels.pop(session.id, None)
         if session.key is not None:
             self._duel_by_chat.pop(session.key, None)
@@ -604,11 +671,93 @@ class DuelService:
         await self._start_round(session)
         return session
 
+    async def start_trainer_duel(self, learner: Player) -> DuelSession:
+        """Вывести ученика против Тренера.
+
+        Стойки тут нет и гонга ждать не от кого: Тренер принимает бой
+        сразу — на то он и висит в клубе заявкой. В чат при этом не
+        уходит ни слова: заявка от него не новость, а обстановка, и
+        каждый её приём превращал бы ветку в ленту уведомлений.
+        """
+        said = refuse(learner)
+        if said:
+            raise DuelError(said)
+        if self._busy.get(learner.user_id) == "duel":
+            raise DuelError("Ты уже на ринге в другом бою.")
+        if not learner.can_fight():
+            raise DuelError(health_warning(learner))
+
+        trainer = await ensure_trainer(self.db)
+        if not calls(trainer, busy=bool(self._busy.get(TRAINER_ID))):
+            raise DuelError("Тренер сейчас занят. Загляни попозже.")
+        if self._busy.get(learner.user_id) == "challenge":
+            # Висел свой вызов — снимаем: урок начинается сейчас
+            await self._withdraw_challenges_of(learner.user_id)
+
+        session = self._make_session(
+            None, None, learner, shaped_for(trainer, learner), mode=FightMode.FIST
+        )
+        session.npc = TRAINER_ID
+        session.started = True
+        await self._start_round(session)
+        return session
+
+    async def start_spar(self, owner: Player, npc_id: int) -> DuelSession:
+        """Вывести хозяина против собственного бойца.
+
+        Это тренировка, а не бой: соперник свой, ставить на кон нечего,
+        и потому здесь нет ни рейтинга, ни побед с поражениями, ни
+        больницы. Платят только бойцу и только опытом — за это он и
+        выходит.
+
+        Боец дерётся как есть: со своими характеристиками и своими
+        вещами, ничего не подгоняем под хозяина. Подгонка нужна была
+        Тренеру, потому что он один на весь город; свой боец у каждого
+        свой, и равнять его не с кем.
+        """
+        from bot.squad_service import SquadError
+
+        if self._busy.get(owner.user_id) == "duel":
+            raise DuelError("Ты уже на ринге в другом бою.")
+        if not owner.can_fight():
+            raise DuelError(health_warning(owner))
+
+        row = await self.db.squad_row(npc_id)
+        if row is None or row["owner_id"] != owner.user_id:
+            raise DuelError("Это не твой боец.")
+        if row["hospital_at"]:
+            raise DuelError("Этот боец в больнице. Сперва забери его.")
+        if row["spot"]:
+            raise DuelError("Он держит точку. Сперва сними его оттуда.")
+        if self._busy.get(npc_id):
+            raise DuelError("Он уже на ринге.")
+        npc = await self.db.get_player(npc_id)
+        if npc is None:  # pragma: no cover - сломанная база
+            raise SquadError("Этого бойца уже нет.")
+        if not npc.can_fight():
+            raise DuelError(f"{npc.nickname} ещё не отдышался.")
+        if self._busy.get(owner.user_id) == "challenge":
+            await self._withdraw_challenges_of(owner.user_id)
+
+        session = self._make_session(
+            None, None, owner, npc, mode=FightMode.FIST
+        )
+        session.npc = npc_id
+        session.started = True
+        await self._start_round(session)
+        return session
+
     async def _start_round(self, session: DuelSession) -> None:
         session.round_number += 1
         session.choices = {}
+        # Очередь нажатий считается заново каждый ход: кто был первым в
+        # прошлом, в этом может замешкаться
+        session.pressed_at = {}
         session.resolving = False
         session.resting = False
+        # За Тренера никто не нажимает: он выбирает сразу, как начался
+        # ход, и дальше бой ждёт только живого бойца
+        self._move_npc(session)
         message = await self._send(
             session.chat_id,
             session.thread_id,
@@ -619,6 +768,24 @@ class DuelService:
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
+        # Ход открыт — автобой берёт его через свою задержку: она и
+        # есть то окно, в которое игрок успевает его выключить
+        self.auto.arm(session)
+
+    def _move_npc(self, session: DuelSession) -> None:
+        """Сделать ход за того, кто дерётся сам."""
+        if session.npc is None:
+            return
+        fighter = session.fighters.get(session.npc)
+        if fighter is None:  # pragma: no cover - бойца в бою не стало
+            return
+        attacks, block = trainer_moves(
+            fighter.attacks_per_round, fighter.block_width
+        )
+        session.choices[session.npc] = Choice(attacks=attacks, block=block)
+        # Тренер выбирает в тот же миг, как открылся ход, — значит, и в
+        # очереди он первый. Это не поблажка ему: он и правда не думает
+        session.note_press(session.npc)
 
     def _prompt_text(self, session: DuelSession) -> str:
         first, second = (session.fighters[uid] for uid in session.order)
@@ -693,7 +860,21 @@ class DuelService:
             if ability.heal:
                 gained = fighter.heal_by(ability.heal)
                 fighter.charges.pop()
-                return f"{ability.icon} {ability.title}: +{gained} ❤️"
+                # Нажавшему — личный ответ, бою — событие. Без строки в
+                # журнале лечение видел только тот, кто его нажал:
+                # соперник, зритель и сцена боя просто находили здоровье
+                # не тем, каким оставили
+                #
+                # В журнале строка идёт голосом судьи и с остатком в
+                # скобках, как у удара: это такое же изменение здоровья,
+                # и читать его надо так же. Личный ответ остаётся
+                # прежним — там имя бойца ни к чему, он и так про себя
+                session.notes.append(
+                    f"{ability.icon} {fighter.name} переводит дух — "
+                    f"{ability.title}, +{gained} "
+                    f"[{fighter.hp}/{fighter.max_hp}]"
+                )
+                return heal_line(ability, gained)
             return f"{ability.icon} {ability.title} наготове."
 
     async def handle_choice(
@@ -731,6 +912,8 @@ class DuelService:
                 choice.block = block_combo(zone, fighter.block_width)
 
             now_ready = session.is_ready(user_id)
+            if now_ready:
+                session.note_press(user_id)
             both_ready = all(session.is_ready(uid) for uid in session.order)
             if both_ready:
                 session.resolving = True
@@ -787,6 +970,11 @@ class DuelService:
             # оружием), и выигрывал тот, кто успел больше нанести, —
             # а не тот, кто довёл дело до конца
             gong=NO_GONG,
+            # На равных ногах очередь решает рука, а не кость: первым
+            # бьёт тот, кто раньше нажал. Прежде такой размен считался
+            # одновременным, и упавший всё равно успевал ответить —
+            # на экране это выглядело как удар с пола
+            tiebreak=session.struck_first(),
         )
 
         # Боевые дела этого раунда — в ведомость школы: одной строкой
@@ -797,6 +985,12 @@ class DuelService:
         # уходит ровно то, что он сказал. Позвать разбор дважды — значит
         # получить про один и тот же удар два разных описания.
         said = strike_lines(result, session.fighters, self.rng)
+        # Что случилось до размена — первыми строками: лечились раньше,
+        # чем били. Список снимаем, иначе одна и та же строка повторялась
+        # бы в каждом следующем ходу
+        if session.notes:
+            said = session.notes + said
+            session.notes = []
         session.rounds.append(turn_payload(result, said))
         # Итог раунда встаёт на место его же панели: так за раунд уходит
         # два обращения к чату вместо четырёх, и бой не упирается в лимит
@@ -863,16 +1057,31 @@ class DuelService:
             await self._close_panel(session, "🔒 Бой окончен.")
         self._forget(session)
 
-        rewards = ""
+        rewards = Rewards()
         try:
             rewards = await self._apply_results(session, result)
         except Exception:
             logger.exception("Итоги боя %s не посчитались", session.id)
-        text = finish_report(result, session.fighters, self.rng)
-        if rewards:
-            text += "\n\n" + rewards
+
+        # Судья говорит это один раз: бросок выбирает слова, и второй
+        # заход дал бы про тот же нокаут другой рассказ
+        story, verdict = fight_verdict(result, session.fighters, self.rng)
+
+        # В ветку — всё сразу: там итог единственное сообщение о конце боя
+        text = finish_text(story, verdict, session.fighters)
+        if rewards.report:
+            text += "\n\n" + rewards.report
         await self._send(session.chat_id, session.thread_id, text)
-        self._remember_result(session, text)
+
+        # На экране у рассказа своё место — лента судьи, рядом с ударом,
+        # которым всё кончилось. Туда же идёт и строка о том, кто взял
+        # бой: лента читается сверху вниз и без неё обрывается ударом
+        self._log_the_end(session, result)
+
+        # А на самом экране итога остаётся приговор и то, что бойцы
+        # унесли. Шкалы здоровья с него ушли: они стоят на табло того же
+        # экрана, строкой выше, и под итогом повторяли сами себя
+        self._remember_result(session, self._screen_result(verdict, rewards))
         if session.on_finish is not None:
             try:
                 await session.on_finish(session, result)
@@ -884,6 +1093,45 @@ class DuelService:
             await self._record(session, result)
         except Exception:
             logger.exception("Бой %s не записался в историю", session.id)
+
+    def _log_the_end(self, session: DuelSession, result: RoundResult) -> None:
+        """Дописать конец боя в ленту судьи — к тому ходу, где он случился.
+
+
+        Лента и в приложении, и в записи боя одна и та же: дописанное
+        здесь останется и в разборе старого боя. Хода может и не быть —
+        бой, сорвавшийся до первого размена, — и тогда дописывать
+        некуда.
+        """
+        if not session.rounds:
+            return
+        champions = [
+            session.fighters[uid]
+            for uid in session.order
+            if uid == result.winner_id and uid in session.fighters
+        ]
+        # Кто остался на полу — отдельной строкой с черепом. В дуэли это
+        # видно и по рассказу, но лента читается одинаково во всех боях:
+        # в групповом по этой же строке считают, кого уже нет
+        down = [
+            session.fighters[uid]
+            for uid in session.order
+            if uid in session.fighters and not session.fighters[uid].alive
+        ]
+        # Рассказ о нокауте в ленту не идёт: он остаётся в ветке, где
+        # итог — единственное сообщение о конце боя. В ленте его место
+        # занимают две строки по делу: для кого бой кончился и кто его
+        # взял. Лента читается свежим сверху, поэтому в ней они
+        # перевернутся: первой встанет победа, под ней — череп
+        said = [fallen_line(down), winners_line(champions)]
+        lines = session.rounds[-1].setdefault("lines", [])
+        lines.extend(plain(one) for one in said if one)
+
+    @staticmethod
+    def _screen_result(verdict: str, rewards: Rewards) -> str:
+        """Итог боя так, как он стоит на экране бойца."""
+        parts = [one for one in (verdict, rewards.screen) if one]
+        return "\n\n".join(parts)
 
     async def _record(self, session: DuelSession, result: RoundResult) -> None:
         """Положить бой в историю: по нему потом читают привычки бойца."""
@@ -901,15 +1149,250 @@ class DuelService:
             log=session.rounds,
         )
 
-    async def _apply_results(self, session: DuelSession, result: RoundResult) -> str:
-        """Начислить опыт, кредиты и рейтинг. Вернуть блок текста с итогами."""
+    async def _apply_spar(
+        self, session: DuelSession, result: RoundResult
+    ) -> Rewards:
+        """Итоги спарринга со своим бойцом: опыт обоим, каждому по своему.
+
+        **Бойцу** платят по числу занятий за сутки, а не побед: это
+        тренировка, и важно, что он вышел, а не чем кончилось. Третий
+        спарринг подряд не даёт ничего, и об этом сказано до боя.
+
+        **Хозяину** платят так же, как за урок у Тренера: опыт только
+        за победу, по обычной формуле клуба и с урезанием по счёту
+        побед за сутки. Счёт общий на весь отряд — иначе шесть бойцов
+        стали бы шестью Тренерами, и качаться об отряд было бы выгоднее,
+        чем выходить в город. Уровень хозяина стоит с обеих сторон
+        формулы: боец может быть и младше, и платить по старшему из
+        двоих значило бы платить за фору, которой хозяин не брал.
+
+        Ни рейтинга, ни побед, ни больницы: проигравший спарринг
+        отлёживается здоровьем, как после любого боя, и назавтра снова
+        в строю. Задания спарринг тоже не закрывает: они про бои в
+        городе, а не про домашнюю тренировку.
+        """
+        assert session.npc is not None
+        npc_id = session.npc
+        owner_id = next(
+            user_id for user_id in session.order if user_id != npc_id
+        )
+        owner = await self.db.get_player(owner_id)
+        npc = await self.db.get_player(npc_id)
+        row = await self.db.squad_row(npc_id)
+        if owner is None or npc is None or row is None:
+            return Rewards()  # pragma: no cover - бойца убрали по ходу боя
+
+        # Занятия за сутки считаются до того, как этот бой лёг в
+        # историю: запись идёт после итогов
+        done = await self.db.count_duels_with(
+            owner_id, npc_id, day_opens(now_ts())
+        )
+        # Ставка — по старшему из двоих: хозяин приводит на спарринг
+        # себя, и бой с ним стоит столько, сколько стоит он. По уровню
+        # бойца выходило бы, что десятый уровень учит первого даром
+        full = base_exp(max(npc.level, owner.level))
+        got = spar_exp(full, done)
+        from bot.squad_service import add_exp
+
+        levels = await add_exp(self.db, npc, int(row["stars"]), owner, got)
+
+        # Хозяину — за победу и по счёту своих же побед за сутки: то же
+        # правило, что у Тренера, и считается тем же способом
+        mine = session.fighters[owner_id]
+        his = session.fighters[npc_id]
+        wins_today = await self.db.count_wins_over_squad(
+            owner_id, day_opens(now_ts())
+        )
+        exp = (
+            lesson_exp(
+                win_exp(
+                    mine.damage_dealt,
+                    owner.level,
+                    owner.level,
+                    mine.max_hp + his.max_hp,
+                    2,
+                    exp_share=owner.exp_share(),
+                ),
+                wins_today,
+            )
+            if result.winner_id == owner_id
+            else 0
+        )
+        await record_injuries(self.db, result.injuries, {owner_id: owner})
+
+        # Спарринг идёт в счёт только бойцу: для него это бой, и в его
+        # карточке он виден. Хозяину — нет: своя тренировка в
+        # статистику не идёт, как не идёт туда и урок у Тренера
+        if result.winner_id == npc_id:
+            npc.wins += 1
+        elif result.winner_id is None:
+            npc.draws += 1
+        else:
+            npc.losses += 1
+
+        # Здоровье обоих — то, с чем вышли из боя
+        npc.set_hp(his.hp)
+        await self.db.save_player(npc)
+        owner.set_hp(mine.hp)
+        report = owner.grant_exp(exp)
+        await self.db.save_player(owner)
+
+        said = (
+            f"{npc.nickname} получает {got} опыта."
+            if got
+            else f"{npc.nickname} на сегодня отработал: опыта больше нет."
+        )
+        if levels:
+            said += f" Уровень: {npc.level}."
+        both = self._two_ways(
+            [(owner, report)], damage={owner_id: mine.damage_dealt}
+        )
+        return Rewards(
+            report=f"{both.report}\n\n{said}" if both.report else said,
+            screen=f"{both.screen}\n\n{said}" if both.screen else said,
+        )
+
+    async def _apply_lesson(
+        self, session: DuelSession, result: RoundResult
+    ) -> Rewards:
+        """Итоги урока у Тренера: опыт за победу и больше ничего.
+
+        Урок считается не по обычным правилам, и потому у него свой
+        расчёт, а не ветки внутри общего. Тренера нет: он не копит
+        опыт, не берёт уровни, не двигает ничей рейтинг и не получает
+        травм. А у ученика бой не попадает ни в победы с поражениями,
+        ни в ELO, ни в недельный рейтинг — иначе Тренер стал бы
+        бесплатной лестницей наверх, а список игроков заполнили бы те,
+        кто дрался только с ним.
+
+        Остаётся опыт — и он урезается по счёту побед за сутки, а не по
+        окну повторных боёв: окно считает бои, а сутки считают победы,
+        и мерить урок надо тем, за что его дают. Считается опыт от
+        уровня ученика с обеих сторон: Тренер выходит старше, и платить
+        за его два уровня было бы платой за чужую подачку.
+
+        В рейды бой идёт: это и правда бой против города, а не против
+        живого бойца, и в статистике ему место там.
+        """
+        assert session.npc is not None
+        learner_id = next(
+            user_id for user_id in session.order if user_id != session.npc
+        )
+        player = await self.db.get_player(learner_id)
+        if player is None:  # pragma: no cover - персонажа удалили по ходу боя
+            return Rewards()
+        await record_injuries(self.db, result.injuries, {learner_id: player})
+
+        fighter = session.fighters[learner_id]
+        teacher = session.fighters[session.npc]
+        won = result.winner_id == learner_id
+        # Уровень ученика стоит с обеих сторон формулы: Тренер выходит
+        # старше, и ставка по старшему из двоих была бы платой за его
+        # фору, которой ученик не брал
+        full_exp = win_exp(
+            fighter.damage_dealt,
+            player.level,
+            player.level,
+            fighter.max_hp + teacher.max_hp,
+            2,
+            exp_share=player.exp_share(),
+        )
+        # Победы за сутки считаются до того, как этот бой лёг в историю:
+        # запись идёт после итогов, и счёт здесь — счёт прошлых побед
+        wins_today = await self.db.count_wins_over(
+            learner_id, session.npc, day_opens(now_ts())
+        )
+        exp = lesson_exp(full_exp, wins_today) if won else 0
+
+        player.raid_fights += 1
+        if won:
+            player.raid_wins += 1
+        player.set_hp(fighter.hp)
+        report = player.grant_exp(exp)
+        await self.db.save_player(player)
+
+        # Побитый Тренер остаётся побитым: по его здоровью решается, зовёт
+        # ли он следующего, и затягивается оно обычными часами клуба.
+        # Записываем долю, а не число: на ринге у него было тело ученика,
+        # и семьдесят единиц от танка — это совсем не то же, что
+        # семьдесят от новичка
+        teacher_row = await self.db.get_player(session.npc)
+        if teacher_row is not None:
+            left = teacher.hp / teacher.max_hp if teacher.max_hp else 0.0
+            teacher_row.set_hp(round(teacher_row.max_hp * left))
+            # Урок идёт Тренеру в счёт боёв — и только в счёт: опыт ему
+            # не нужен, уровней он не берёт и в лестнице не стоит.
+            # Побитый Тренер — это видно по его карточке, и видно
+            # должно быть
+            if result.winner_id == session.npc:
+                teacher_row.wins += 1
+            elif result.winner_id is None:
+                teacher_row.draws += 1
+            else:
+                teacher_row.losses += 1
+            await self.db.save_player(teacher_row)
+
+        # Первый бой у бармена этот урок закрывает: задание про то, чтобы
+        # выйти на ринг и дойти до результата, а с кем — не сказано
+        await notice(self.db, player, ring_mark(won))
+        # Блоки у тренера считаются наравне с обычным боем: задание
+        # прямо зовёт учиться защите и у него
+        await notice_blocks(self.db, player, self._blocks_of(session, learner_id))
+        return self._two_ways(
+            [(player, report)],
+            damage={learner_id: fighter.damage_dealt},
+        )
+
+    @staticmethod
+    def _blocks_of(session, user_id: int) -> int:
+        """Сколько раз этот боец удержал блок за весь бой.
+
+        Считаем по записанным ходам, а не по ходу боя: журнал ходов и
+        так собирается для экрана, и второй счётчик в движке означал бы
+        два места, где одно и то же может разойтись.
+
+        Сорванный блок (`break`) не в счёт: защитой он не был — удар
+        дошёл до тела.
+        """
+        return sum(
+            1
+            for turn in session.rounds
+            for strike in turn.get("strikes", ())
+            if strike.get("defender_id") == user_id
+            and strike.get("outcome") == Outcome.BLOCK.value
+        )
+
+    @staticmethod
+    def _two_ways(rows, *args, **kwargs) -> Rewards:
+        """Один и тот же расчёт двумя текстами: в ветку и на экран.
+
+        Считать итоги дважды нельзя — внутри начисление, — а показывать
+        их надо по-разному. В ветке итог единственное сообщение о конце
+        боя, и в нём стоит всё: кредиты, апы, свободные очки, урезание
+        за повторный бой, отлёживание. На экране у каждого из этих
+        чисел своё место в карточке, и под итогом они повторяют сами
+        себя — там остаются урон, опыт и рейтинг.
+        """
+        return Rewards(
+            report=rewards_report(rows, *args, **kwargs),
+            screen=screen_rewards(rows, damage=kwargs.get("damage")),
+        )
+
+    async def _apply_results(
+        self, session: DuelSession, result: RoundResult
+    ) -> Rewards:
+        """Начислить опыт, кредиты и рейтинг. Вернуть итоги двумя текстами."""
+        if session.npc == TRAINER_ID:
+            return await self._apply_lesson(session, result)
+        if session.npc is not None:
+            return await self._apply_spar(session, result)
         players: dict[int, Player] = {}
         for user_id in session.order:
             player = await self.db.get_player(user_id)
             if player is not None:
                 players[user_id] = player
         if not players:  # pragma: no cover - персонажей удалили по ходу боя
-            return ""
+            return Rewards()
 
         # Травмы этого боя записываем первым делом: снятая травмой
         # экипировка меняет и запас здоровья, и то, что снашивается
@@ -1022,9 +1505,12 @@ class DuelService:
             # дуэль: задание про то, чтобы выйти один на один
             if session.mode is FightMode.FIST:
                 await notice(self.db, player, ring_mark(None if drawn else won))
+            # А блоки считаются в любом бою клуба, хоть на кулаках, хоть
+            # с оружием: держать защиту учатся не под один вид боя
+            await notice_blocks(self.db, player, self._blocks_of(session, user_id))
             rows.append((player, report))
 
-        return rewards_report(
+        return self._two_ways(
             rows,
             share,
             previous_fights,

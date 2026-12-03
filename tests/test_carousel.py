@@ -40,10 +40,17 @@ def test_the_drum_holds_what_the_shops_sell():
     want = {
         one.code for one in shelf_of("")
         if one.kind in (ItemKind.WEAPON, ItemKind.SHIELD)
-        and one.level_required in (7, 8, 9) and one.price and not one.retired
+        and one.level_required in carousel.PRIZE_LEVELS
+        and one.price and not one.retired
     }
     assert {one.code for one in pool if one.kind == "item"} == want
-    assert len(want) == 30, "оружие и щиты седьмого, восьмого и девятого"
+    # Число меняется вместе с прилавком: барабан берёт оттуда всё, что
+    # подошло по уровню и цене. Было тридцать, стало тридцать девять со
+    # вторым оружием наборов, тридцать три после снятия лишнего,
+    # тринадцать после перекладки лестницы на уровни 1-2-4-6-8-10-12 —
+    # и девятнадцать теперь, когда владелец закрыл дыры восьмой и
+    # десятой ступени шестью новыми вещами
+    assert len(want) == 19, "оружие и щиты верхних ступеней"
 
     # Жетоны и машины — ровно те, что названы в правилах
     assert sorted(
@@ -80,9 +87,14 @@ def test_the_dearer_the_prize_the_rarer_it_falls():
         assert carousel.chance(cheap) > carousel.chance(dear), (
             cheap.title, dear.title
         )
-    # Машина за двадцать тысяч — самый редкий приз в городе
+    # Машина за двадцать тысяч — самый редкий приз в городе. Редкость
+    # считается от всего барабана, а барабан стал короче: когда владелец
+    # переложил лестницу уровней, верхних ступеней осталось три из
+    # двенадцати, и призов в барабане девятнадцать вместо тридцати трёх.
+    # Доля каждого выросла, но полторы тысячных — это всё ещё «раз в
+    # семьсот вращений», то есть машину по-прежнему не выигрывают
     top = max(pool, key=lambda one: one.price)
-    assert carousel.chance(top) < 0.001
+    assert carousel.chance(top) < 0.002
     assert top.weight == carousel.WEIGHT_SCALE
 
 
@@ -143,16 +155,30 @@ def test_the_belt_holds_the_whole_drum_and_never_changes():
 def test_the_house_keeps_its_share():
     """Числа игры названы, а не подразумеваются.
 
-    Ролл стоит 250. В среднем приз стоит дороже — по ценам лавки, — но
+    Ролл стоит 400. В среднем приз стоит дороже — по ценам лавки, — но
     сдача идёт за половину, и жетонами казино возвращает меньше, чем
     взяло. Это и есть доход дома с барабана, и он больше, чем за
     столами: там возврат 95–96%.
+
+    Числа тут следствие прилавка, а обещание — только одно: дом
+    забирает заметно больше, чем за столами. Барабан берёт с прилавка
+    всё оружие и щиты трёх верхних ступеней, и каждая правка каталога
+    средние сдвигает. После перекладки лестницы верхние ступени
+    подорожали, и ролл за 250 стал дешевле половины среднего приза —
+    дом впервые начал приплачивать. Ролл поднят до 400; потом владелец
+    закрыл дыры восьмой и десятой ступени, в барабан пришло шесть вещей
+    подешевле, и возврат сполз к семи десятым. Полоса поэтому идёт от
+    0.65: порог «меньше, чем за столами» она держит с запасом, а гонять
+    цену ролла за каждой новой вещью на прилавке — значит менять её
+    после каждой правки каталога.
     """
-    assert carousel.ROLL_PRICE == 250
-    assert 330 <= carousel.average_win() <= 340
-    assert 175 <= carousel.average_sale() <= 190
+    assert carousel.ROLL_PRICE == 400
+    assert 450 <= carousel.average_win() <= 560
+    assert 260 <= carousel.average_sale() <= 320
     share = carousel.average_sale() / carousel.ROLL_PRICE
-    assert 0.70 <= share <= 0.75
+    assert 0.65 <= share <= 0.80
+    # Столы возвращают 95–96%, и барабан обязан оставаться скупее
+    assert share < 0.90
 
 
 # ---------- вращение ----------
@@ -178,14 +204,14 @@ async def roll_until(db: Database, one: Player, kind: str) -> dict:
     raise AssertionError(f"за двести вращений не выпало ни одного «{kind}»")
 
 
-async def test_a_roll_costs_two_hundred_fifty_and_decides_at_once(db):
+async def test_a_roll_costs_four_hundred_and_decides_at_once(db):
     """Жетоны снимаются сразу, приз решается до первого кадра."""
     one = await gambler(db, 1, chips=1_000, credits=9_000)
     await carousel_roll(db, one, NOW)
 
-    assert (await db.casino_wallet(1))["chips"] == 750
+    assert (await db.casino_wallet(1))["chips"] == 600
     view = await carousel_view(db, one, NOW)
-    assert view["price"] == 250
+    assert view["price"] == 400
     assert view["prize"], "приз решён сразу, до первого кадра"
     assert view["prize"]["ready"] == NOW + carousel.SPIN_SECONDS
     assert carousel.SPIN_SECONDS == 7, "семь секунд: пять рывка и выкат"
@@ -211,7 +237,7 @@ async def test_the_roll_says_nothing_about_the_prize(db):
         await (
             carousel_take if prize["kind"] != "car" else carousel_sell
         )(db, one, NOW + carousel.SPIN_SECONDS)
-        await db.casino_give(1, 250, NOW)
+        await db.casino_give(1, 400, NOW)
 
 
 async def test_the_drum_waits_until_it_stops(db):
@@ -330,7 +356,7 @@ async def test_the_empty_purse_turns_no_drum(db):
     with pytest.raises(CasinoError) as poor:
         await carousel_roll(db, one, NOW)
 
-    assert "250" in str(poor.value)
+    assert "400" in str(poor.value)
     assert (await db.casino_wallet(1))["chips"] == 100
 
 

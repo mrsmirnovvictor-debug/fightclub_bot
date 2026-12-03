@@ -50,12 +50,14 @@ async def test_showcase_lists_open_goods_by_type(client, dispatcher_env):
     await client.send("/buy")
     text = session.texts[-1]
     assert "Кеды плута" in text and str(CATALOGUE["set_plut_boots"].price) in text
-    assert "уровень 3, сила 6" in text  # требования кастета
+    assert "уровень 1, сила 6" in text  # требования кастета
     assert "Оружие" in text and "Обувь" in text  # разложено по типам
-    # товар не по уровню на прилавок не выкладывают, но о нём предупреждают
-    assert f"Деревянная бита — {CATALOGUE['pipe'].price}" not in text
+    # товар не по уровню на прилавок не выкладывают, но о нём
+    # предупреждают. Деревянная бита тут больше не годится: владелец
+    # увёл её на вторую ступень, и бойцу третьего уровня она открыта
+    assert f"Бита — {CATALOGUE['bat'].price}" not in text
     unlocks = next(line for line in text.splitlines() if "На 4 уровне откроются" in line)
-    assert "Деревянная бита" in unlocks
+    assert "Бита" in unlocks
 
 
 async def test_showcase_grows_with_the_fighter(client, dispatcher_env):
@@ -80,7 +82,7 @@ async def test_level_locked_goods_are_not_sold_in_chat(client, dispatcher_env):
     _, _, session = dispatcher_env
     await client.press(BuyCB(code="bat", confirm=1).pack())
 
-    assert "открывается на 6 уровне" in session.alerts[-1]
+    assert "открывается на 4 уровне" in session.alerts[-1]
     assert (await client.player()).gear == []
 
 

@@ -170,12 +170,15 @@ def test_equipment_shows_up_in_slots_stats_and_hp():
 
     weapon = next(s for s in after["slots"]["left"] if s["slot"] == "weapon")
     assert weapon["item"]["title"] == "Кастет"
-    assert f"💪+{CATALOGUE['knuckles'].strength}" in weapon["item"]["bonus"]
+    # Кастет — колющее, то есть вид трикстера: прибавку он даёт в
+    # проворство, а не в силу, как было, пока ножи считались
+    # ассасинскими
+    assert f"🤸+{CATALOGUE['knuckles'].agility}" in weapon["item"]["bonus"]
     assert "👊" in weapon["item"]["bonus"]  # кастет добавляет свой урон
 
-    strength = next(s for s in after["stats"] if s["code"] == "strength")
-    bonus = CATALOGUE["knuckles"].strength
-    assert (strength["base"], strength["bonus"], strength["total"]) == (9, bonus, 9 + bonus)
+    agility = next(s for s in after["stats"] if s["code"] == "agility")
+    bonus = CATALOGUE["knuckles"].agility
+    assert (agility["base"], agility["bonus"], agility["total"]) == (6, bonus, 6 + bonus)
     # косуха даёт выносливость и плоские очки здоровья
     assert after["hp"]["max"] > before["hp"]["max"]
 
@@ -191,10 +194,12 @@ def test_card_reports_a_beaten_fighter_as_red():
 
 
 def test_avatar_url_appears_only_for_uploaded_photos():
-    """Без фото в рамке стоит образ: своей картинки у него пока нет."""
+    """Своё фото важнее образа, а без него в рамке стоит образ класса."""
     plain = build_card(make_player(), TOKEN)["avatar"]
-    assert not plain["url"] and not plain["photo"]
-    assert plain["look"] == "rookie" and plain["emoji"] == "🥊"
+    assert not plain["photo"], "своего фото боец не загружал"
+    # Образа не выбирали — значит, тот, что положен классу
+    assert plain["look"] == "warrior_realistic" and plain["emoji"] == "⚔️"
+    assert plain["url"].endswith("/avatars/warrior_realistic.png")
 
     with_photo = build_card(make_player(avatar_file_id="file-123"), TOKEN)["avatar"]
     assert with_photo["url"].startswith("avatar/42?expires=")
@@ -279,6 +284,97 @@ async def test_api_opens_someone_elses_card_by_start_param(client, db):
     assert "credits" in card["record"]  # данные общие, скрывает их уже страница
 
 
+async def a_hired_fighter(db, owner_id: int, face: int = 7, stars: int = 2):
+    """Боец в отряде этого игрока: своё лицо из пула и звёзды."""
+    npc_id = await db.next_npc_id()
+    await db.save_player(
+        make_player(user_id=npc_id, nickname="Громила", class_code="tank")
+    )
+    await db.add_squad(npc_id, owner_id, stars, face, 0)
+    return npc_id
+
+
+async def test_api_opens_your_fighter_with_the_face_he_was_hired_with(client, db):
+    """Карточка своего бойца — та же, что в разделе «Отряд».
+
+    Значок ℹ️ в клубе открывает ту же всплывашку, что и список отряда:
+    в бою своего бойца зовут оттуда же, где смотрят. Собранная здесь
+    своим порядком, она ставила бы в рамку классовый аватар — лицо, с
+    которым бойца наняли, лежит в строке отряда, а не в образе, — и
+    купленный боец оказывался бы в клубе другим человеком.
+    """
+    from bot.game.art import recruit_face
+
+    await db.save_player(make_player(user_id=42, nickname="Тайлер"))
+    npc_id = await a_hired_fighter(db, 42, face=7, stars=2)
+
+    response = await client.get(
+        f"/api/card?user_id={npc_id}",
+        headers={"X-Telegram-Init-Data": make_init_data(user_id=42)},
+    )
+    card = await response.json()
+
+    assert response.status == 200
+    assert card["avatar"]["url"] == recruit_face(7)
+    assert not card["avatar"]["look"], "классовый образ в рамку не идёт"
+    # И всё то же, чем подписан боец в отряде: звёзды и место службы
+    assert card["squad"] is True
+    assert card["stars"] == 2
+    assert card["face"] == recruit_face(7)
+    assert card["state"] == "free"
+
+
+async def test_api_shows_a_strangers_fighter_with_his_face_and_no_stars(client, db):
+    """Чужому бойцу достаётся лицо, но не хозяйская подпись.
+
+    Лицо он носит и в бою, и в толпе — прятать его от соперника
+    незачем. Звёзды, место службы и кнопки хозяина — хозяйское дело: по
+    чужой карточке состав чужого отряда не разбирают.
+    """
+    from bot.game.art import recruit_face
+
+    await db.save_player(make_player(user_id=42, nickname="Тайлер"))
+    await db.save_player(make_player(user_id=77, nickname="Марла"))
+    npc_id = await a_hired_fighter(db, 77, face=3)
+
+    response = await client.get(
+        f"/api/card?user_id={npc_id}",
+        headers={"X-Telegram-Init-Data": make_init_data(user_id=42)},
+    )
+    card = await response.json()
+
+    assert response.status == 200
+    assert card["avatar"]["url"] == recruit_face(3)
+    assert "stars" not in card and "squad" not in card
+    assert card["is_self"] is False
+
+
+async def test_api_keeps_upgrades_out_of_an_npc_bar(client, db):
+    """В шкале городского нет апгрейдов: ни засечек, ни счёта.
+
+    Апгрейд — очко, которое игрок вкладывает сам. Бойцу отряда,
+    Тренеру и патрулю его вкладывать некому: характеристики им считает
+    уровень. Засечка на шкале обещала бы очко, которого не будет.
+    """
+    await db.save_player(make_player(user_id=42, nickname="Тайлер"))
+    npc_id = await a_hired_fighter(db, 42)
+
+    mine = await (await client.get(
+        "/api/card", headers={"X-Telegram-Init-Data": make_init_data(user_id=42)}
+    )).json()
+    his = await (await client.get(
+        f"/api/card?user_id={npc_id}",
+        headers={"X-Telegram-Init-Data": make_init_data(user_id=42)},
+    )).json()
+
+    assert his["progress"]["ups_matter"] is False
+    assert his["progress"]["ups"] == []
+    assert his["progress"]["micro_ups"] == 0
+    # А у живого игрока засечки на месте: ему очки и раздают
+    assert mine["progress"]["ups_matter"] is True
+    assert mine["progress"]["ups"], "у игрока засечки апгрейдов пропали"
+
+
 async def test_api_says_when_there_is_no_character(client):
     response = await client.get(
         "/api/card", headers={"X-Telegram-Init-Data": make_init_data()}
@@ -356,6 +452,64 @@ async def test_the_loading_picture_reaches_the_page_by_its_real_address(client):
     assert LOADING_SLOT not in body
 
 
+async def test_the_club_pictures_reach_the_page_by_their_real_address(client):
+    """Адрес папки редизайна подставляет сервер — и следа от него не остаётся.
+
+    Проверка на вид лишняя, но без неё переименованное место в вёрстке
+    никто не заметит: подложка и медали нарисованы с запасным
+    вариантом, и страница без них выглядит рабочей — над меню просто
+    пусто, а в строках обычные номера. Красивый и молчаливый отказ,
+    ровно тот, который доезжает до игрока.
+    """
+    from bot.game.art import REDESIGN
+    from bot.webapp.server import REDESIGN_SLOT
+
+    body = await (await client.get("/")).text()
+
+    assert f'data-ui="{REDESIGN}"' in body
+    assert REDESIGN_SLOT not in body
+
+
+def test_the_card_shows_all_four_ability_tiers_from_the_first_level():
+    """Ряд приёмов — четыре ступени, и он такой с первого уровня.
+
+    Невзятую ступень занимает заглушка с нарисованным на ней номером,
+    и адрес у неё считается от ступени, а не от кода: кода у
+    невыученного приёма ещё нет, его только предстоит выбрать.
+    """
+    from bot.game.abilities import TIERS
+    from bot.webapp.card import abilities_payload
+
+    rookie = make_player()
+    rookie.level = 1
+    rookie.loadout.learn("strong_hit", 1)
+
+    rows = abilities_payload(rookie)["tiers"]
+    assert [one["tier"] for one in rows] == list(TIERS)
+
+    first, *rest = rows
+    assert first["known"] and first["known"]["code"] == "strong_hit"
+    # Адрес сверяем с ожидаемым написанием, а не с той же функцией,
+    # что его и строит: себе она равна при любой ошибке
+    for step in rest:
+        assert step["known"] is None
+        assert step["image"].endswith(
+            "/items/ability_placeholder_" + str(step["tier"]) + ".webp"
+        ), step["image"]
+
+
+def test_a_stranger_sees_the_same_four_tiers():
+    """Чужая карточка показывает тот же ряд: соперника изучают до боя."""
+    from bot.webapp.card import public_abilities
+
+    rookie = make_player()
+    rookie.loadout.learn("strong_hit", 1)
+
+    rows = public_abilities(rookie)
+    assert len(rows["tiers"]) == 4
+    assert rows["choice"] is None
+
+
 def test_the_version_changes_with_the_files(tmp_path, monkeypatch):
     """Метка считается по содержимому: правка стиля обязана её сдвинуть.
 
@@ -365,13 +519,48 @@ def test_the_version_changes_with_the_files(tmp_path, monkeypatch):
     """
     import bot.webapp.server as server
 
-    for name in ("card.html", *server.ASSETS):
+    for name in (*server.PAGES, *server.ASSETS):
         (tmp_path / name).write_text("было", encoding="utf-8")
     monkeypatch.setattr(server, "STATIC_DIR", tmp_path)
 
     before = server.asset_stamp()
     (tmp_path / "card.css").write_text("стало", encoding="utf-8")
     assert server.asset_stamp() != before
+
+
+def test_every_page_and_the_version_list_name_the_same_files():
+    """Что страница грузит — то и попадает в метку версии, и наоборот.
+
+    Это две разные беды, и обе уже случались. Файл на странице, но не в
+    `ASSETS`, остаётся без метки: Telegram держит мини-апп в вебвью и
+    кеширует скрипты намертво, человек после выката видит вчерашний
+    код. Файл в `ASSETS`, но не на странице, — мёртвый груз: он сдвигает
+    метку всей страницы, ничего при этом не делая.
+    """
+    import re
+
+    import bot.webapp.server as server
+
+    seen: set[str] = set()
+    for name, listed in server.PAGES.items():
+        page = (server.STATIC_DIR / name).read_text(encoding="utf-8")
+        # Берём только свои файлы: telegram-web-app.js приходит со
+        # стороны и метку версии от нас не получает
+        on_page = set(re.findall(r'(?:src|href)="static/([^"?]+)"', page))
+        assert on_page == set(listed), (
+            f"{name} и её список разошлись: "
+            f"только на странице {sorted(on_page - set(listed))}, "
+            f"только в списке {sorted(set(listed) - on_page)}"
+        )
+        seen |= on_page
+
+    # Метка версии считается по ASSETS: файл, которого там нет, после
+    # выката останется в вебвью вчерашним
+    assert seen == set(server.ASSETS), (
+        "страницы и ASSETS разошлись: "
+        f"только на страницах {sorted(seen - set(server.ASSETS))}, "
+        f"только в ASSETS {sorted(set(server.ASSETS) - seen)}"
+    )
 
 
 # ---------- ссылки на карточку в чате ----------
@@ -897,8 +1086,18 @@ async def test_the_casino_changes_money_over_http(client, db):
     assert (await db.get_player(42)).credits == 100
 
 
-async def test_the_casino_seats_and_bets_over_http(client, db):
-    """Сесть, поставить и встать — всё теми же двумя ручками."""
+async def test_the_casino_seats_and_bets_over_http(client, db, monkeypatch):
+    """Сесть, поставить и встать — всё теми же двумя ручками.
+
+    Часы заведения на время проверки открыты. Через ручку время не
+    передать — его берёт сервер, — и без этого проверка падала каждую
+    ночь между двумя и восьмью по Москве: казино в эти часы закрыто, и
+    речь шла бы не о ручках, а о расписании. Само расписание проверяют
+    отдельно, в `test_casino`.
+    """
+    import bot.casino_service as casino_service
+
+    monkeypatch.setattr(casino_service, "open_now", lambda moment: True)
     player = make_player(location="casino", credits=300)
     await db.save_player(player)
     headers = {"X-Telegram-Init-Data": make_init_data()}

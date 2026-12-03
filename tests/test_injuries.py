@@ -217,10 +217,17 @@ def test_the_road_takes_twice_as_long_with_an_injury():
 
 
 async def test_an_injury_reaches_the_database_and_drops_the_gear(db):
-    """Сломанная рука не держит биту: вещь уходит в рюкзак."""
+    """Вывих плеча не держит топор: вещь уходит в рюкзак.
+
+    Травма режет характеристику, и вещь, которой этой характеристики
+    перестало хватать, снимается сама. Топор тут не для красоты: это
+    рубящее, то есть вид воина, и просит он силу — ту самую, которую
+    вывих и срезал. Дубина бы не подошла: дробящее спрашивает
+    выносливость, и плечо ей не указ.
+    """
     player = make_player(strength=14)
     await db.save_player(player)
-    owned = await db.add_gear(42, "pipe")  # требует 12 силы
+    owned = await db.add_gear(42, "woodsman_axe")  # требует 12 силы
     owned.slot = Slot.WEAPON
     await db.save_gear(owned)
     player.gear = [owned]
@@ -228,7 +235,7 @@ async def test_an_injury_reaches_the_database_and_drops_the_gear(db):
     active = await hurt_player(db, player, injury_for(Zone.CHEST, Hurt.LIGHT))
 
     assert active is not None and active.code == "shoulder"
-    assert [one.title for one in player.dropped_gear] == ["Деревянная бита"]
+    assert [one.title for one in player.dropped_gear] == ["Топор лесоруба"]
     saved = await db.get_player(42)
     assert saved.injury is not None and saved.injury.code == "shoulder"
     assert saved.equipped == [], "вещь осталась надетой без нужной силы"

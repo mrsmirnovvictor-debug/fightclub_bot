@@ -241,6 +241,13 @@ class Player:
     # Сданные курсы: коды дипломов. Диплом не отбирают и не продлевают,
     # поэтому ничего, кроме кода, у него нет — всё прочее знает курс
     diplomas: list[str] = field(default_factory=list)
+    # Владение оружием: сколько очков вложено в каждый вид и в каждый
+    # хват. Два пула, и переносить между ними нельзя. Сам запас не
+    # хранится — он считается от уровня (`mastery.points_at`), и
+    # свободный остаток выходит вычитанием: так его нельзя ни потерять
+    # при перескоке уровней, ни начислить дважды
+    mastery: dict[str, int] = field(default_factory=dict)
+    holds: dict[str, int] = field(default_factory=dict)
     # За рулём. Пусто — боец идёт пешком; `car_until` — до какого часа
     # машина его, ноль у купленной. Сами машины лежат в таблице `cars`, а
     # здесь та, что под ним сейчас: о ней спрашивают дорога и карточка,
@@ -266,6 +273,46 @@ class Player:
     @property
     def equipment(self) -> Equipment:
         return Equipment.from_owned(self.gear)
+
+    @property
+    def mastery_free(self) -> int:
+        """Сколько очков вида оружия ещё не вложено."""
+        from bot.game.mastery import free_points
+
+        return free_points(self.level, self.mastery)
+
+    @property
+    def holds_free(self) -> int:
+        """Сколько очков навыков боя ещё не вложено."""
+        from bot.game.mastery import free_points
+
+        return free_points(self.level, self.holds)
+
+    def mastery_in(self, code: str) -> int:
+        """Сколько вложено в этот вид оружия."""
+        return max(0, self.mastery.get(code, 0))
+
+    def hold_in(self, code: str) -> int:
+        """Сколько вложено в этот навык боя."""
+        return max(0, self.holds.get(code, 0))
+
+    def mastery_gaps(self, item: Item, slot: Slot | None = None) -> list[str]:
+        """Чего не хватает во владении, чтобы взять эту вещь в эту руку.
+
+        Коды нехваток — `family` и `hold`; словами их называет тот, кто
+        показывает отказ. Городским не хватает нечего: очков владения у
+        них нет, и оружие приходит вместе с ними, — а требовать с них
+        то, чего им не выдают, значило бы раздеть весь город.
+
+        Надетое этим не трогают: спрашивают, когда вещь надевают.
+        Поэтому проверка живёт здесь, а не в `can_equip`, по которому
+        `settle_gear` снимает то, что бойцу больше не по плечу.
+        """
+        from bot.game.gear import missing_mastery
+
+        if self.user_id <= 0:
+            return []
+        return missing_mastery(item, self.mastery, self.holds, slot)
 
     @property
     def backpack(self) -> list[OwnedItem]:

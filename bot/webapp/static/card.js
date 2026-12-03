@@ -149,7 +149,7 @@ window.addEventListener("unhandledrejection", (event) => {
 const numberFormat = new Intl.NumberFormat("ru-RU");
 const num = (value) => numberFormat.format(value);
 
-function share(combat, name, label, text) {
+function share(combat, name, label, text, hero) {
   // Строка процента: если потолок срезал лишнее, так и говорим. Иначе
   // «+100% уворота с вещей» и «60%» в строке выглядят как ошибка счёта.
   const cap = (combat.caps || {})[name];
@@ -158,7 +158,10 @@ function share(combat, name, label, text) {
   const value = text || combat[name] + "%";
   // Срезанный потолком процент красим золотом, а не подписываем: подпись
   // ломала строку, а объяснение всё равно живёт в подсказке
-  const line = row(label, value, limited && cap.capped ? "capped" : "");
+  const mark = limited && cap.capped ? "capped" : "";
+  // `hero` — строка стоит в коробке раздела бойца, а не в общем списке
+  // `.rows`: там своя ширина и своё начертание цифр
+  const line = hero ? heroLine(label, value, mark) : row(label, value, mark);
   if (cap) {
     const sum = label + ": своё " + cap.own + "% + вещи " + cap.gear + "%";
     line.title = !limited
@@ -206,9 +209,13 @@ function experienceBar(card) {
   left.textContent = "ОПЫТ";
   const rule = document.createElement("i");
   const right = document.createElement("span");
+  // Апгрейды считают только живому игроку: у городских их нет вовсе, и
+  // счёт «0 / 3» обещал бы им очки, которых никто не возьмёт
   right.textContent = data.capped
     ? "ПОТОЛОК"
-    : "АПГРЕЙДЫ " + data.micro_ups + " / " + (data.ups_per_level - 1);
+    : data.ups_matter
+      ? "АПГРЕЙДЫ " + data.micro_ups + " / " + (data.ups_per_level - 1)
+      : "";
   head.append(left, rule, right);
   main.appendChild(head);
 
@@ -262,7 +269,10 @@ function experienceBar(card) {
   next.className = "xp-next";
   next.textContent = data.capped
     ? "Потолок: выше " + data.max_level + " уровня в клубе не растут"
-    : "До следующего апгрейда: " + num(data.exp_to_next_up) + "\u00a0XP";
+    : data.ups_matter
+      ? "До следующего апгрейда: " + num(data.exp_to_next_up) + "\u00a0XP"
+      : "До следующего уровня: "
+        + num(Math.max(0, data.exp_needed - data.exp)) + "\u00a0XP";
   main.appendChild(next);
 
   box.appendChild(main);
@@ -314,6 +324,33 @@ function row(label, value, extraClass) {
   }
   li.append(left, right);
   return li;
+}
+
+/** Строка показателя в коробке раздела: подпись слева, число справа.
+ *
+ * Не `row()`: у того подпись и значение живут в списке `.rows`, общем
+ * на весь апп, и ширина у него своя. Здесь строка стоит в столбце
+ * коробки, подпись жмётся многоточием, а число остаётся целым — оно и
+ * есть то, ради чего строку читают.
+ */
+function heroLine(label, value, extraClass) {
+  const box = document.createElement("div");
+  box.className = "hero-line";
+
+  const name = document.createElement("span");
+  name.className = "hero-line-name";
+  name.textContent = label;
+
+  const said = document.createElement("span");
+  said.className = "hero-line-value" + (extraClass ? " " + extraClass : "");
+  if (value instanceof Node) {
+    said.appendChild(value);
+  } else {
+    said.textContent = value;
+  }
+
+  box.append(name, said);
+  return box;
 }
 
 function statValue(stat) {
@@ -737,6 +774,8 @@ function wornCard(item) {
     label.textContent = "Даёт надетой";
     body.append(label, bonusList(item));
   }
+  const worn_arming = armingNote(item);
+  if (worn_arming) body.appendChild(worn_arming);
   if (item.in_hands) {
     const hands = document.createElement("div");
     hands.className = "thing-note";
@@ -763,6 +802,36 @@ function requirementList(item) {
     list.appendChild(li);
   });
   return list;
+}
+
+// Чем берут вещь: вид оружия, хват и требуемое владение — одной строкой.
+// Это свойство самой вещи, и говорит оно о вещи, а не о бойце: сколько у
+// него вложено, стоит рядом, в требованиях. Строки нет вовсе у того, кому
+// владения не нужно, — у одежды и огнестрела
+function armingNote(item) {
+  if (!item.arming || !item.arming.mastery) return null;
+  const note = document.createElement("div");
+  note.className = "thing-arming";
+  const parts = [];
+  if (item.arming.family_title) {
+    // Вид и тип урона — одно и то же, и читают их вместе: «Мечи,
+    // режущий урон». Вид отвечает на «во что вкладывать очки», тип
+    // урона — на «чем это бьёт»
+    parts.push(
+      item.arming.damage_kind
+        ? item.arming.family_title + ", " + item.arming.damage_kind + " урон"
+        : item.arming.family_title
+    );
+  } else if (item.arming.hold_title) {
+    parts.push(item.arming.hold_title);
+  }
+  // Вес словом: «тяжёлое» объясняет, почему рядом ничего не встанет,
+  // а «обе руки» одно этого не говорит
+  if (item.arming.heavy) parts.push("тяжёлое, обе руки");
+  else if (item.arming.hand_title) parts.push(item.arming.hand_title);
+  parts.push("владение " + item.arming.mastery);
+  note.textContent = item.arming.emoji + " " + parts.join(" · ");
+  return note;
 }
 
 // Строка комплекта: сколько вещей набора надето и во что это превращает
@@ -810,7 +879,14 @@ function bonusList(item) {
 function button(text, options) {
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "btn" + (options && options.secondary ? " secondary" : "");
+  // `neon` — кнопка в стиле бойцовского клуба: та же кнопка, другой
+  // вид. Держим её здесь, а не раздаём класс по месту: вид кнопки в
+  // городе один, и собирать его в двадцати местах значило бы двадцать
+  // раз разойтись
+  btn.className =
+    "btn"
+    + (options && options.secondary ? " secondary" : "")
+    + (options && options.neon ? " neon" : "");
   btn.textContent = text;
   if (options && options.disabled) {
     btn.disabled = true;
@@ -914,6 +990,9 @@ function thingCard(item, credits, shop, bare) {
     }
   }
 
+  const arming = armingNote(item);
+  if (arming) body.appendChild(arming);
+
   const reqLabel = document.createElement("div");
   reqLabel.className = "thing-label";
   reqLabel.textContent = "Требования";
@@ -991,7 +1070,6 @@ function thingCard(item, credits, shop, bare) {
     buttons.appendChild(
       button("Надеть", {
         disabled: !item.can_equip,
-        hint: "Нужно подрасти: " + requirementText(item),
         onClick: () => askRingSlot(item),
       })
     );
@@ -1002,7 +1080,6 @@ function thingCard(item, credits, shop, bare) {
         button(text, {
           secondary: index > 0,
           disabled: !item.can_equip,
-          hint: "Нужно подрасти: " + requirementText(item),
           onClick: () => act("api/equip", { item_id: item.id, slot: slot.slot }),
         })
       );
@@ -1021,6 +1098,17 @@ function thingCard(item, credits, shop, bare) {
     );
   }
   body.appendChild(buttons);
+
+  // Почему «Надеть» погасла — строкой под кнопкой, а не подсказкой на
+  // ней: погасшую кнопку не нажать, и объяснение осталось бы
+  // ненайденным. Недостача разобрана на части, и видно, что докупать
+  const why = blockedHint(item);
+  if (why) {
+    const locked = document.createElement("div");
+    locked.className = "thing-blocked";
+    locked.textContent = why;
+    body.appendChild(locked);
+  }
 
   box.appendChild(body);
   return box;
@@ -1076,11 +1164,28 @@ function askRingSlot(item) {
   el("sheet-list").appendChild(row);
 }
 
-function requirementText(item) {
-  return item.requirements
-    .filter((need) => !need.ok)
-    .map((need) => need.title.toLowerCase() + " " + need.need)
-    .join(", ");
+// Почему вещь не надеть — порознь, по происхождению недостачи. Уровень и
+// характеристики добирают ростом, вид оружия и навык боя — очками, и это
+// разные действия: «нужно подрасти: мечи 7» не сказало бы, что делать, а
+// одно общее «нельзя» не сказало бы и этого.
+//
+// Вид и навык названы теми же словами, что столбцы раздачи, и порознь:
+// пулы считаются отдельно, раздают их под разными кнопками, и игрок
+// должен увидеть в отказе ту кнопку, которую ему открывать
+function blockedHint(item) {
+  const found = { level: [], family: [], hold: [] };
+  item.requirements.forEach((need) => {
+    if (need.ok) return;
+    const where = need.code === "family" || need.code === "hold" ? need.code : "level";
+    found[where].push(need.title.toLowerCase() + " " + need.need);
+  });
+  const parts = [];
+  if (found.level.length) parts.push("Нужно подрасти: " + found.level.join(", "));
+  if (found.family.length) {
+    parts.push("Нужно владение оружием: " + found.family.join(", "));
+  }
+  if (found.hold.length) parts.push("Нужны навыки боя: " + found.hold.join(", "));
+  return parts.join(". ");
 }
 
 // ---------- награда за вход ----------
@@ -1105,9 +1210,11 @@ let dailyQueued = false;
 
 function renderDaily(card) {
   const state = card.daily;
+  // Значок рядом с рейтингом: на чужой карточке его нет вовсе. Чужие
+  // входы в клуб — не наше дело, и забрать за соседа всё равно нечего
+  dressDaily(card.is_self === false ? null : state);
   if (!state) return;
   dailyState = state;
-  // Кнопку рисует `paintHeroTabs` — он идёт следом, уже зная про календарь
 
   const veil = el("daily-veil");
   if (dailyShown) {
@@ -1136,8 +1243,50 @@ function renderDaily(card) {
   });
 }
 
-// Кнопка «Ежедневные награды» на карточке: календарь можно открыть в любой
-// момент, а не только когда окно всплыло само
+/** Значок наград в ряду с рейтингом: показать, подписать, одеть.
+ *
+ * Состояний два, и решает их сервер: рука с подарком, пока награда
+ * ждёт, и забранная, когда на сегодня всё. Адрес обеих картинок
+ * приходит в `state.icon` — в коде страницы адресов картинок нет.
+ *
+ * `state` пустой — значка нет совсем: это чужая карточка или сервер,
+ * который про календарь ещё не знает.
+ */
+function dressDaily(state) {
+  const gate = el("hero-daily");
+  if (!gate) return;
+  gate.classList.toggle("hidden", !state);
+  if (!state) return;
+  gate.classList.toggle("taken", !state.ready);
+  gate.setAttribute(
+    "aria-label",
+    state.ready ? "Забрать награду за вход" : "Награда за вход получена"
+  );
+  const pic = el("hero-daily-pic");
+  if (!state.icon || pic.getAttribute("src") === state.icon) return;
+  // Картинка встаёт на место слова только после успешной загрузки, и
+  // слово возвращается, если она не доехала
+  pic.onload = () => {
+    pic.classList.remove("hidden");
+    el("hero-daily-word").classList.add("hidden");
+  };
+  pic.onerror = () => {
+    pic.classList.add("hidden");
+    el("hero-daily-word").classList.remove("hidden");
+  };
+  pic.src = state.icon;
+}
+
+// Значок открывает то же окно, что открывала кнопка в ряду разделов.
+// Слушатель вешается один раз: сам значок из разметки никуда не
+// девается, прячется и показывается он классом
+el("hero-daily").addEventListener("click", () => {
+  haptic((feedback) => feedback.selectionChanged());
+  openDaily();
+});
+
+// Окно наград за вход: календарь можно открыть в любой момент, а не
+// только когда оно всплыло само
 function openDaily() {
   if (!dailyState) return;
   dailyShown = true;
@@ -1274,24 +1423,30 @@ function renderSkills(card) {
   box.classList.remove("hidden");
   el("skills-count").textContent = "· " + state.known.length + " из " + state.slots;
 
+  // Ряд всегда из четырёх ступеней и с первого уровня: место
+  // невзятого приёма занимает заглушка со ступенью, нарисованной
+  // прямо на ней. Так видно не только что взято, но и сколько ещё
+  // будет, — а это и есть вопрос, с которым в приёмы заходят
   const list = el("skills-list");
   list.textContent = "";
-  state.known.forEach((trick) => list.appendChild(skillCard(trick)));
+  (state.tiers || []).forEach((step) => {
+    list.appendChild(step.known ? skillCard(step.known) : lockedSkill(step));
+  });
 
   // Развилка — отдельной плашкой под списком: её нельзя не заметить
   const old = box.querySelector(".fork");
   if (old) old.remove();
   if (state.choice) box.appendChild(forkCard(state.choice));
 
+  // Про ближайшую ступень словами больше не пишем: её номер нарисован
+  // на самой заглушке, и подпись повторяла картинку
   const note = el("skills-note");
-  note.textContent = state.choice
+  note.textContent = state.choice || state.next_tier
     ? ""
-    : state.next_tier
-      ? "Следующий приём — на " + state.next_tier + " уровне."
-      : // Ступени кончились, а приёмы нет: дальше их берут в школе
-        // боевых искусств — за дела в бою и по наименьшей цене
-        "Все приёмы своих ступеней взяты. Новый берут в школе боевых " +
-        "искусств — за дела в бою.";
+    : // Ступени кончились, а приёмы нет: дальше их берут в школе
+      // боевых искусств — за дела в бою и по наименьшей цене
+      "Все приёмы своих ступеней взяты. Новый берут в школе боевых " +
+      "искусств — за дела в бою.";
 }
 
 /** Приём в ряду: картинка и название под ней.
@@ -1303,7 +1458,9 @@ function renderSkills(card) {
 function skillCard(trick) {
   const box = document.createElement("button");
   box.type = "button";
-  box.className = "skill";
+  // Выученный приём горит, как выбранная кнопка раздела: один язык
+  // «это у тебя есть» на весь апп
+  box.className = "skill on";
   box.addEventListener("click", () => skillSheet(trick));
 
   const pic = document.createElement("div");
@@ -1314,6 +1471,37 @@ function skillCard(trick) {
   const title = document.createElement("div");
   title.className = "skill-title";
   title.textContent = trick.title;
+  box.appendChild(title);
+  return box;
+}
+
+/** Пустая ступень: заглушка со ступенью, нарисованной на картинке.
+ *
+ * Кнопка, а не просто картинка, и кнопка выключенная: это ровно то,
+ * чем ступень и является — вариант, который пока не выбрать. Нажимать
+ * её незачем, и нажатие ничего бы не открыло: приёма за ней ещё нет,
+ * его только предстоит выбрать на развилке.
+ *
+ * Номер ступени нарисован на самой картинке, поэтому словами он
+ * повторяется только для диктора — ему картинка не говорит ничего.
+ */
+function lockedSkill(step) {
+  const box = document.createElement("button");
+  box.type = "button";
+  box.className = "skill off";
+  box.disabled = true;
+  box.setAttribute(
+    "aria-label", "Приём " + step.tier + " ступени — ещё не выучен"
+  );
+
+  const pic = document.createElement("div");
+  pic.className = "skill-pic";
+  pic.appendChild(slotPicture(step, String(step.tier)));
+  box.appendChild(pic);
+
+  const title = document.createElement("div");
+  title.className = "skill-title";
+  title.textContent = "не выучен";
   box.appendChild(title);
   return box;
 }
@@ -1438,31 +1626,75 @@ function renderWallets(card) {
   box.classList.toggle("hidden", !card.is_self);
   if (!card.is_self) return;
 
-  if (money.has_account) {
+  const faces = card.wallet || {};
+  if (money.has_account && faces.bank) {
     box.appendChild(
-      walletTile("💳", "Карта", num(money.account) + " 💰", "card")
+      walletTile(faces.bank, num(money.account) + " 💰", "card")
     );
   }
   // Плюс встаёт в ту же строку, что и сумма: своей строкой он
   // растягивал плашку наличных на три ряда, а соседнюю — нет
-  const cash = walletTile("💰", "Наличные", num(money.credits) + " 💰", "cash");
+  const cash = walletTile(
+    faces.cash || { emoji: "💰", title: "Наличные" },
+    num(money.credits) + " 💰",
+    "cash"
+  );
   cash.querySelector(".wallet-tile-sum").appendChild(plusButton());
   box.appendChild(cash);
 }
 
-function walletTile(icon, title, sum, kind) {
+/** Плашка кошелька: значок, название и сумма.
+ *
+ * Значок — нарисованный, и подменяет он смайл только после успешной
+ * загрузки: до бакета можно и не достучаться, а плашка с деньгами
+ * обязана читаться в любом случае.
+ */
+function walletTile(face, sum, kind) {
   const box = document.createElement("div");
   box.className = "wallet-tile " + kind;
+
+  // Значок слева во всю высоту плашки, надписи справа столбиком.
+  // Карта нарисована горизонтальной, и рядом с текстом она читается
+  // карточкой, а над ним — просто картинкой
+  const sign = document.createElement("span");
+  sign.className = "wallet-sign";
+  sign.textContent = face.emoji || "";
+  dressWallet(sign, face);
+
+  const said = document.createElement("div");
+  said.className = "wallet-tile-side";
+
   const head = document.createElement("div");
   head.className = "wallet-tile-head";
-  head.textContent = icon + " " + title;
+  const title = document.createElement("span");
+  title.className = "wallet-tile-name";
+  title.textContent = face.title || "";
+  head.appendChild(title);
+
   const value = document.createElement("div");
   value.className = "wallet-tile-sum";
   const amount = document.createElement("span");
   amount.textContent = sum;
   value.appendChild(amount);
-  box.append(head, value);
+
+  said.append(head, value);
+  box.append(sign, said);
   return box;
+}
+
+/** Подменить смайл кошелька нарисованным значком, если он приехал. */
+function dressWallet(slot, face) {
+  if (!face || !face.image) return;
+  const pic = new Image();
+  pic.addEventListener("load", () => {
+    pic.className = "wallet-pic";
+    // Значок — украшение рядом с названием, и своего имени ему не
+    // нужно: название стоит тут же
+    pic.alt = "";
+    slot.textContent = "";
+    slot.appendChild(pic);
+  });
+  pic.src = face.image;
 }
 
 function renderBag(card) {
@@ -1535,7 +1767,7 @@ function statStep(stat) {
   row.className = "up-row";
 
   const label = document.createElement("span");
-  label.className = "label";
+  label.className = "up-name";
   label.textContent = stat.emoji + " " + stat.title;
 
   const value = document.createElement("span");
@@ -1552,7 +1784,7 @@ function statStep(stat) {
   minus.addEventListener("click", () => {
     draft[stat.code] = Math.max(0, (draft[stat.code] || 0) - 1);
     if (!draft[stat.code]) delete draft[stat.code];
-    paintUpgrade();
+    paintUpgradeSheet();
   });
 
   const plus = document.createElement("button");
@@ -1564,57 +1796,304 @@ function statStep(stat) {
     if (draftLeft() <= 0) return;
     draft[stat.code] = (draft[stat.code] || 0) + 1;
     haptic((feedback) => feedback.selectionChanged());
-    paintUpgrade();
+    paintUpgradeSheet();
   });
 
   row.append(label, minus, value, plus);
   return row;
 }
 
-function paintUpgrade() {
-  const box = el("upgrade");
+// ---------- владение оружием ----------
+//
+// Два пула: вид оружия и хват. Очки приходят по одному за уровень в
+// каждый, и переносить между пулами нельзя. Раскладывают их во
+// всплывашке — как и очки характеристик, — а на экране остаётся то,
+// что уже вложено, и кнопка, когда есть чем распорядиться.
+//
+// Рекомендации класса подсвечены, но ничего не запрещают: вкладывать
+// можно куда угодно, и у танка с мечами свои резоны.
+
+let masteryDraft = {};
+
+function masteryRows(card) {
+  const held = card.mastery;
+  return held ? held.families.concat(held.holds) : [];
+}
+
+function masteryDraftIn(pool, card) {
+  // Сколько из заявки уходит в этот пул: пулы считаются порознь, и
+  // «+» в видах не должен гаснуть из-за разложенных хватов
+  const codes = ((card.mastery || {})[pool === "family" ? "families" : "holds"]
+    || []).map((one) => one.code);
+  return codes.reduce((sum, code) => sum + (masteryDraft[code] || 0), 0);
+}
+
+function masteryLeft(pool, card) {
+  const free = ((card.mastery || {}).free || {})[pool] || 0;
+  return free - masteryDraftIn(pool, card);
+}
+
+// Столбец на пул: что в нём раздают, куда это пишется на экране, какой
+// кнопкой открывается и как подписана всплывашка. Пулы и прежде
+// считались порознь, но на экране стояли одним списком под одной
+// кнопкой: два счёта складывались в одно число, и по нему нельзя было
+// понять, чего именно свободно
+const MASTERY_POOLS = {
+  family: {
+    key: "families",
+    list: "mastery-families",
+    button: "mastery-up-family",
+    label: "Владение",
+    title: "Владение оружием",
+    note: "Очки вида оружия. Навыки боя считаются отдельно",
+  },
+  hold: {
+    key: "holds",
+    list: "mastery-holds",
+    button: "mastery-up-hold",
+    label: "Навыки",
+    title: "Навыки боя",
+    note: "Очки навыков боя. Владение оружием считается отдельно",
+  },
+};
+
+/** Какой пул сейчас раздают. Всплывашка на экране одна, и столбец, из
+ *  которого в неё вошли, должен пережить перерисовку её строк */
+let masteryPool = "family";
+
+/** Что вложено, строками: направление, значение и знак рекомендации.
+ *
+ * Строки те же, что в атаке с защитой: подпись слева, число справа и
+ * моноширинные цифры. Прежде это был общий `row` на весь апп — в узком
+ * столбце он подпись с числом не разводил вовсе. Значка направления в
+ * строке нет: семь картинок в двух столбцах читались раньше слов, а
+ * выбирают тут по словам.
+ */
+function paintMastery(card) {
+  const panel = el("hero-mastery");
+  if (!panel) return;
+  // Городским раздавать нечего: оружие приходит вместе с ними
+  panel.classList.toggle("hidden", !card.mastery || !card.is_self);
+
+  Object.entries(MASTERY_POOLS).forEach(([pool, how]) => {
+    const box = el(how.list);
+    const btn = el(how.button);
+    if (box) {
+      box.textContent = "";
+      ((card.mastery || {})[how.key] || []).forEach((one) => {
+        const line = heroLine(one.title, one.level);
+        if (one.advised) line.classList.add("advised");
+        box.appendChild(line);
+      });
+    }
+    if (!btn) return;
+    const free = ((card.mastery || {}).free || {})[pool] || 0;
+    btn.classList.toggle("hidden", free <= 0 || !card.mastery || !card.is_self);
+    btn.textContent = how.label + " (" + free + ")";
+  });
+}
+
+function openMastery(pool) {
+  if (!cardData || !cardData.mastery) return;
+  if (masteryLeft(pool, cardData) <= 0) return;
+  masteryPool = pool;
+  masteryDraft = {};
+  const how = MASTERY_POOLS[pool];
+  openSheet(how.title, how.note, true);
+  paintMasterySheet();
+}
+
+function paintMasterySheet() {
+  const box = el("sheet-list");
+  if (!box || !cardData) return;
   box.textContent = "";
-  box.classList.toggle("hidden", freePoints <= 0);
+
+  const pool = masteryPool;
+  const how = MASTERY_POOLS[pool];
+  const head = document.createElement("p");
+  head.className = "up-free";
+  head.textContent =
+    "Свободных очков: " + masteryLeft(pool, cardData)
+    + " из " + ((cardData.mastery.free || {})[pool] || 0);
+  box.appendChild(head);
+  const rows = document.createElement("ul");
+  rows.className = "rows";
+  (cardData.mastery[how.key] || []).forEach((one) => {
+    rows.appendChild(masteryStep(one, pool));
+  });
+  box.appendChild(rows);
+
+  const buttons = document.createElement("div");
+  buttons.className = "up-buttons";
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "save";
+  save.textContent = "Сохранить";
+  save.disabled = !masteryTotal();
+  save.addEventListener("click", applyMastery);
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "reset";
+  reset.textContent = "Сбросить";
+  reset.disabled = !masteryTotal();
+  reset.addEventListener("click", () => {
+    masteryDraft = {};
+    paintMasterySheet();
+  });
+  buttons.append(save, reset);
+  box.appendChild(buttons);
+}
+
+function masteryStep(one, pool) {
+  const row = document.createElement("li");
+  row.className = "up-row mastery-row" + (one.advised ? " advised" : "");
+
+  const label = document.createElement("span");
+  label.className = "up-name";
+  label.textContent = one.title;
+
+  const value = document.createElement("span");
+  value.className = "up-value";
+  const added = masteryDraft[one.code] || 0;
+  value.textContent = one.level + (added ? " + " + added : "");
+  if (added) value.classList.add("added");
+
+  const minus = document.createElement("button");
+  minus.type = "button";
+  minus.className = "step";
+  minus.textContent = "−";
+  minus.disabled = !added;
+  minus.addEventListener("click", () => {
+    masteryDraft[one.code] = Math.max(0, (masteryDraft[one.code] || 0) - 1);
+    if (!masteryDraft[one.code]) delete masteryDraft[one.code];
+    paintMasterySheet();
+  });
+
+  const plus = document.createElement("button");
+  plus.type = "button";
+  plus.className = "step";
+  plus.textContent = "+";
+  plus.disabled = masteryLeft(pool, cardData) <= 0;
+  plus.addEventListener("click", () => {
+    if (masteryLeft(pool, cardData) <= 0) return;
+    masteryDraft[one.code] = (masteryDraft[one.code] || 0) + 1;
+    haptic((feedback) => feedback.selectionChanged());
+    paintMasterySheet();
+  });
+
+  row.append(label, minus, value, plus);
+  return row;
+}
+
+function masteryTotal() {
+  return Object.values(masteryDraft).reduce((sum, one) => sum + one, 0);
+}
+
+async function applyMastery() {
+  if (busy || !masteryTotal()) return;
+  // Называем выбор словами: человек соглашается с тем, что увидит в
+  // карточке, — «+2 к мечам», а не «2 очка»
+  const named = masteryRows(cardData)
+    .filter((one) => masteryDraft[one.code])
+    .map((one) => "+" + masteryDraft[one.code] + " · " + one.title)
+    .join("\n");
+  const ok = await confirmAction(
+    "Сохранить выбор:\n" + named + "\n\nПоменять его будет уже нельзя."
+  );
+  if (!ok) return;
+
+  busy = true;
+  const spent = masteryTotal();
+  try {
+    const data = await post("api/mastery", masteryDraft);
+    masteryDraft = {};
+    closeSheet();
+    render(data.card, true);
+    haptic((feedback) => feedback.notificationOccurred("success"));
+    popup(
+      "🎯 " + MASTERY_POOLS[masteryPool].title + ": рост",
+      "Вложено очков: " + spent + "."
+    );
+  } catch (error) {
+    popup(MASTERY_POOLS[masteryPool].title, error.message);
+  } finally {
+    busy = false;
+  }
+}
+
+/** Зелёная кнопка под характеристиками — всё, что от раздачи очков
+ * остаётся на экране.
+ *
+ * Прежде список с «−» и «+» стоял прямо в карточке и занимал её
+ * ровно в те дни, когда очки есть, то есть в самые частые. Теперь он
+ * во всплывашке, а на экране — кнопка, и только когда раздавать
+ * действительно есть что.
+ */
+function paintUpgrade() {
+  const btn = el("hero-up");
+  if (!btn) return;
+  btn.classList.toggle("hidden", freePoints <= 0);
   if (freePoints <= 0) {
     draft = {};
     return;
   }
+  btn.textContent = "Улучшения (" + freePoints + ")";
+}
 
-  const head = document.createElement("div");
-  head.className = "up-head";
-  head.textContent =
+/** Всплывашка раздачи: строка на характеристику, «−», «+» и итог.
+ *
+ * Окно посередине экрана, как у вещи: раздача короткая, и поднимать
+ * ради неё лист снизу незачем.
+ */
+function openUpgrade() {
+  if (freePoints <= 0) return;
+  openSheet("Распределить очки", "", true);
+  paintUpgradeSheet();
+}
+
+function paintUpgradeSheet() {
+  const box = el("sheet-list");
+  if (!box) return;
+  box.textContent = "";
+
+  const free = document.createElement("p");
+  free.className = "up-free";
+  free.textContent =
     "✨ Свободных очков: " + draftLeft() + " из " + freePoints;
-  box.appendChild(head);
+  box.appendChild(free);
 
-  const rows = document.createElement("ul");
-  rows.className = "rows";
+  const rows = document.createElement("div");
   cardStats.forEach((stat) => rows.appendChild(statStep(stat)));
   box.appendChild(rows);
 
   const buttons = document.createElement("div");
-  buttons.className = "thing-buttons";
-  buttons.appendChild(
-    button("Сохранить", {
-      disabled: draftTotal() <= 0,
-      onClick: applyUpgrade,
-    })
-  );
-  if (draftTotal() > 0) {
-    buttons.appendChild(
-      button("Сбросить", {
-        secondary: true,
-        onClick: () => {
-          draft = {};
-          paintUpgrade();
-        },
-      })
-    );
-  }
+  buttons.className = "up-buttons";
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "save";
+  save.textContent = "Сохранить";
+  save.disabled = draftTotal() <= 0;
+  save.addEventListener("click", applyUpgrade);
+  buttons.appendChild(save);
+
+  // «Сбросить» стоит всегда, а не появляется с первым выбором: кнопка,
+  // выскакивающая под пальцем, уводит нажатие на соседнюю
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "reset";
+  reset.textContent = "Сбросить";
+  reset.disabled = draftTotal() <= 0;
+  reset.addEventListener("click", () => {
+    draft = {};
+    paintUpgradeSheet();
+  });
+  buttons.appendChild(reset);
   box.appendChild(buttons);
 
-  const note = document.createElement("div");
+  const note = document.createElement("p");
   note.className = "up-note";
-  note.textContent = "После сохранения поменять выбор будет уже нельзя";
+  note.textContent = "После сохранения поменять выбор будет уже нельзя.";
   box.appendChild(note);
 }
 
@@ -1636,6 +2115,7 @@ async function applyUpgrade() {
   try {
     const data = await post("api/upgrade", draft);
     draft = {};
+    closeSheet();
     render(data.card, true);
     haptic((feedback) => feedback.notificationOccurred("success"));
     popup(
@@ -2227,6 +2707,9 @@ function lotCard(lot) {
     body.appendChild(take);
   }
 
+  const lot_arming = armingNote(lot);
+  if (lot_arming) body.appendChild(lot_arming);
+
   const reqLabel = document.createElement("div");
   reqLabel.className = "thing-label";
   reqLabel.textContent = "Требования";
@@ -2295,13 +2778,114 @@ function litTab(name) {
   return OPENED_FROM[name] || name;
 }
 
+// Нарисованные иконки нижней панели. Лежат в статике приложения: во
+// время боя и так качаются атласы, и ещё одна зависимость от бакета
+// панели ни к чему.
+//
+// Эмодзи в ячейке — не заглушка на время, а честный запасной вариант.
+// Картинка может не приехать: медленная сеть, пустая папка, опечатка в
+// имени, — и панель обязана остаться работоспособной. Поэтому эмодзи
+// стоит в вёрстке, а картинка подменяет его ТОЛЬКО после успешной
+// загрузки: ошибка не меняет ничего, и человек даже не узнает о ней
+const TAB_ICONS = {
+  club: "static/nav/club.webp",
+  map: "static/nav/map.webp",
+  bag: "static/nav/bag.webp",
+  hero: "static/nav/hero.webp",
+};
+
+// Нарисованное убранство справочной: широкая подложка над меню и три
+// медали призёров. Лежат в бакете, как и вся остальная графика игры;
+// адрес папки приходит в разметке — бакет в коде страницы не пишется,
+// все адреса картинок живут в `bot.game.art`.
+//
+// Грузятся они по тому же правилу, что и значки панели: картинка
+// появляется только после успешной загрузки, а до неё и вместо неё
+// страница работает сама по себе. У подложки «вместо неё» — пусто, у
+// медалей — обычный номер места. Бакет не отвечает — справочная
+// открывается и читается, просто без убранства
+function clubArt(name) {
+  const base = document.body.dataset.ui || "";
+  return base ? base + "/" + name : "";
+}
+
+const CLUB_ART = {
+  top: "club_header.webp",
+  1: "rank_1.webp",
+  2: "rank_2.webp",
+  3: "rank_3.webp",
+};
+
+// Приехала ли подложка. Пока нет — её фигуру не показываем вовсе:
+// пустая рамка в три к одному над меню хуже, чем ничего
+let clubTopReady = false;
+
+function dressClub() {
+  const pic = el("club-top-pic");
+  // Папки картинок нет — грузить нечего: на стенде сцены и в старой
+  // странице из кеша `data-ui` пустой, и пустой `src` увёл бы браузер
+  // запрашивать саму страницу вместо картинки
+  if (!pic || !document.body.dataset.ui) return;
+  pic.addEventListener("load", () => {
+    clubTopReady = true;
+    // Справочную могли открыть раньше, чем картинка доехала
+    paintClubTop();
+  });
+  pic.src = clubArt(CLUB_ART.top);
+}
+
+/** Показать подложку там, где ей место: в справочной и только с картинкой. */
+function paintClubTop() {
+  const top = el("club-top");
+  if (!top) return;
+  top.classList.toggle("hidden", !(clubHouse === "info" && clubTopReady));
+}
+
+function dressTabs() {
+  TABS.forEach((tab) => {
+    const where = TAB_ICONS[tab];
+    const box = el("tab-" + tab);
+    if (!where || !box) return;
+    const slot = box.querySelector(".bar-icon");
+    if (!slot) return;
+    const pic = new Image();
+    pic.addEventListener("load", () => {
+      pic.className = "bar-pic";
+      // Значок — украшение рядом с подписью, и своего имени ему не
+      // нужно: подпись под ним уже всё сказала
+      pic.alt = "";
+      slot.textContent = "";
+      slot.appendChild(pic);
+    });
+    pic.src = where;
+  });
+}
+
+// Сколько места занимает панель на самом деле. Нижний отступ страницы
+// считается от этого числа: иначе он живёт своей жизнью, и однажды
+// панель накрывает последнюю строку списка
+function fitBar() {
+  const bar = el("bar");
+  if (!bar || bar.classList.contains("hidden")) return;
+  const high = Math.round(bar.getBoundingClientRect().height);
+  if (high > 0) {
+    document.documentElement.style.setProperty("--bar-h", high + "px");
+  }
+}
+
 function showTab(name) {
   SCREENS.forEach((screen) => {
     el(screen).classList.toggle("hidden", screen !== name);
   });
   const lit = litTab(name);
   TABS.forEach((tab) => {
-    el("tab-" + tab).classList.toggle("active", tab === lit);
+    const box = el("tab-" + tab);
+    const here = tab === lit;
+    box.classList.toggle("active", here);
+    // Класса мало: экранному диктору нужно сказать словами, где
+    // человек сейчас стоит, а подсветку он не видит
+    if (here) box.setAttribute("aria-current", "page");
+    else box.removeAttribute("aria-current");
   });
   el("topup").classList.add("hidden");
   lastTab = name;
@@ -2773,7 +3357,11 @@ function houseShape(place) {
     "dominant-baseline": "hanging",
   });
   sign.dataset.base = String(middle);
+  // Патруль — значком перед названием: по карте видно, где сейчас
+  // стоят городские, и разыскиваемый прокладывает дорогу мимо
+  const patrolled = (mapData && mapData.patrols || {})[place.code] != null;
   sign.textContent = (place.here ? "📍 " : "")
+    + (patrolled ? "🚔 " : "")
     + (held && !held.badge ? held.mark + " " : "") + place.title;
   if (held && held.badge) group.appendChild(houseBadge(held, top));
   group.appendChild(sign);
@@ -3282,9 +3870,32 @@ async function buyRelic(item) {
 
 let clubData = null;
 
-function fighterRow(fighter) {
-  const box = document.createElement("div");
-  box.className = "fighter" + (fighter.is_self ? " me" : "");
+/** Строка бойца в списке.
+ *
+ * `open` — что делает нажатие на всю строку. Задан: строка становится
+ * настоящей кнопкой, и отдельного значка внутри нет — две цели на
+ * одной строке заставляли целиться, а на телефоне это проигрышная
+ * игра. Не задан: строка остаётся блоком со значком, как и была, —
+ * так ходит поиск статистики, где нажатие на строку означает другое
+ * (открыть чужую историю), и значок там единственный путь в карточку.
+ */
+function fighterRow(fighter, open) {
+  const box = document.createElement(open ? "button" : "div");
+  box.className =
+    "fighter" + (fighter.is_self ? " me" : "") + (open ? " fighter-pick" : "");
+  if (open) {
+    box.type = "button";
+    // Диктору нужно название целиком: «Марла, 7 уровень» понятнее, чем
+    // «кнопка» над россыпью значков и цифр
+    box.setAttribute(
+      "aria-label",
+      "Карточка бойца " + fighter.nickname + ", " + fighter.level + " уровень"
+    );
+    box.addEventListener("click", () => {
+      haptic((feedback) => feedback.selectionChanged());
+      open(fighter);
+    });
+  }
 
   // Место в рейтинге считает сервер: на второй странице первая строка —
   // это пятьдесят первое место, и страница, считающая места сама,
@@ -3312,25 +3923,18 @@ function fighterRow(fighter) {
   level.className = "fighter-level";
   level.textContent = "[" + fighter.level + "]";
 
-  // Один вход на строку: значок ведёт в карточку, а статистика живёт
-  // уже там. Две кнопки на строку делали список выше и заставляли
-  // выбирать между ними, ни разу не показав, что за боец внутри
-  const info = document.createElement("button");
-  info.type = "button";
-  info.className = "fighter-info";
-  info.textContent = "ℹ️";
-  info.title = "Карточка бойца";
-  info.setAttribute("aria-label", "Карточка бойца " + fighter.nickname);
-  info.addEventListener("click", () => showFighter(fighter));
-
-  box.append(
+  // Значок нужен только там, где нажатие на строку занято другим
+  // делом. Кнопка внутри кнопки — невалидная вёрстка, и целиться в
+  // неё пальцем всё равно никто не хотел
+  const parts = [
     face,
     ...clanMarks(fighter.clan),
     ...serviceMarks(fighter.service),
     name,
     level,
-    info
-  );
+  ];
+  if (!open) parts.push(cardInfoButton(fighter));
+  box.append(...parts);
 
   // ELO справа, у самого края: по нему список отсортирован, и прятать
   // число, которое и решает порядок, было бы странно
@@ -3426,55 +4030,72 @@ function fighterCard(card) {
     box.appendChild(where);
   }
 
-  const panel = document.createElement("section");
-  panel.className = "panel";
-  panel.appendChild(
-    sheetRows(card.stats.map((stat) => [stat.emoji + " " + stat.title, num(stat.total)]))
-  );
-  panel.appendChild(document.createElement("hr")).className = "rule";
-  panel.appendChild(
-    sheetRows([
-      ["Уровень", num(card.level)],
-      ["Опыт", num(card.progress.total_exp)],
-    ])
-  );
-  panel.appendChild(document.createElement("hr")).className = "rule";
-  panel.appendChild(
-    sheetRows([
-      ["Побед", num(card.record.wins)],
-      ["Поражений", num(card.record.losses)],
-      ["Ничьих", num(card.record.draws)],
-      ["Рейды", raidScore(card.record)],
-      ["Рейтинг", num(card.record.rating)],
-    ])
-  );
-  panel.appendChild(document.createElement("hr")).className = "rule";
-  panel.appendChild(
-    sheetRows([
-      ["Место рождения", card.birthplace],
-      ["День рождения персонажа", card.birthday],
-    ])
-  );
-  box.appendChild(panel);
+  // Дальше — то же, что на своём экране бойца: шкала опыта, рейтинг и
+  // коробки. Чужого бойца смотрят с тем же вопросом, что и своего, —
+  // «кто передо мной и чем он бьёт», — и ответ на него не должен
+  // выглядеть вторым способом. Прежде здесь лежала ведомость в сорок
+  // строк, от которой свой экран как раз и ушёл
+  const sheet = document.createElement("section");
+  sheet.className = "hero-sheet sheet-hero";
+
+  if (card.progress) {
+    const level = document.createElement("section");
+    level.className = "panel xp-panel";
+    level.appendChild(experienceBar(card));
+    sheet.appendChild(level);
+  }
+
+  // Рейтинга может не быть вовсе: городские в лестницу не входят, и
+  // строка с чужим числом врала бы про них
+  if (card.record && card.record.rating != null) {
+    sheet.appendChild(ratingRow(card.record));
+  }
+  sheet.appendChild(heroBoxes(card));
+
+  const born = document.createElement("p");
+  born.className = "hero-born";
+  fillBorn(born, card);
+  sheet.appendChild(born);
 
   // Статистика боёв переехала со строки списка сюда: смотреть её идут,
-  // уже увидев, кто перед тобой
-  const actions = document.createElement("div");
-  actions.className = "thing-buttons sheet-actions";
-  actions.appendChild(
-    button("📊 Статистика боёв", {
-      onClick: () => {
-        closeSheet();
-        // Статистика живёт в справочной, а не в здании клуба: карточку
-        // открывают откуда угодно, в том числе с улицы
-        openClubInfo();
-        pickClubSection("stats");
-        loadHistory(card.is_self ? null : card.user_id);
-      },
+  // уже увидев, кто перед тобой. Кнопка — такая же коробка, как всё
+  // над ней: синяя плашка посреди них читалась как чужая
+  sheet.appendChild(
+    heroGo("📊 Статистика боёв", () => {
+      closeSheet();
+      // Статистика живёт в справочной, а не в здании клуба: карточку
+      // открывают откуда угодно, в том числе с улицы
+      openClubInfo();
+      pickClubSection("stats");
+      loadHistory(card.is_self ? null : card.user_id);
     })
   );
-  box.appendChild(actions);
+
+  box.appendChild(sheet);
   return box;
+}
+
+/** Коробка-кнопка: подпись слева, уголок справа.
+ *
+ * Тот же прямоугольник, что у коробок вокруг, — потому и читается как
+ * продолжение карточки, а не как плашка, принесённая откуда-то ещё.
+ */
+function heroGo(label, onClick) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "hero-box hero-go";
+
+  const name = document.createElement("span");
+  name.className = "hero-head";
+  name.textContent = label;
+
+  const sign = document.createElement("span");
+  sign.className = "hero-go-sign";
+  sign.textContent = "›";
+
+  btn.append(name, sign);
+  btn.addEventListener("click", onClick);
+  return btn;
 }
 
 async function showFighter(fighter) {
@@ -3491,8 +4112,26 @@ async function showFighter(fighter) {
     });
     if (!response.ok) throw new Error("Карточка не открылась.");
     const card = await response.json();
-    el("sheet-note").textContent =
-      card.fclass.emoji + " " + card.fclass.title + " · " + card.city;
+    // Боец отряда подписывается так же, как в разделе «Отряд»:
+    // звёздами и тем, где он сейчас. Город и класс — это про человека,
+    // а у бойца города нет, зато есть звёзды, по которым его и брали.
+    // Кнопок хозяина здесь нет нарочно: состав собирают в отряде, где
+    // за всплывашкой перерисовывается список
+    if (card.squad) {
+      el("sheet-title").textContent =
+        card.name + " [" + card.level + "] " + starMark(card.stars);
+      el("sheet-note").textContent =
+        card.fclass.emoji + " " + card.fclass.title + " · " + card.state_text;
+    } else if (card.patrol) {
+      // У городового не город, а служба: он не живёт в клубе, он в нём
+      // работает. И уровень у него не свой — тот, с каким он выйдет
+      // против смотрящего
+      el("sheet-note").textContent =
+        card.fclass.emoji + " " + card.fclass.title + " · Городской патруль VCPD";
+    } else {
+      el("sheet-note").textContent =
+        card.fclass.emoji + " " + card.fclass.title + " · " + card.city;
+    }
     el("sheet-list").textContent = "";
     el("sheet-list").appendChild(fighterCard(card));
   } catch (error) {
@@ -3507,6 +4146,9 @@ async function showFighter(fighter) {
 // драться можно откуда удобнее — экран и чат ведут один и тот же бой.
 
 let fightsData = null;
+// Ответ опроса, который ждёт конца анимации: панель перерисуем, как
+// только сцене станет нечего доигрывать
+let fightAwaits = false;
 let fightsTimer = null;
 // Итог прошлого ответа: по нему видно, что бой только что кончился
 let fightWasOver = false;
@@ -3534,7 +4176,7 @@ function pickClubSection(name) {
   // показываем здешний
   if (name !== house.start && !allowed.includes(name)) name = house.start;
   clubSection = name;
-  ["fights", "battle", "raid", "players", "ladder", "stats"].forEach(
+  ["fights", "battle", "training", "raid", "players", "ladder", "stats"].forEach(
     (section) => {
       el("club-" + section).classList.toggle("hidden", section !== name);
     }
@@ -3544,7 +4186,8 @@ function pickClubSection(name) {
   // но вместо вызовов в нём записка: так видно, что бои есть, просто не
   // здесь, — а кнопки, на которые сервер всё равно ответит отказом, не
   // рисуются вовсе
-  const locked = (name === "fights" || name === "battle") && !canFightHere();
+  const locked =
+    ["fights", "battle", "training"].includes(name) && !canFightHere();
   if (locked) sayNoFightsHere(name);
   if (name === "players" && !clubData) loadClub();
   // Рейтинг недели перечитываем всякий раз, а не только впервые: он
@@ -3561,8 +4204,8 @@ function pickClubSection(name) {
 }
 
 function sayNoFightsHere(name) {
-  const note = name === "fights" ? "fights-note" : "battle-note";
-  const body = name === "fights" ? "fights-body" : "battle-body";
+  const note = name + "-note";
+  const body = name + "-body";
   el(note).textContent = "";
   const said = document.createElement("p");
   said.className = "club-locked";
@@ -3583,7 +4226,7 @@ function sayNoFightsHere(name) {
 // карте, и только она. Драться можно там, где стоишь, и нигде больше —
 // поэтому бои живут в здании, а не под кнопкой.
 const CLUB_HOUSES = {
-  info: { title: "ℹ️ Информация о клубе", start: "players" },
+  info: { title: "ℹ️ Информация о клубе", start: "ladder" },
   club: { title: "🥊 Бойцовский клуб", start: "fights" },
   casino: { title: "🎲 Казино", start: "raid" },
   // Второй рейдовый дом. Экран тот же, что у казино, — какой именно
@@ -3620,15 +4263,19 @@ function clubSections() {
   // раздела в одном месте путали одно с другим: бойца звали драться
   // там же, где он читал чужую статистику
   if (clubHouse === "info") {
+    // Рейтинг недели первым и по умолчанию: он меняется каждый день и
+    // смотрят его чаще остального. Список и статистика — туда, куда
+    // идут с вопросом, а не из любопытства
     return [
+      ["ladder", "👑 Рейтинг недели"],
       ["players", "Список игроков"],
-      ["ladder", "Рейтинг недели"],
-      ["stats", "Статистика игрока"],
+      ["stats", "Статистика"],
     ];
   }
   return [
-    ["fights", "Бои"],
-    ["battle", "Отряд"],
+    ["fights", "Одиночные бои"],
+    ["battle", "Групповые бои"],
+    ["training", "Тренировки"],
   ];
 }
 
@@ -3656,9 +4303,22 @@ function openRaidHouse(code) {
 function renderClubSections() {
   const box = el("club-sections");
   box.textContent = "";
+  const desk = clubHouse === "info";
+  // Переключатель разделов везде один и тот же — сегментированная
+  // дорожка: и в справочной на три раздела, и в здании клуба на два.
+  // Россыпь пузырьков рядом с ней читалась как другой орган
+  // управления, хотя делает ровно то же
+  box.classList.add("segments");
   el("club-title").textContent = CLUB_HOUSES[clubHouse].title;
+  // Над меню справочной не остаётся ничего: шапка со счётчиком и
+  // заголовок уезжают, их место занимает подложка. Заголовок на ней
+  // был бы вторым — логотип нарисован в самой картинке. В доме всё
+  // наоборот: там шапка нужна, в неё возвращается кнопка на карту
+  el("club-title").classList.toggle("hidden", desk);
+  el("club-head").classList.toggle("hidden", desk);
+  paintClubTop();
   // В справочную не входили — значит, и выходить из неё на карту некуда
-  el("club-back").classList.toggle("hidden", clubHouse === "info");
+  el("club-back").classList.toggle("hidden", desk);
   // А вид изнутри перерисовываем целиком: он зависит и от дома, в
   // котором боец стоит, и от того, справочная перед ним или здание
   paintInterior();
@@ -3714,6 +4374,23 @@ async function fightAction(payload) {
 let lastTurn = null;
 
 function renderFights(data) {
+  // Данные помним всегда — рисуем не всегда: пока сцена доигрывает
+  // размен, панель остаётся прежней. Иначе опрос выкладывает итог
+  // боя, новую энергию и кнопки следующего хода поверх ещё идущей
+  // анимации, и смотреть её уже незачем
+  fightsData = data;
+  // Сперва подкладываем сцене ходы, и только потом решаем, ждать ли
+  // её. Порядок решает всё: опрос приносит и свежий размен, и его
+  // итог разом, и до подкладывания раскадровке нечего доигрывать —
+  // она скажет «доиграла», а размен так и не покажет
+  if (data.duel && fightShow && fightShow.duelId === data.duel.id) {
+    fightShowFeed(data.duel);
+  }
+  if (data.duel && scenePlaying()) {
+    fightAwaits = true;
+    return;
+  }
+  fightAwaits = false;
   // Новый ход — намётки прошлого сбрасываем: иначе на экран вернётся
   // подсвеченным то, что уже ушло судье
   const turn = data.duel ? data.duel.id + ":" + data.duel.round + ":" + data.duel.turn : null;
@@ -3724,7 +4401,6 @@ function renderFights(data) {
   // Бой доигран — уровень и награда уже записаны: перечитываем карточку
   if (data.duel && data.duel.finished && !fightWasOver) catchUp();
   fightWasOver = Boolean(data.duel && data.duel.finished);
-  fightsData = data;
   const body = el("fights-body");
   body.textContent = "";
   if (data.duel) {
@@ -3738,9 +4414,41 @@ function renderFights(data) {
     el("fights-note").textContent = data.can_fight
       ? "Брось вызов или прими чужой."
       : "Здоровье не то — сначала отдышись.";
-    body.appendChild(openForm(data));
+    // Чужие вызовы — над формой: принять готовый бой быстрее, чем
+    // собрать свой, и то, что уже ждёт, не должно лежать под
+    // длинной формой, до которой ещё докрутить
     if (data.challenges.length) body.appendChild(challengeList(data));
+    body.appendChild(openForm(data));
   }
+  renderTraining(data);
+}
+
+/** Раздел «Тренировки»: Тренер и свои бойцы.
+ *
+ * Приезжают они тем же ответом, что и ринг, поэтому рисуются здесь, а
+ * не своим запросом: состояние у разделов общее — вышел на ринг, и
+ * принимать в тренировках уже нечего.
+ */
+function renderTraining(data) {
+  const note = el("training-note");
+  const body = el("training-body");
+  body.textContent = "";
+  if (data.duel) {
+    // Ринг у клуба один, и панель боя живёт в «Одиночных боях». Бой
+    // начался отсюда — уводим туда же: иначе человек остался бы
+    // смотреть на пустой раздел, пока на ринге идёт его бой
+    if (clubSection === "training") pickClubSection("fights");
+    note.textContent = "Ты на ринге. Тренировка подождёт.";
+    return;
+  }
+  const rows = data.training || [];
+  if (!rows.length) {
+    note.textContent =
+      "Учиться не у кого: Тренер берёт новичков, а бойцов отряда у тебя нет.";
+    return;
+  }
+  note.textContent = "Бои против города: опыт идёт, рейтинг — нет.";
+  body.appendChild(trainingList(data));
 }
 
 function openForm(data) {
@@ -3749,7 +4457,11 @@ function openForm(data) {
   data.modes.forEach((mode) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn wide";
+    // Выйти на ринг — главное дело этого экрана, и кнопка у него своя:
+    // голубой с фиолетовым, та же пара, что на шкале опыта и на
+    // выбранном приёме. Ровная заливка акцентом осталась там, где
+    // кнопка служебная
+    btn.className = "btn neon wide";
     btn.textContent = mode.emoji + " Вызвать на " + mode.title;
     btn.disabled = !data.can_fight;
     btn.addEventListener("click", () =>
@@ -3770,10 +4482,49 @@ function myChallenge(challenge) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn secondary wide";
-  btn.textContent = "Отозвать";
+  btn.textContent = "Отозвать";  // отмена — не вход на ринг, цвет ей не нужен
   btn.addEventListener("click", () => fightAction({ action: "cancel" }));
   box.appendChild(btn);
   return box;
+}
+
+/** Кнопка ℹ️ рядом с именем соперника: открывает его карточку.
+ *
+ * Та же кнопка и то же место, куда она ведёт из списка игроков. Перед
+ * боем надо знать, против кого выходишь, а не только как его звать:
+ * уровень в строке не говорит ни об уроне, ни об уворот, ни о том,
+ * чем соперник закрывается.
+ *
+ * Строка боя и строка вызова описывают бойца одинаково — `name`,
+ * `emoji` и класс одной строкой, — а карточке нужен объект, как в
+ * списке игроков. Переклад один на все места, где эта кнопка стоит.
+ */
+function rivalInfo(one) {
+  return cardInfoButton({
+    user_id: one.user_id,
+    nickname: one.name,
+    level: one.level,
+    fclass: { emoji: one.emoji, title: one.fclass },
+    pro: Boolean(one.pro),
+    badge: one.badge || "",
+  });
+}
+
+/** Сам значок ℹ️: кнопка у ника, открывающая карточку этого бойца.
+ *
+ * Один значок на весь город — в списке клуба, в строке вызова, в
+ * списке дома, в семье и за решёткой. Прежде их было два, и
+ * расходились они по мелочам: где-то подпись для диктора, где-то нет.
+ */
+function cardInfoButton(fighter) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "fighter-info";
+  btn.textContent = "ℹ️";
+  btn.title = "Карточка бойца";
+  btn.setAttribute("aria-label", "Карточка бойца " + fighter.nickname);
+  btn.addEventListener("click", () => showFighter(fighter));
+  return btn;
 }
 
 function challengeList(data) {
@@ -3783,27 +4534,74 @@ function challengeList(data) {
   head.textContent = "Кто зовёт драться";
   box.appendChild(head);
   data.challenges.forEach((challenge) => {
-    const card = document.createElement("div");
-    card.className = "fight-card";
-    const line = document.createElement("p");
-    line.className = "fight-line";
-    line.textContent =
-      challenge.mode.emoji + " " + challenge.challenger.emoji + " " +
-      challenge.challenger.name + " [" + challenge.challenger.level + "] — " +
-      challenge.mode.title + (challenge.personal ? ", лично тебе" : "");
-    card.appendChild(line);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn wide";
-    btn.textContent = "Принять вызов";
-    btn.disabled = !data.can_fight;
-    btn.addEventListener("click", () =>
-      fightAction({ action: "join", challenge_id: challenge.id })
-    );
-    card.appendChild(btn);
-    box.appendChild(card);
+    box.appendChild(fightCall(challenge, data));
   });
   return box;
+}
+
+/** Список тренировок: Тренер и свои бойцы одной полкой.
+ *
+ * Карточка в ней та же, что у живой заявки: это тот же выход на ринг,
+ * и описывать его вторым способом значило бы делать из тренировки
+ * другое дело, чем бой.
+ */
+function trainingList(data) {
+  const box = document.createElement("div");
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "С кем поработать";
+  box.appendChild(head);
+  (data.training || []).forEach((challenge) => {
+    box.appendChild(fightCall(challenge, data));
+  });
+  return box;
+}
+
+/** Карточка одного вызова: строка с соперником, подпись и кнопка. */
+function fightCall(challenge, data) {
+  const card = document.createElement("div");
+  card.className = "fight-card";
+  const line = document.createElement("p");
+  line.className = "fight-line";
+  const said = document.createElement("span");
+  said.textContent =
+    challenge.mode.emoji + " " + challenge.challenger.emoji + " " +
+    challenge.challenger.name + " [" + challenge.challenger.level + "]";
+  // Значок — сразу за уровнем, как в списке клуба и в доме: имя,
+  // уровень, карточка. Режим боя идёт за ним: это про бой, а не про
+  // того, кто зовёт, и между ником и его карточкой ему не место
+  line.append(said, rivalInfo(challenge.challenger));
+  const mode = document.createElement("span");
+  mode.className = "fight-mode";
+  mode.textContent = "— " + challenge.mode.title
+    + (challenge.personal ? ", лично тебе" : "");
+  line.appendChild(mode);
+  card.appendChild(line);
+  // У заявки Тренера есть подпись: свободен — про отражение, занято —
+  // почему сейчас нельзя. Без неё совпадение класса с твоим читалось
+  // бы как ошибка, а исчезающая строка — как сбой
+  if (challenge.npc && challenge.note) {
+    const note = document.createElement("p");
+    note.className = "fight-note";
+    note.textContent = challenge.note;
+    card.appendChild(note);
+  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn neon wide";
+  btn.textContent = "Принять вызов";
+  btn.disabled = !data.can_fight || (challenge.npc && !challenge.open);
+  btn.addEventListener("click", () =>
+    fightAction(
+      challenge.spar
+        ? { action: "spar", npc: challenge.spar }
+        : challenge.npc
+          ? { action: "lesson" }
+          : { action: "join", challenge_id: challenge.id }
+    )
+  );
+  card.appendChild(btn);
+  return card;
 }
 
 function fightBar(fighter) {
@@ -3822,7 +4620,13 @@ function fighterSide(fighter) {
   box.className = "fight-side" + (fighter.you ? " you" : "");
   const name = document.createElement("p");
   name.className = "fight-name";
-  name.textContent = fighter.emoji + " " + fighter.name + " [" + fighter.level + "]";
+  const said = document.createElement("span");
+  said.textContent = fighter.emoji + " " + fighter.name + " [" + fighter.level + "]";
+  name.appendChild(said);
+  // Карточка нужна про обоих: и про соперника, и про себя. Своя
+  // лежит и на вкладке бойца, но уходить с табло посреди боя, чтобы
+  // посмотреть, чем ты закрываешься, — не дело
+  name.appendChild(rivalInfo(fighter));
   const hp = document.createElement("p");
   hp.className = "fight-hp";
   hp.textContent = fighter.hp + "/" + fighter.max_hp;
@@ -4125,7 +4929,7 @@ function turnForm(data) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "turn-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "Вперёд!";
   go.disabled = !draftReady(hands);
   go.addEventListener("click", () => {
@@ -4133,7 +4937,7 @@ function turnForm(data) {
     turnDraft = { attacks: {}, block: null };
     fightAction(move);
   });
-  box.appendChild(go);
+  box.appendChild(autoRow(go, data.duel, fightAction));
   return box;
 }
 
@@ -4144,11 +4948,14 @@ function duelPanel(data) {
 
   const head = document.createElement("p");
   head.className = "fight-round";
+  // Над сценой — только номер размена. Раунды и удары в них считает
+  // ветка: там бой идёт сообщениями, и по ним надо понимать, где он.
+  // На экране бой виден целиком, и три числа в шапке объясняли не бой,
+  // а устройство счётчика
   head.textContent = duel.finished
     ? "🔔 Бой окончен"
     : duel.started
-      ? "🔔 Раунд " + duel.round + " из " + duel.rounds +
-        ", удар " + duel.turn + " из " + duel.turns_per_round
+      ? "🔔 Ход " + duel.number
       : "🥊 Бойцы сошлись. Гонга ещё не было";
   box.appendChild(head);
 
@@ -4163,7 +4970,16 @@ function duelPanel(data) {
     }
     board.appendChild(fighterSide(fighter));
   });
-  box.appendChild(board);
+
+  // Кулачный бой идёт сценой, остальные режимы — табло. Табло никуда
+  // не делось: оно же откат, если графика не приехала
+  const code = duel.mode ? duel.mode.code : null;
+  if (duel.started && SCENE_MODES.indexOf(code) >= 0) {
+    box.appendChild(fightSceneBox(data, board));
+  } else {
+    fightShowStop();
+    box.appendChild(board);
+  }
 
   if (duel.finished) {
     box.appendChild(finishCard(duel));
@@ -4187,6 +5003,302 @@ function duelPanel(data) {
   return box;
 }
 
+// ---------- сцена кулачного боя ----------
+
+// Показ живёт вне панели: панель пересобирается на каждом опросе, а
+// сцена не должна из-за этого начинаться заново
+var fightShow = null;
+
+// Сцена пока нарисована только для кулаков. Остальные режимы остаются
+// на табло, и это не заглушка: у ножа и биты своя анимация, своих
+// атласов для них нет
+const SCENE_MODES = ["fist"];
+
+/** Идёт ли сейчас сцена, которой есть что доиграть.
+ *
+ * Опрос приходит каждые пару секунд и приносит БУДУЩЕЕ: здоровье,
+ * энергию и итог боя после удара, который на экране ещё не случился.
+ * Выложить это сразу значит рассказать конец раньше самого боя — а
+ * бой для того и рисуют, чтобы на него смотреть.
+ */
+function scenePlaying() {
+  return Boolean(
+    fightShow && fightShow.stage && fightShow.box && fightShow.box.isConnected
+      && !fightShow.stage.done()
+  );
+}
+
+function fightShowStop() {
+  if (!fightShow) return;
+  if (fightShow.frame) cancelAnimationFrame(fightShow.frame);
+  fightShow = null;
+}
+
+// Свой боец всегда слева — так просил владелец. Зрителю слева тот, кто
+// вызвал: иначе одна и та же пара выглядела бы по-разному у разных
+// зрителей
+function fightSides(duel) {
+  const sides = (duel.fighters || []).slice(0, 2);
+  if (sides.length === 2 && sides[1].you) {
+    return [sides[1], sides[0]];
+  }
+  return sides;
+}
+
+function fightShowTick(now) {
+  const show = fightShow;
+  if (!show) return;
+  // Панель могли закрыть или сменить вкладку. Рисовать в отцепленное
+  // полотно некому, а кадры при этом считаются каждые 16 миллисекунд
+  if (show.box && !show.box.isConnected) {
+    fightShowStop();
+    return;
+  }
+  // Первый кадр задаёт отсчёт: иначе сцена стартовала бы с большого
+  // времени и всё расписание оказалось бы в прошлом
+  if (show.started === null) show.started = now;
+  show.stage.at(now - show.started + show.skip);
+  try {
+    drawStage(show.ctx, show.stage, show.assets, show.scene);
+  } catch (error) {
+    // Падать на кадре нельзя: лучше вернуть табло, чем замерший canvas
+    fightShowFail(show, error);
+    return;
+  }
+  // Доиграли всё, что было расставлено, а опрос ждал — выкладываем:
+  // итог боя, энергия и кнопки следующего хода появляются ровно
+  // тогда, когда их уже видно на сцене
+  if (fightAwaits && show.stage.done() && fightsData) {
+    fightAwaits = false;
+    renderFights(fightsData);
+  }
+  show.frame = requestAnimationFrame(fightShowTick);
+}
+
+function fightShowFail(show, error) {
+  console.warn("сцена боя не поднялась, возвращаем табло", error);
+  if (show.box && show.fallback && show.box.parentNode) {
+    show.box.parentNode.replaceChild(show.fallback, show.box);
+  }
+  fightShowStop();
+  // Сцены больше нет — ждать нечего: отложенный ответ выкладываем
+  // сразу, иначе бой замрёт на последнем, что успели нарисовать
+  if (fightAwaits && fightsData) {
+    fightAwaits = false;
+    renderFights(fightsData);
+  }
+}
+
+// Прелоадер: пока едет графика участников, человек видит прогресс, а
+// не пустую сцену. Открываем по готовности критического пути
+function fightShowOpen(show) {
+  const veil = show.veil;
+  const bar = show.bar;
+  let alive = true;
+  const watch = setInterval(() => {
+    if (!alive) return;
+    bar.style.width = Math.round(show.assets.progress() * 100) + "%";
+  }, 80);
+
+  return show.assets
+    .prepare()
+    .then(() => {
+      clearInterval(watch);
+      alive = false;
+      bar.style.width = "100%";
+      veil.classList.add("gone");
+      // Увороты догружаются при уже открытой сцене: первый уворот
+      // случается не на первом ходу
+      show.assets.finish().catch((error) => {
+        console.warn("увороты догрузить не удалось", error);
+      });
+      show.frame = requestAnimationFrame(fightShowTick);
+    })
+    .catch((error) => {
+      clearInterval(watch);
+      alive = false;
+      fightShowFail(show, error);
+    });
+}
+
+// Новые ходы из опроса — в очередь, очередь — в раскадровку
+function fightShowFeed(duel) {
+  const show = fightShow;
+  if (!show) return;
+  const turns = duel.log || [];
+  for (let i = 0; i < turns.length; i += 1) {
+    show.queue.push(turns[i]);
+  }
+  // Раскадровки может ещё не быть: манифесты едут, а опрос уже принёс
+  // следующий ход. В очередь он уже лёг, а разбирать очередь некому —
+  // разберём, когда раскадровка появится. Опустошить её сейчас значило
+  // бы потерять этот ход: второй раз очередь его не примет
+  if (!show.stage) return;
+
+  // Сперва подкладываем ход, и только потом сверяемся с опросом.
+  // Порядок решает всё: опрос приносит здоровье ПОСЛЕ всего хода, с
+  // обоими ударами. Пока он шёл первым, раскадровке в этот миг было
+  // нечего доигрывать, она число принимала — и урон от ответного
+  // удара выскакивал до того, как тот начался, а потом показывался
+  // второй раз, уже своей анимацией. Накормленная ходом раскадровка
+  // знает, что ей есть что играть, и будущее отвергает сама
+  const fresh = show.queue.drain();
+  if (fresh.length) {
+    show.stage.feed(fresh);
+  }
+
+  // Здоровье из опроса. Лечение случается между разменами, в момент
+  // нажатия, и ударом не объясняется: без этой сверки полоса остаётся
+  // той, какой её оставил последний удар. Раскадровка принимает число
+  // только когда ей нечего доигрывать
+  fightSides(duel).forEach((fighter, index) => {
+    show.stage.sync(index ? "right" : "left", fighter.hp);
+  });
+}
+
+function fightSceneBox(data, fallback) {
+  const duel = data.duel;
+
+  // Опрос приходит каждые пару секунд, и панель собирается заново. Если
+  // сцена уже идёт и это тот же бой — отдаём её как есть, только
+  // подкладываем новые ходы. Иначе бой начинался бы с первого удара
+  // каждые две секунды
+  if (fightShow && fightShow.duelId === duel.id) {
+    fightShow.fallback = fallback;
+    fightShowFeed(duel);
+    return fightShow.box;
+  }
+
+  const box = document.createElement("div");
+  box.className = "fight-scene";
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "fight-canvas";
+  box.appendChild(canvas);
+
+  const veil = document.createElement("div");
+  veil.className = "fight-veil";
+  const word = document.createElement("p");
+  word.className = "fight-veil-word";
+  word.textContent = "Бойцы выходят…";
+  veil.appendChild(word);
+  const track = document.createElement("div");
+  track.className = "fight-veil-track";
+  const bar = document.createElement("div");
+  bar.className = "fight-veil-bar";
+  track.appendChild(bar);
+  veil.appendChild(track);
+  box.appendChild(veil);
+
+  const sides = fightSides(duel);
+  const lines = [];
+  for (let i = 0; i < sides.length; i += 1) {
+    if (!sides[i].art_line) {
+      // Без имени папки образов грузить нечего. Это не повод падать:
+      // старое табло на месте
+      return fallback;
+    }
+    if (lines.indexOf(sides[i].art_line) < 0) lines.push(sides[i].art_line);
+  }
+
+  const assets = fightAssets({ base: document.body.dataset.combat || "" });
+  // Человек попросил систему не анимировать — уважаем: позы остаются,
+  // плавность и покачивание уходят
+  const calm = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+
+  fightShowStop();
+  const show = {
+    duelId: duel.id,
+    box: box,
+    fallback: fallback,
+    canvas: canvas,
+    ctx: null,
+    veil: veil,
+    bar: bar,
+    assets: assets,
+    scene: null,
+    queue: fightQueue().reset(duel.id),
+    stage: null,
+    started: null,
+    skip: null,
+    frame: null,
+  };
+  fightShow = show;
+
+  assets
+    .open(lines)
+    .then((scene) => {
+      if (fightShow !== show) return null;
+      show.scene = scene;
+      const ratio = Math.min(
+        window.devicePixelRatio || 1,
+        scene.rendering.maximumDevicePixelRatio,
+      );
+      canvas.width = scene.logicalSize.width * ratio;
+      canvas.height = scene.logicalSize.height * ratio;
+      canvas.style.aspectRatio =
+        scene.logicalSize.width + " / " + scene.logicalSize.height;
+      show.ctx = canvas.getContext("2d");
+      // Рисуем в логических единицах сцены: все числа в манифестах и
+      // фоне заданы в них, и пересчитывать их в пиксели устройства
+      // в каждом кадре значило бы развести два набора координат
+      show.ctx.scale(ratio, ratio);
+      show.stage = fightStage({
+        timing: fightTimings(assets, lines[0]),
+        calm: calm,
+      });
+      show.stage.cast(
+        fightCastOf(sides[0], "left"),
+        fightCastOf(sides[1], "right"),
+      );
+      fightShowFeed(duel);
+      // Сколько уже случилось до открытия сцены. Панель могли открыть
+      // на десятом ходу: проигрывать весь бой заново нечестно, это
+      // живая сцена, а не запись, — такое досматриваем мгновенно.
+      //
+      // Считаем ровно здесь, а не при первом ходе с событиями. Гонг
+      // звенит, когда журнал ещё пуст: сцена открывается с нулём, и
+      // первый размен приходит уже ПОСЛЕ неё — он живой и его надо
+      // показать. Пока это решалось при первом же ходе, он и уезжал в
+      // «уже случившееся», то есть первый удар боя не показывался
+      // никогда
+      show.skip = show.stage.length();
+      return fightShowOpen(show);
+    })
+    .catch((error) => {
+      if (fightShow === show) fightShowFail(show, error);
+    });
+
+  return box;
+}
+
+// Тайминги берём у манифеста того, кто слева: наборы нарезаны одной
+// длительностью, и держать два расписания незачем
+function fightTimings(assets, line) {
+  const names = [
+    "approach", "attack", "contact", "hitReaction", "breakHold",
+    "dodge", "retreat", "counterRetreat", "ko", "swayPeriod",
+  ];
+  const out = {};
+  for (let i = 0; i < names.length; i += 1) {
+    out[names[i]] = assets.timing(line, names[i]);
+  }
+  return out;
+}
+
+function fightCastOf(fighter, side) {
+  return {
+    id: fighter.user_id,
+    name: fighter.name,
+    line: fighter.art_line,
+    hp: fighter.hp,
+    maxHp: fighter.max_hp,
+    side: side,
+  };
+}
+
 function standoff(duel) {
   // Гонг даёт тот, кто звал: соперник вышел, и его надо разглядеть до
   // первого удара. Второй в это время ждёт и может уйти.
@@ -4201,7 +5313,7 @@ function standoff(duel) {
   if (duel.yours_to_start) {
     const go = document.createElement("button");
     go.type = "button";
-    go.className = "btn wide";
+    go.className = "btn neon wide";
     go.textContent = "🥊 Выйти на ринг";
     go.addEventListener("click", () => fightAction({ action: "go" }));
     box.appendChild(go);
@@ -4230,7 +5342,7 @@ function finishCard(duel) {
   });
   const close = document.createElement("button");
   close.type = "button";
-  close.className = "btn wide";
+  close.className = "btn neon wide";
   close.textContent = "Завершить бой";
   close.addEventListener("click", () => fightAction({ action: "done" }));
   box.appendChild(close);
@@ -4271,15 +5383,25 @@ function judgeLines(turn, into, newestFirst) {
 }
 
 function fightLog(duel) {
-  // Слова судьи сплошным текстом, свежее сверху. Раундов не считаем: в
-  // ветке их держит заголовок сообщения, а здесь лента и так короткая.
+  // Слова судьи сплошным текстом, по порядку боя: сверху первый удар,
+  // внизу последний, под ним — конец боя. Порядок один на всю длину —
+  // и между разменами, и внутри размена. Прежде размены шли от нового
+  // к старому, а строки внутри одного в прямом порядке, и лента
+  // читалась то вниз, то вверх.
+  //
+  // Лента стоит под сценой, и читают её, досмотрев бой: сверху вниз,
+  // как он и шёл. Свежее сверху нужно там, где за лентой следят на
+  // ходу, — в рейде на десять бойцов; здесь бойца двое, и лента
+  // короткая.
+  //
+  // Раундов не считаем: в ветке их держит заголовок сообщения.
   const box = document.createElement("div");
   box.className = "fight-log";
   const head = document.createElement("h2");
   head.className = "shelf-head";
   head.textContent = "Ход боя";
   box.appendChild(head);
-  duel.log.slice().reverse().forEach((turn) => judgeLines(turn, box));
+  duel.log.forEach((turn) => judgeLines(turn, box));
   return box;
 }
 
@@ -4322,7 +5444,7 @@ function startWatchingRaid() {
   loadRaid();
   armRaidPoll(RAID_POLL_LIVE);
   // Часы тикают чаще, чем ходит опрос: секунда на экране должна быть секундой
-  if (!raidClock) raidClock = setInterval(paintClocks, 1000);
+  if (!raidClock) raidClock = setInterval(paintClocks, 250);
 }
 
 function armRaidPoll(rate) {
@@ -4369,18 +5491,28 @@ function clockText(seconds) {
 function paintClocks() {
   // Срок сбора приезжает с сервера один раз на опрос, а рисуем мы его каждую
   // секунду: до чего осталось, считаем по часам телефона от того ответа.
-  document.querySelectorAll(".raid-clock").forEach((node) => {
+  //
+  // Часы одни на все сборы — и в подвал, и в групповой бой: считают они
+  // одно и то же, а разнятся одним словом, и слово лежит в самой строке
+  document.querySelectorAll(".lobby-clock").forEach((node) => {
     const until = Number(node.dataset.until || 0);
-    const left = Math.max(0, Math.round((until - Date.now()) / 1000));
-    node.textContent = "⏳ Выходим через " + clockText(left);
+    const left = leftBy(until);
+    node.textContent = (node.dataset.word || "⏳ Через ") + clockText(left);
+    // Полоса под часами, если она есть: тот же остаток, но видно его
+    // не читая — сколько прошло и сколько ещё стоять
+    const bar = node.parentNode
+      && node.parentNode.querySelector(".lobby-fill");
+    if (bar) bar.style.width = barWidth(left, Number(node.dataset.whole || 0));
   });
 }
 
-function lobbyClock(lobby) {
+function lobbyClock(lobby, word) {
   const line = document.createElement("p");
-  line.className = "fight-row-note raid-clock";
+  line.className = "fight-row-note lobby-clock";
+  const said = word || "⏳ Выходим через ";
   line.dataset.until = String(Date.now() + (lobby.seconds_left || 0) * 1000);
-  line.textContent = "⏳ Выходим через " + clockText(lobby.seconds_left || 0);
+  line.dataset.word = said;
+  line.textContent = said + clockText(lobby.seconds_left || 0);
   return line;
 }
 
@@ -4697,7 +5829,7 @@ function raidOpenForm(data) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.id = "raid-open";
-  btn.className = "btn wide";
+  btn.className = "btn neon wide";
   btn.textContent = "🩸 Собрать отряд";
   btn.disabled = !data.can_fight || !gate.open || gate.won;
   btn.addEventListener("click", () =>
@@ -4742,7 +5874,7 @@ function raidLobby(lobby, mine) {
 
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = mine ? "btn secondary wide" : "btn wide";
+  btn.className = mine ? "btn secondary wide" : "btn neon wide";
   btn.textContent = mine ? "Выйти из отряда" : "🩸 В отряд";
   btn.addEventListener("click", () => {
     if (mine) {
@@ -5087,7 +6219,7 @@ function raidTurnForm(data) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "raid-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "Вперёд!";
   go.disabled = !raidReady(hands);
   go.addEventListener("click", () => {
@@ -5095,7 +6227,7 @@ function raidTurnForm(data) {
     raidDraft = { attacks: {}, block: null };
     raidAction(move);
   });
-  box.appendChild(go);
+  box.appendChild(autoRow(go, data.raid, raidAction));
 
   // Разбор повадок — под кнопками и свёрнутый. Он длинный, а место над
   // кнопками занято тем, ради чего сюда смотрят: шкалами и советом.
@@ -5126,7 +6258,7 @@ function raidFinish(raid) {
   });
   const close = document.createElement("button");
   close.type = "button";
-  close.className = "btn wide";
+  close.className = "btn neon wide";
   close.textContent = "Завершить рейд";
   close.addEventListener("click", () => raidAction({ action: "done" }));
   box.appendChild(close);
@@ -5165,6 +6297,9 @@ function startWatchingBattle() {
   if (battleTimer) return;
   loadBattle();
   battleTimer = setInterval(loadBattle, 2000);
+  // Часы тикают чаще, чем ходит опрос: секунда на экране должна быть
+  // секундой. Часы те же, что у сбора в подвал
+  if (!raidClock) raidClock = setInterval(paintClocks, 250);
 }
 
 function stopWatchingBattle() {
@@ -5227,6 +6362,12 @@ function renderBattle(data) {
   if (data.battle && data.battle.finished && !battleWasOver) catchUp();
   battleWasOver = Boolean(data.battle && data.battle.finished);
   battleData = data;
+  // Часы сбора помним по его номеру: сбор ушёл — и память о нём не нужна
+  const live = [data.lobby].concat(data.lobbies || []).filter(Boolean);
+  const ids = live.map((one) => String(one.id));
+  Object.keys(battleClocks).forEach((id) => {
+    if (!ids.includes(id)) delete battleClocks[id];
+  });
   const body = el("battle-body");
   body.textContent = "";
   if (data.battle) {
@@ -5239,8 +6380,11 @@ function renderBattle(data) {
     el("battle-note").textContent = data.can_fight
       ? "Собери состав или влезь в чужой."
       : "Здоровье не то — сначала отдышись.";
-    body.appendChild(battleOpenForm(data));
+    // Чужие сборы — над кнопкой: влезть в готовый состав быстрее, чем
+    // собрать свой, и то, что уже ждёт гонга, не должно лежать под
+    // формой на пять вопросов
     data.lobbies.forEach((lobby) => body.appendChild(battleLobby(lobby, false)));
+    body.appendChild(battleOpenBlock(data));
   }
 }
 
@@ -5256,6 +6400,34 @@ const battleForm = {
   wait: 5,
 };
 
+/** Открыта ли форма сбора. Пока закрыта — на экране одна кнопка.
+ *
+ * Форма на пять вопросов стояла развёрнутой всегда и занимала экран
+ * целиком, а чужие сборы лежали под ней. Между тем собирают свой бой
+ * реже, чем влезают в чужой: сначала кнопка, форма — по нажатию.
+ */
+let battleFormOpen = false;
+
+/** Свой сбор: кнопка «Создать бой», а под ней — форма, если открыта. */
+function battleOpenBlock(data) {
+  const box = document.createElement("div");
+  box.className = "fight-open";
+
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "btn neon wide" + (battleFormOpen ? " secondary" : "");
+  open.textContent = battleFormOpen ? "Свернуть" : "➕ Создать бой";
+  open.disabled = !data.can_fight && !battleFormOpen;
+  open.addEventListener("click", () => {
+    battleFormOpen = !battleFormOpen;
+    renderBattle(battleData);
+  });
+  box.appendChild(open);
+
+  if (battleFormOpen) box.appendChild(battleOpenForm(data));
+  return box;
+}
+
 /** Форма сбора: четыре вопроса и одна кнопка.
 
     Раньше тут стояли четыре готовые кнопки — «командный на 2», «на 5»
@@ -5263,7 +6435,7 @@ const battleForm = {
     игрока: оружие, уровни и срок сбора. Теперь спрашиваем. */
 function battleOpenForm(data) {
   const box = document.createElement("div");
-  box.className = "fight-open";
+  box.className = "fight-form";
 
   const line = document.createElement("p");
   line.className = "fight-line";
@@ -5312,7 +6484,7 @@ function battleOpenForm(data) {
 
   const go = document.createElement("button");
   go.type = "button";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "⚔️ Собрать состав";
   go.disabled = !data.can_fight;
   go.addEventListener("click", () => battleAction({
@@ -5357,38 +6529,197 @@ function battleLobby(lobby, mine) {
   head.textContent =
     lobby.emoji + " " + lobby.kind_title + " " + lobby.mode.emoji + " — " +
     lobby.total + "/" + lobby.capacity +
-    " · уровни " + lobby.min_level + "–" + lobby.max_level +
-    " · сбор " + lobby.wait_text;
+    " · уровни " + lobby.min_level + "–" + lobby.max_level;
   box.appendChild(head);
 
+  // Часы до гонга с полосой: сбор ждёт ровно столько, сколько назначил
+  // созвавший, и ждать вслепую нечестно — по ним и решают, успеешь ли
+  box.appendChild(lobbyCountdown(lobby));
+
+  // Командный бой — два столбца, по стороне в каждом: так видно, куда
+  // тебя зовут и кого там уже набрали. Сплошной строкой стороны
+  // читались одна за другой, и выбирать приходилось по надписи кнопки
+  const sides = document.createElement("div");
+  sides.className = "lineup" + (lobby.kind === "team" ? "" : " single");
   lobby.teams.forEach((team) => {
-    const row = document.createElement("p");
-    row.className = "fight-row-note";
-    const names = team.members.map((one) => one.name).join(", ");
-    row.textContent =
-      (lobby.kind === "team" ? team.title + ": " : "") + (names || "пусто");
-    box.appendChild(row);
-    if (mine || lobby.joined) return;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn wide";
-    btn.textContent = lobby.kind === "team" ? "В " + team.title : "⚔️ В бой";
-    btn.disabled = team.free <= 0;
-    btn.addEventListener("click", () =>
-      battleAction({ action: "join", lobby_id: lobby.id, team: team.team })
-    );
-    box.appendChild(btn);
+    sides.appendChild(lineupSide(lobby, team, mine));
   });
+  box.appendChild(sides);
 
   if (mine || lobby.joined) {
-    const out = document.createElement("button");
-    out.type = "button";
-    out.className = "btn secondary wide";
-    out.textContent = "Выйти из состава";
-    out.addEventListener("click", () => battleAction({ action: "leave" }));
-    box.appendChild(out);
+    box.appendChild(
+      button("Выйти из состава", {
+        secondary: true,
+        onClick: () => battleAction({ action: "leave" }),
+      })
+    );
   }
   return box;
+}
+
+/** Столбец стороны: кто в ней стоит и кнопка «В команду» под списком. */
+function lineupSide(lobby, team, mine) {
+  const col = document.createElement("section");
+  // Цвет стороны приглушённый: он подсказывает, где чьё, а не кричит
+  col.className = "lineup-side " + (team.team ? "blue" : "red");
+
+  const head = document.createElement("p");
+  head.className = "lineup-head";
+  head.textContent = lobby.kind === "team"
+    ? team.title + " · " + (lobby.size - team.free) + "/" + lobby.size
+    : "Записались · " + lobby.total + "/" + lobby.size;
+  col.appendChild(head);
+
+  const rows = document.createElement("div");
+  rows.className = "lineup-rows";
+  team.members.forEach((one) => {
+    const own = one.user_id === viewerId();
+    rows.appendChild(lineupRow(one, false));
+    // Боец отряда стоит строкой под хозяином: в бою он дерётся
+    // наравне с человеком и место на стороне занимает своё. В своей
+    // строке у него крестик — пока гонга нет, хозяин переигрывает
+    // свой столбец, и место бойца освобождает у себя же
+    (one.squad || []).forEach((npc) => {
+      rows.appendChild(lineupRow(npc, true, own ? "bench" : null));
+    });
+  });
+  // Кого хозяин не взял — строкой ниже и с плюсом. Скамейка приезжает
+  // только со своим сбором, и только пока на стороне есть место
+  if (mine || lobby.joined) {
+    (lobby.bench || []).forEach((npc) => {
+      if (npc.owner_id !== viewerId()) return;
+      if (mySide(lobby) !== team.team) return;
+      rows.appendChild(lineupRow(npc, true, team.free > 0 ? "take" : "full"));
+    });
+  }
+  if (!team.members.length) {
+    const empty = document.createElement("p");
+    empty.className = "lineup-empty";
+    empty.textContent = "пусто";
+    rows.appendChild(empty);
+  }
+  col.appendChild(rows);
+
+  if (!(mine || lobby.joined)) {
+    col.appendChild(
+      button(lobby.kind === "team" ? "В команду" : "⚔️ В бой", {
+        neon: true,
+        disabled: team.free <= 0,
+        hint: "На этой стороне мест больше нет.",
+        onClick: () =>
+          battleAction({ action: "join", lobby_id: lobby.id, team: team.team }),
+      })
+    );
+  }
+  return col;
+}
+
+/** Чей это экран. Номер приезжает с карточкой, и до неё состава нет. */
+function viewerId() {
+  return (cardData && cardData.user_id) || 0;
+}
+
+/** На какой стороне стоит смотрящий: по ней и решают, где его скамейка. */
+function mySide(lobby) {
+  const me = viewerId();
+  const found = (lobby.teams || []).find(
+    (team) => (team.members || []).some((one) => one.user_id === me)
+  );
+  return found ? found.team : null;
+}
+
+/** Строка состава: кто это, какого уровня и его карточка под значком.
+ *
+ * `act` — что с этой строкой делает хозяин: `bench` увести бойца
+ * домой, `take` позвать обратно, `full` позвать некуда. Кнопка стоит
+ * только у своих бойцов: чужим составом не распоряжаются.
+ */
+function lineupRow(one, npc, act) {
+  const row = document.createElement("p");
+  // Не `npc`: это имя в аппе уже занято — им зовётся нарисованный
+  // бармен, и он `position: absolute`. Строка состава его правила
+  // подхватывала и уезжала из столбца совсем: место на стороне
+  // считалось, а имени в списке не было
+  row.className = "lineup-row" + (npc ? " hired" : "")
+    + (act === "take" || act === "full" ? " benched" : "");
+  const said = document.createElement("span");
+  said.className = "lineup-name";
+  said.textContent =
+    (one.emoji ? one.emoji + " " : "") + one.name
+    + (one.level ? " [" + one.level + "]" : "");
+  row.appendChild(said);
+  row.appendChild(rivalInfo(one));
+  if (act) row.appendChild(lineupHand(one, act));
+  return row;
+}
+
+/** Крестик или плюс у своего бойца: увести домой или позвать обратно. */
+function lineupHand(one, act) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lineup-hand" + (act === "bench" ? " off" : "");
+  btn.textContent = act === "bench" ? "✕" : "＋";
+  btn.title = act === "bench" ? "Оставить дома" : "Взять в бой";
+  if (act === "full") {
+    btn.disabled = true;
+    btn.title = "На этой стороне мест больше нет";
+    return btn;
+  }
+  btn.addEventListener("click", () => battleAction({
+    action: act === "bench" ? "bench" : "take",
+    npc: one.user_id,
+  }));
+  return btn;
+}
+
+/** Обратный отсчёт до гонга: часы и полоса под ними.
+ *
+ * Часы тикают сами, от своего мига: сервер говорит, сколько осталось,
+ * когда сбор впервые увидели, — дальше страница считает по часам
+ * телефона и не ждёт ответа. Поэтому секунда на экране — это секунда, а
+ * не «раз в два опроса».
+ */
+function lobbyCountdown(lobby) {
+  const box = document.createElement("div");
+  box.className = "lobby-wait";
+  const line = document.createElement("p");
+  line.className = "fight-row-note lobby-clock";
+  const until = battleDeadline(lobby);
+  line.dataset.until = String(until);
+  line.dataset.word = "⏳ До начала: ";
+  line.dataset.whole = String(Math.max(1, lobby.wait || 1));
+  line.textContent = "⏳ До начала: " + clockText(leftBy(until));
+  const bar = document.createElement("div");
+  bar.className = "lobby-bar";
+  const fill = document.createElement("div");
+  fill.className = "lobby-fill";
+  fill.style.width = barWidth(leftBy(until), lobby.wait);
+  bar.appendChild(fill);
+  box.append(line, bar);
+  return box;
+}
+
+// Когда этому сбору выходить. Считается один раз — в тот миг, когда
+// сбор впервые попался на глаза, — и дальше не трогается: иначе часы
+// дёргались бы на каждом ответе сервера
+const battleClocks = {};
+
+function battleDeadline(lobby) {
+  const known = battleClocks[lobby.id];
+  if (known) return known;
+  const left = lobby.seconds_left === undefined ? lobby.wait : lobby.seconds_left;
+  const until = Date.now() + Math.max(0, left) * 1000;
+  battleClocks[lobby.id] = until;
+  return until;
+}
+
+function leftBy(until) {
+  return Math.max(0, Math.round((until - Date.now()) / 1000));
+}
+
+function barWidth(left, whole) {
+  const full = Math.max(1, whole || 1);
+  return (Math.max(0, Math.min(1, left / full)) * 100).toFixed(1) + "%";
 }
 
 function battlePanel(data) {
@@ -5538,7 +6869,7 @@ function battleTurnForm(data) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "battle-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "Вперёд!";
   go.disabled = !battleReady(hands);
   go.addEventListener("click", () => {
@@ -5550,7 +6881,7 @@ function battleTurnForm(data) {
     battleDraft = { attacks: {}, block: null };
     battleAction(move);
   });
-  box.appendChild(go);
+  box.appendChild(autoRow(go, data.battle, battleAction));
   return box;
 }
 
@@ -5575,7 +6906,7 @@ function battleFinish(battle) {
   });
   const close = document.createElement("button");
   close.type = "button";
-  close.className = "btn wide";
+  close.className = "btn neon wide";
   close.textContent = "Завершить бой";
   close.addEventListener("click", () => battleAction({ action: "done" }));
   box.appendChild(close);
@@ -5589,7 +6920,10 @@ function battleLog(battle) {
   head.className = "shelf-head";
   head.textContent = "Ход боя";
   box.appendChild(head);
-  battle.log.slice().reverse().forEach((turn) => judgeLines(turn, box));
+  // Сверху вниз, как в дуэли: лента читается в ту же сторону, в какую
+  // шёл бой. Прежде размены шли от нового к старому, а строки внутри
+  // размена — в прямом порядке, и лента читалась то вниз, то вверх
+  battle.log.forEach((turn) => judgeLines(turn, box));
   return box;
 }
 
@@ -5710,6 +7044,8 @@ function renderHistory(data) {
   // к себе хотят до того, как долистают чужие бои до конца
   el("stats-mine").classList.toggle("hidden", !statsWho);
 
+  renderStatsSum(data, people, raids);
+
   const body = el("stats-body");
   body.textContent = "";
   data.days.forEach((day) => {
@@ -5719,6 +7055,68 @@ function renderHistory(data) {
     body.appendChild(head);
     day.fights.forEach((fight) => body.appendChild(fightRow(fight)));
   });
+}
+
+/** Плитка сводки: число крупно, подпись под ним. */
+function tile(value, label, mark) {
+  const box = document.createElement("div");
+  box.className = "tile" + (mark ? " tile-" + mark : "");
+  const big = document.createElement("span");
+  big.className = "tile-value";
+  big.textContent = num(value);
+  const small = document.createElement("span");
+  small.className = "tile-label";
+  small.textContent = label;
+  box.append(big, small);
+  return box;
+}
+
+/** Ключевые числа и доли исходов. Только то, что прислал сервер.
+ *
+ * Полоса здесь одна и показывает ровно то, из чего сложен счёт:
+ * победы, поражения, ничьи. Рисовать по трём числам графики за месяц
+ * было бы красиво и неправдой — таких данных сервер не присылает.
+ */
+function renderStatsSum(data, people, raids) {
+  const box = el("stats-sum");
+  box.textContent = "";
+  box.classList.toggle("hidden", !data.total);
+  if (!data.total) return;
+
+  const counts = data.counts;
+  box.appendChild(tile(people, plural(people, "бой", "боя", "боёв")));
+  box.appendChild(tile(counts.win, "побед", "win"));
+  box.appendChild(tile(counts.loss, "поражений", "loss"));
+  box.appendChild(tile(counts.draw, "ничьих", "draw"));
+  // Доли встают ровно под своими числами: в ряду всегда три плитки,
+  // и четвёртая с пятой ложатся во второй столбец и в третий — под
+  // «побед» и «поражений». Считаем от боёв с людьми: рейды в счёт
+  // побед и поражений не идут
+  if (people) {
+    box.appendChild(shareTile(counts.win, people, "% побед", "win"));
+    box.appendChild(shareTile(counts.loss, people, "% поражений", "loss"));
+  }
+  // Рейды — отдельной плиткой и только если они были: ноль из нуля
+  // ничего не говорит, а место занимает
+  if (raids.total) {
+    box.appendChild(
+      tile(raids.wins, "рейдов из " + num(raids.total), "raid")
+    );
+  }
+
+}
+
+/** Плитка доли: то же, что и обычная, но число в процентах.
+ *
+ * Проценты целые. Десятая доля процента в счёте из полутора десятков
+ * боёв — это не точность, а шум: она меняется от каждого боя и читать
+ * её всё равно никто не будет.
+ */
+function shareTile(value, total, label, mark) {
+  const box = tile(0, label, mark);
+  box.querySelector(".tile-value").textContent =
+    Math.round((value / total) * 100) + "%";
+  return box;
 }
 
 function prettyDay(date) {
@@ -5756,21 +7154,39 @@ function fightRow(fight) {
   return row;
 }
 
+/** Заголовок открытого боя со стрелкой назад.
+ *
+ * Стрелка стоит в самой строке заголовка, а не отдельной широкой
+ * кнопкой над ней: кнопка во всю ширину занимала первый экран и
+ * кричала громче того, ради чего в бой и заходят, — его разбора.
+ * Стрелка без подписи, поэтому имя ей задано словами: диктору
+ * «стрелка влево» не говорит ничего.
+ */
+function fightHead(caption) {
+  const head = document.createElement("p");
+  head.className = "fight-line fight-head";
+
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "fight-back";
+  back.textContent = "←";
+  back.title = "К списку боёв";
+  back.setAttribute("aria-label", "К списку боёв");
+  back.addEventListener("click", () => renderHistory(statsData));
+
+  const said = document.createElement("span");
+  said.className = "fight-head-text";
+  said.textContent = caption;
+
+  head.append(back, said);
+  return head;
+}
+
 function renderRaidRow(fight) {
   const body = el("stats-body");
   body.textContent = "";
 
-  const back = document.createElement("button");
-  back.type = "button";
-  back.className = "btn secondary wide";
-  back.textContent = "← К списку боёв";
-  back.addEventListener("click", () => renderHistory(statsData));
-  body.appendChild(back);
-
-  const head = document.createElement("p");
-  head.className = "fight-line";
-  head.textContent = fight.emoji + " " + fight.caption;
-  body.appendChild(head);
+  body.appendChild(fightHead(fight.emoji + " " + fight.caption));
 
   const rows = document.createElement("div");
   rows.className = "boss-rows";
@@ -5817,18 +7233,9 @@ function renderFightLog(data) {
   const body = el("stats-body");
   body.textContent = "";
 
-  const back = document.createElement("button");
-  back.type = "button";
-  back.className = "btn secondary wide";
-  back.textContent = "← К списку боёв";
-  back.addEventListener("click", () => renderHistory(statsData));
-  body.appendChild(back);
-
-  const head = document.createElement("p");
-  head.className = "fight-line";
-  head.textContent =
-    data.fight.emoji + " " + data.fight.caption + ", " + data.fight.mode.title;
-  body.appendChild(head);
+  body.appendChild(fightHead(
+    data.fight.emoji + " " + data.fight.caption + ", " + data.fight.mode.title
+  ));
 
   if (!data.has_log) {
     const empty = document.createElement("p");
@@ -5861,7 +7268,14 @@ function renderClub(data) {
 
   const list = el("club-list");
   list.textContent = "";
-  data.fighters.forEach((fighter) => list.appendChild(fighterRow(fighter)));
+  // В списке игроков вход в карточку — значок, а не вся строка: строка
+  // тут длиннее рейтинговой, уровень стоит вплотную к нику, и нажатие
+  // на неё целиком пришлось бы делить с чтением
+  data.fighters.forEach((fighter) => {
+    const row = fighterRow(fighter);
+    row.classList.add("club-row");
+    list.appendChild(row);
+  });
   pagerOf("club", data);
 }
 
@@ -6001,6 +7415,12 @@ function sayLadderOops(said) {
 }
 
 function renderLadder(data) {
+  // Своё место в рейтинге недели знает и строка рейтинга в карточке:
+  // спрашивать его вторым запросом, когда ответ уже в руках, незачем
+  if (data && data.mine) {
+    weekPlace = data.mine.place || 0;
+    paintRating();
+  }
   ladderData = data;
   el("ladder-oops").classList.add("hidden");
   el("ladder-prizes").classList.remove("hidden");
@@ -6070,10 +7490,322 @@ function renderLadderPrizes(prizes) {
   box.appendChild(list);
 }
 
+/** Медаль призёра вместо номера места.
+ *
+ * Медаль встаёт НА место цифры, а не рядом с ней: колонка места одна
+ * на весь список, и значок сбоку развалил бы столбец имён ровно на
+ * тройке, которую смотрят первой.
+ *
+ * Цифра остаётся запасным вариантом и исчезает только тогда, когда
+ * картинка действительно загрузилась: не доехала — в строке обычный
+ * номер, и ни строка, ни переход в карточку от этого не страдают.
+ * Имени у медали нет (`alt=""`): место уже сказано рамкой и порядком
+ * строк, и диктор, читающий «первое место» дважды, помогает меньше,
+ * чем кажется.
+ */
+function dressRank(place, number) {
+  if (!place || !CLUB_ART[number] || !document.body.dataset.ui) return;
+  const pic = new Image();
+  pic.addEventListener("load", () => {
+    pic.className = "rank-pic";
+    pic.alt = "";
+    place.textContent = "";
+    place.classList.add("has-rank");
+    place.appendChild(pic);
+  });
+  pic.src = clubArt(CLUB_ART[number]);
+}
+
+/* ---------- начинка коробок ----------
+
+   Коробки стоят в двух местах: на экране бойца они лежат в разметке и
+   зовутся по именам, а во всплывашке из списка клуба их строит код.
+   Начинка у них одна и та же, и живёт она здесь — иначе одно и то же
+   число пришлось бы потом чинить дважды. */
+
+/** Характеристики: четыре строки с прибавками и травмами. */
+function fillStats(box, card) {
+  box.textContent = "";
+  card.stats.forEach((stat) => {
+    box.appendChild(heroLine(stat.title, statValue(stat)));
+  });
+}
+
+/** Бои: победы, поражения, ничьи и рейды. */
+function fillRecord(box, card) {
+  box.textContent = "";
+  box.appendChild(heroLine("Победы", num(card.record.wins), "win"));
+  box.appendChild(heroLine("Поражения", num(card.record.losses), "loss-count"));
+  box.appendChild(heroLine("Ничьи", num(card.record.draws), "draw"));
+  box.appendChild(heroLine("Рейды", raidScore(card.record), "raid"));
+}
+
+/** Атака: свой урон и то, что добавляет оружие.
+ *
+ * В строке урона — только своё: то, что боец выбивает руками. Оружие
+ * стоит отдельными строками, по строке на руку, и там уже реальный
+ * урон — тот, что долетит до соперника в руках этого класса.
+ */
+function fillAttack(box, card) {
+  const c = card.combat;
+  box.textContent = "";
+  box.appendChild(heroLine("Урон", c.damage_min + "–" + c.damage_max));
+  if (!c.weapon_damage.length) {
+    // Безоружному так и пишем. Пустая строка на этом месте читалась бы
+    // как «ещё не посчитали», а не как «оружия нет»
+    box.appendChild(heroLine("Оружие", "нет", "none"));
+  } else {
+    c.weapon_damage.forEach((weapon, number) => {
+      box.appendChild(
+        heroLine(
+          number ? "Оружие " + (number + 1) : "Оружие",
+          weapon.min + "–" + weapon.max
+        )
+      );
+    });
+  }
+}
+
+/** Защита: все пять зон и всегда.
+ *
+ * Ноль в пустой зоне — это ответ на вопрос «чем я закрыт», а
+ * пропущенная строка ответа не даёт.
+ */
+function fillGuard(box, card) {
+  box.textContent = "";
+  card.armor.forEach((zone) => {
+    box.appendChild(
+      zone.max > 0
+        ? heroLine(zone.title, zone.min + "–" + zone.max)
+        : heroLine(zone.title, "0", "zero")
+    );
+  });
+}
+
+/** Модификаторы: два столбца процентов. */
+function fillMods(left, right, c) {
+  left.textContent = "";
+  left.appendChild(
+    share(c, "crit_chance", "Крит", c.crit_chance + "% ×" + c.crit_power, true)
+  );
+  left.appendChild(share(c, "anticrit", "Антикрит", null, true));
+  left.appendChild(share(c, "dodge_chance", "Уворот", null, true));
+  left.appendChild(share(c, "accuracy", "Точность", null, true));
+
+  right.textContent = "";
+  right.appendChild(share(c, "counter_chance", "Контрудар", null, true));
+  // Насколько крепко держится блок, когда в него упирается крит: то,
+  // что не удержалось, проходит половиной максимального урона
+  right.appendChild(share(c, "block_hold", "Держит блок", null, true));
+  right.appendChild(heroLine("Сопротивление", c.resist + "%"));
+  right.appendChild(heroLine("Пробитие", c.penetration + "%"));
+}
+
+/** Место и день рождения — одной подписью под всем. */
+function fillBorn(line, card) {
+  line.textContent = "";
+  line.append("Место рождения — ");
+  const where = document.createElement("b");
+  where.textContent = card.birthplace;
+  const when = document.createElement("span");
+  when.textContent = card.birthday;
+  line.append(where, when);
+}
+
+/** Заголовок внутри коробки. */
+function heroSub(title, extraClass) {
+  const head = document.createElement("div");
+  head.className = "hero-sub" + (extraClass ? " " + extraClass : "");
+  head.textContent = title;
+  return head;
+}
+
+/** Коробка с заголовком и начинкой. */
+function heroBox(title, fill, extraClass) {
+  const box = document.createElement("div");
+  box.className = "hero-box" + (extraClass ? " " + extraClass : "");
+  box.appendChild(heroSub(title));
+  const body = document.createElement("div");
+  fill(body);
+  box.appendChild(body);
+  return box;
+}
+
+/** Коробка из двух столбцов с заголовком у каждого. */
+function heroPair(first, second) {
+  const box = document.createElement("div");
+  box.className = "hero-box hero-fight";
+  const split = document.createElement("div");
+  split.className = "hero-split";
+  [first, second].forEach(([title, fill, extraClass]) => {
+    const column = document.createElement("div");
+    column.appendChild(heroSub(title, extraClass));
+    const body = document.createElement("div");
+    fill(body);
+    column.appendChild(body);
+    split.appendChild(column);
+  });
+  box.appendChild(split);
+  return box;
+}
+
+/** Строка рейтинга: число во всю ширину, место рядом с ним.
+ *
+ * Место знает только своя карточка: недельный рейтинг считают один раз
+ * за заход и кладут в неё. У чужого бойца остаётся одно число — и это
+ * честно: место его в клубе отсюда не видно.
+ */
+function ratingRow(record) {
+  const box = document.createElement("div");
+  box.className = "hero-box hero-rating";
+  const head = document.createElement("span");
+  head.className = "hero-head";
+  head.textContent = "Рейтинг";
+  const side = document.createElement("span");
+  side.className = "hero-rating-side";
+  const elo = document.createElement("span");
+  elo.className = "hero-elo";
+  elo.textContent = num(record.rating);
+  side.appendChild(elo);
+  if (record.week_place) {
+    const said = document.createElement("span");
+    said.className = "hero-place";
+    said.textContent = record.week_place + " место";
+    side.appendChild(said);
+  }
+  box.append(head, side);
+
+  // Тот же ряд, что на своём экране: отступ снизу живёт у ряда, а не у
+  // коробки — на карточке в нём стоит ещё и награда за вход, и отступ
+  // у одной из коробок развалил бы ряд. Голой коробкой рейтинг
+  // оставался без отступа вовсе, и характеристики липли к нему
+  const row = document.createElement("div");
+  row.className = "hero-rating-row";
+  row.appendChild(box);
+  return row;
+}
+
+/** Все коробки бойца разом: характеристики, бои, атака, защита, модификаторы.
+ *
+ * Строит их код, а не разметка, и имён узлам не даёт: одно имя на две
+ * копии одного блока сделало бы вторую невидимой для всего остального.
+ */
+function heroBoxes(card) {
+  const out = document.createDocumentFragment();
+
+  const duo = document.createElement("div");
+  duo.className = "hero-duo";
+  duo.append(
+    heroBox("Характеристики", (body) => fillStats(body, card)),
+    heroBox("Бои", (body) => fillRecord(body, card))
+  );
+  out.appendChild(duo);
+
+  out.appendChild(
+    heroPair(
+      ["Атака", (body) => fillAttack(body, card)],
+      ["Защита", (body) => fillGuard(body, card), "guard"]
+    )
+  );
+
+  const mods = document.createElement("div");
+  mods.className = "hero-box hero-fight";
+  mods.appendChild(heroSub("Модификаторы"));
+  const split = document.createElement("div");
+  split.className = "hero-split";
+  const left = document.createElement("div");
+  const right = document.createElement("div");
+  fillMods(left, right, card.combat);
+  split.append(left, right);
+  mods.appendChild(split);
+  out.appendChild(mods);
+
+  return out;
+}
+
+/** Коробки раздела бойца: атака, защита, модификаторы, бои и рождение.
+ *
+ * Всё это прежде лежало одним списком в сорок строк, и найти нужное
+ * число в нём можно было только сверху вниз. Коробка отвечает на один
+ * вопрос: чем я бью, чем закрываюсь, что у меня по бою, сколько я
+ * выиграл.
+ */
+function renderHeroSheet(card) {
+  fillRecord(el("record"), card);
+  fillAttack(el("hero-attack"), card);
+  fillGuard(el("hero-guard"), card);
+  fillMods(el("hero-mods-left"), el("hero-mods-right"), card.combat);
+  paintRating(card);
+  fillBorn(el("hero-born"), card);
+}
+
+/** Строка рейтинга: число и место в недельном рейтинге рядом с ним.
+ *
+ * Карточку рисуют после каждого действия, а место живёт в рейтинге
+ * недели и приходит отдельным запросом. Поэтому карточку и место
+ * храним врозь: пришла новая карточка — число обновилось, место
+ * осталось тем же, каким его в последний раз видели.
+ */
+let heroCard = null;
+let weekPlace = null;
+
+function paintRating(card) {
+  if (card) {
+    heroCard = card;
+    // Место приезжает только с самой карточкой, а не с ответом на
+    // действие: пришло — запоминаем, не пришло — оставляем то, что
+    // знали. Иначе место мигало бы на каждой покупке
+    if (typeof card.record.week_place === "number") {
+      weekPlace = card.record.week_place;
+    }
+  }
+  if (!heroCard) return;
+  const box = el("hero-rating-side");
+  if (!box) return;
+  box.textContent = "";
+
+  const elo = document.createElement("span");
+  elo.className = "hero-elo";
+  elo.textContent =
+    heroCard.record.rating == null ? "—" : num(heroCard.record.rating);
+  box.appendChild(elo);
+
+  const place = weekPlace || 0;
+  if (!place) {
+    el("hero-rating").classList.remove("prize");
+    return;
+  }
+  // Призовое место — медалью, та же, что в рейтинге недели. Не
+  // приехала — остаётся подпись с номером: место сказано в любом
+  // случае, картинка только добавляет к нему вес
+  const said = document.createElement("span");
+  said.className = "hero-place";
+  said.textContent = place + " место";
+  box.appendChild(said);
+
+  const prize = place >= 1 && place <= 3;
+  el("hero-rating").classList.toggle("prize", prize);
+  if (!prize) return;
+  const pic = new Image();
+  pic.addEventListener("load", () => {
+    pic.className = "hero-medal";
+    pic.alt = "";
+    box.replaceChild(pic, said);
+  });
+  pic.src = clubArt(CLUB_ART[place]);
+}
+
 /** Строка рейтинга недели: всё то же плюс бои за неделю и награда. */
 function ladderRow(one) {
-  const box = fighterRow(one);
+  const box = fighterRow(one, showFighter);
   box.classList.add("ladder-row");
+  // Тройка призёров выделяется металлом, остальные идут ровными
+  // строками. Место считает сервер по всему рейтингу, поэтому на
+  // второй странице золота не будет — и правильно
+  if (one.place >= 1 && one.place <= 3) {
+    box.classList.add("ladder-top", "ladder-top-" + one.place);
+    dressRank(box.querySelector(".fighter-place"), one.place);
+  }
   const fights = document.createElement("span");
   fights.className = "ladder-fights";
   fights.textContent = one.fights + " б.";
@@ -7245,16 +8977,13 @@ function render(card, keepTab) {
   marketFollowsBag();
   paintCity(card);
 
-  const stats = el("stats");
-  stats.textContent = "";
-  card.stats.forEach((stat) => {
-    stats.appendChild(row(stat.title, statValue(stat)));
-  });
+  fillStats(el("stats"), card);
 
   // Раздача очков — только на своей карточке: чужие характеристики не наши
   cardStats = card.is_self ? card.stats : [];
   freePoints = card.is_self ? card.progress.free_points : 0;
   paintUpgrade();
+  paintMastery(card);
 
   // Шкала опыта стоит наверху карточки, отдельным блоком. Свободные
   // очки в ней не повторяем: их показывает и считает блок раздачи
@@ -7263,46 +8992,7 @@ function render(card, keepTab) {
   progress.appendChild(experienceBar(card));
   progress.classList.toggle("hidden", !card.progress);
 
-  const combat = el("combat");
-  combat.textContent = "";
-  const c = card.combat;
-  // В строке урона — только своё: то, что боец выбивает руками. Оружие
-  // стоит отдельными строками, по строке на руку, и там уже реальный
-  // урон — тот, что долетит до соперника в руках этого класса.
-  combat.appendChild(row("👊 Урон", c.damage_min + "–" + c.damage_max));
-  c.weapon_damage.forEach((w) => {
-    combat.appendChild(
-      row(w.title || "Оружие", (w.icon || "") + w.min + "–" + w.max, "weapon")
-    );
-  });
-  combat.appendChild(
-    share(c, "crit_chance", "🩸 Крит", c.crit_chance + "% ×" + c.crit_power)
-  );
-  combat.appendChild(share(c, "anticrit", "🚫 Антикрит"));
-  combat.appendChild(share(c, "dodge_chance", "🌀 Уворот"));
-  combat.appendChild(share(c, "accuracy", "🎯 Точность"));
-  combat.appendChild(share(c, "counter_chance", "🔄 Контрудар"));
-  // Насколько крепко держится блок, когда в него упирается крит: то, что
-  // не удержалось, проходит половиной максимального урона
-  combat.appendChild(share(c, "block_hold", "🛡🩸 Держит блок"));
-  combat.appendChild(row("🪨 Сопротивление", c.resist + "%"));
-  combat.appendChild(row("🛡💥 Пробивание", c.penetration + "%"));
-  // Броня — по строке на зону: в одну строку пять диапазонов не читаются
-  card.armor
-    .filter((zone) => zone.max > 0)
-    .forEach((zone) => {
-      combat.appendChild(row(zone.title, zone.min + "–" + zone.max));
-    });
-
-  const record = el("record");
-  record.textContent = "";
-  record.appendChild(row("Побед", num(card.record.wins)));
-  record.appendChild(row("Поражений", num(card.record.losses)));
-  record.appendChild(row("Ничьих", num(card.record.draws)));
-  record.appendChild(row("Рейды", raidScore(card.record)));
-  record.appendChild(row("Рейтинг", num(card.record.rating)));
-  record.appendChild(row("Место рождения", card.birthplace));
-  record.appendChild(row("День рождения персонажа", card.birthday));
+  renderHeroSheet(card);
 
   el("foot").textContent =
     card.fclass.emoji + " " + card.fclass.title + " — " + card.fclass.tagline;
@@ -7310,6 +9000,8 @@ function render(card, keepTab) {
   hideLoader();
   // Чужую карточку показываем одним экраном: ни панели, ни рюкзака
   el("bar").classList.toggle("hidden", !card.is_self);
+  // Панель только что показали — теперь её можно померить
+  fitBar();
   pickClubSection(clubSection);
   if (!keepTab) showTab("hero");
 }
@@ -8798,19 +10490,43 @@ function walletBar(state, reload) {
       + (state.purse === code ? " on" : "")
       + (ready ? "" : " off");
     btn.dataset.purse = code;
+    // Значок слева во всю высоту кнопки, надписи справа — тем же
+    // складом, что и плашки над рюкзаком: кошелёк выглядит одинаково
+    // и там, где на него смотрят, и там, где им платят
+    const sign = document.createElement("span");
+    sign.className = "wallet-sign";
+    sign.textContent = state.emoji[code] || "";
+    dressWallet(sign, {
+      image: (state.images || {})[code],
+      emoji: state.emoji[code],
+    });
+
+    const side = document.createElement("span");
+    side.className = "wallet-pick-side";
     const title = document.createElement("span");
     title.className = "wallet-pick-title";
-    title.textContent = state.emoji[code] + " " + state.titles[code];
+    const name = document.createElement("span");
+    name.className = "wallet-pick-name";
+    name.textContent = state.titles[code];
+    title.appendChild(name);
+    // Сумма и скидка — одной строкой: скидка про цену, и стоять ей
+    // рядом с деньгами, а не в углу поверх названия. В углу она
+    // отъедала у «Карты Premium» ровно столько, что название не
+    // помещалось ни на одном телефоне
+    const line = document.createElement("span");
+    line.className = "wallet-pick-line";
     const sum = document.createElement("span");
     sum.className = "wallet-pick-money";
     sum.textContent = num(money) + " 💰";
-    btn.append(title, sum);
+    line.appendChild(sum);
+    side.append(title, line);
+    btn.append(sign, side);
     // Скидка видна на самой кнопке: по ней и понятно, зачем переключать
     if (code === "card" && state.discount) {
       const off = document.createElement("span");
       off.className = "wallet-pick-off";
       off.textContent = "−" + state.discount + "%";
-      btn.appendChild(off);
+      line.appendChild(off);
     }
     if (ready && state.prefers !== code) {
       btn.addEventListener("click", () => choosePurse(code, reload));
@@ -9496,18 +11212,41 @@ function strangerBox(data) {
 // шапку, что сейчас на виду.
 
 function paintWorkEntry(screen) {
-  document.querySelectorAll(".work-entry").forEach((one) => one.remove());
+  // Снимаем только свою кнопку: у «Рейда» тот же класс вида, и раньше
+  // этот обход уносил и её. Пока обе рисовались подряд, это сходило, но
+  // теперь кнопку работы перерисовывает и вид изнутри — а рейд ему
+  // перерисовывать нечем
+  document
+    .querySelectorAll(".work-entry:not(.raid-entry)")
+    .forEach((one) => one.remove());
   if (screen === "work" || screen === "hr") return;
+  // Справочная — не дом, в неё не приходят ногами: её открывает кнопка
+  // внизу, и стоять в ней нельзя. Кнопка «Работа» означает «ты сейчас
+  // на своём рабочем месте», и в справочной она говорила неправду —
+  // боец читал рейтинг, а над рейтингом висела чужая смена
+  if (screen === "club" && clubHouse === "info") return;
   if (!cardData || !cardData.work || !cardData.work.here) return;
-  const head = el(screen) && el(screen).querySelector(".screen-head");
-  if (!head) return;
+  // Место кнопки — поверх вида изнутри, в правом верхнем углу: это про
+  // сам дом, а не про экран, и читается она там как вывеска над
+  // прилавком. «Рейд» при этом остаётся под картинкой, в шапке: два
+  // дела одного дома не должны слипаться в один угол.
+  // Вида может и не быть — дом без картинки или упавший файл, — и тогда
+  // кнопка возвращается в шапку: висеть ей больше негде
+  const art = el(screen + "-interior");
+  const over = Boolean(art) && !art.classList.contains("hidden");
+  const host = over
+    ? art
+    : el(screen) && el(screen).querySelector(".screen-head");
+  if (!host) return;
 
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "work-entry" + (cardData.work.on_shift ? " on" : "");
+  btn.className =
+    "work-entry" + (over ? " on-art" : "") +
+    (cardData.work.on_shift ? " on" : "");
   btn.textContent = cardData.work.on_shift ? "🕗 Смена" : "💼 Работа";
   btn.addEventListener("click", () => showTab("work"));
-  head.appendChild(btn);
+  host.appendChild(btn);
 }
 
 /** Кнопка «Рейд» в шапке дома, в котором идёт рейд.
@@ -9523,6 +11262,11 @@ function paintWorkEntry(screen) {
  */
 function paintRaidEntry(screen) {
   document.querySelectorAll(".raid-entry").forEach((one) => one.remove());
+  // Справочная — не дом, и кнопки дома ей не положены, ровно как
+  // «Работа». Над её меню вообще ничего нет: там подложка, а шапка
+  // уехала целиком — кнопка в ней осталась бы невидимой и
+  // ненажимаемой, что хуже, чем её отсутствие
+  if (screen === "club" && clubHouse === "info") return;
   if (!inRaidHouse()) return;
   const head = el(screen) && el(screen).querySelector(".screen-head");
   if (!head) return;
@@ -9561,6 +11305,10 @@ const HERO_TABS = [
   ["stats", "Характеристики"],
   ["quests", "Квесты"],
   ["papers", "Документы"],
+  // Отряд пока пустой у всех, но раздел стоит в ряду: по нему видно,
+  // что отряд вообще бывает. Прятать до первого бойца значило бы
+  // открыть его однажды без предупреждения
+  ["squad", "Отряды"],
 ];
 let heroTab = "stats";
 
@@ -9572,14 +11320,17 @@ function pickHeroTab(name) {
   // Журнал заданий перечитываем при каждом заходе: бармен мог принять
   // работу, пока вкладка была закрыта
   if (name === "quests") loadQuests();
+  // Отряд — тем же правилом: боец мог выйти из больницы или вырасти,
+  // пока игрок смотрел на себя
+  if (name === "squad") loadSquad();
   paintHeroTabs();
 }
 
-/** Кнопка в ряду под бойцом. Одна вёрстка на все три.
+/** Кнопка в ряду под бойцом. Одна вёрстка на все четыре.
  *
  * `dot` — точка сбоку: есть что забрать. Больше на этих кнопках ничего
- * не пишется: три слова в ряд читаются с одного взгляда, а значки и
- * счётчики рядом с ними превращали ряд в три разные надписи.
+ * не пишется: слово в ряд читается с одного взгляда, а значки и
+ * счётчики рядом с ними превращали ряд в разные надписи.
  */
 function heroAct(label, on, onClick, dot) {
   const btn = document.createElement("button");
@@ -9607,18 +11358,10 @@ function paintHeroTabs() {
   HERO_TABS.forEach(([code, label]) => {
     tabs.appendChild(heroAct(label, heroTab === code, () => pickHeroTab(code)));
   });
-  // Награды — кнопка того же вида, но не раздел: она открывает окно и
-  // потому никогда не горит выбранной. Нечего показывать — её нет вовсе
-  if (dailyState) {
-    const btn = heroAct(
-      "Награды",
-      false,
-      openDaily,
-      Boolean(dailyState.fresh || dailyState.waiting.length)
-    );
-    btn.id = "hero-daily";
-    tabs.appendChild(btn);
-  }
+  // Наград в этом ряду больше нет: они не раздел, а окно, и среди
+  // вкладок читались пятым разделом, который ничего не переключает.
+  // Их значок стоит в ряду с рейтингом — см. `dressDaily`
+  //
   // Четвёртая кнопка в ряд не встаёт: «Характеристики» обрезались бы
   // многоточием. Четыре — складываем в два этажа по две
   tabs.classList.toggle("folded", tabs.children.length > 3);
@@ -9762,6 +11505,423 @@ function renewSwitch(paper) {
       onClick: () => policyAction({ action: "renew", on: !paper.auto_renew }),
     })
   );
+  return box;
+}
+
+// ---------- отряд ----------
+//
+// Шесть бойцов, которых игрок нанял в школе. Вкладка стоит в карточке,
+// а не в школе, по той же причине, по какой там стоит рюкзак: отряд
+// боец носит с собой, и смотрят на него не только там, где нанимали.
+//
+// Карточку бойца рисует тот же `fighterCard`, что и карточку человека:
+// боец для сервера — такой же боец, и вёрстка у них одна. Своя была бы
+// копией, которая отстаёт на одну правку.
+
+let squadData = null;
+
+/** Звёздность значками: три звезды — это ⭐⭐⭐, а не «3⭐».
+ *
+ * Пустых звёзд не рисуем: значка пустой звезды в наборе нет, а рисовать
+ * её чем-то похожим значило бы выдумывать знак, которого игрок больше
+ * нигде не встретит. Поэтому звёздность читается по длине ряда.
+ */
+function starMark(count) {
+  return "⭐".repeat(Math.max(0, Math.min(5, Number(count) || 0)));
+}
+
+async function loadSquad() {
+  try {
+    const response = await fetch("api/squad", {
+      headers: { "X-Telegram-Init-Data": (tg && tg.initData) || "" },
+    });
+    if (!response.ok) throw new Error("Отряд не отвечает.");
+    renderSquad(await response.json());
+  } catch (error) {
+    el("squad-note").textContent = error.message;
+  }
+}
+
+async function squadAction(payload) {
+  try {
+    const data = await post("api/squad", payload);
+    haptic((feedback) => feedback.impactOccurred("light"));
+    if (data.card) render(data.card, true);
+    renderSquad(data);
+  } catch (error) {
+    popup("Отряд", error.message);
+    await loadSquad();
+  }
+}
+
+function renderSquad(data) {
+  squadData = data;
+  const note = el("squad-note");
+  if (note) note.textContent = data.said || data.note || "";
+  const list = el("squad-list");
+  if (!list) return;
+  list.textContent = "";
+  (data.rows || []).forEach((one) => list.appendChild(squadRow(one)));
+  const count = el("squad-count");
+  if (count) {
+    const rows = data.rows || [];
+    const going = rows.filter((one) => one.in_party).length;
+    // Сколько идёт в бой — рядом с размером отряда: взятых бывает до
+    // шести, и считать их по строкам перед каждым боем незачем
+    count.textContent =
+      rows.length
+      + " из "
+      + (data.limit || 6)
+      + (going ? " · в бой идут " + going : "");
+  }
+}
+
+/** Боец строкой: лицо, имя, класс и то, где он сейчас. */
+function squadRow(one) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "squad-row" + (one.state === "hospital" ? " hurt" : "");
+  row.addEventListener("click", () => openFighter(one.id));
+
+  const pic = document.createElement("img");
+  pic.className = "squad-face";
+  pic.alt = "";
+  pic.loading = "lazy";
+  pic.decoding = "async";
+  // Лицо не приехало — остаётся значок класса: по нему боец всё равно
+  // отличим от соседа, а пустая рамка не отличима ни от чего
+  pic.addEventListener("error", () => {
+    const mark = document.createElement("span");
+    mark.className = "squad-face emoji";
+    mark.textContent = one.class_emoji;
+    pic.replaceWith(mark);
+  });
+  pic.src = one.face;
+  row.appendChild(pic);
+
+  const body = document.createElement("span");
+  body.className = "squad-body";
+  const name = document.createElement("span");
+  name.className = "squad-name";
+  name.textContent = one.name + " [" + one.level + "]";
+  const said = document.createElement("span");
+  said.className = "squad-said";
+  // Кто идёт в бой — видно из списка, а не только из карточки: выбор
+  // один на отряд, и искать его по шести карточкам пришлось бы каждый
+  // раз перед боем
+  said.textContent =
+    one.class_emoji
+    + " "
+    + one.class_title
+    + " · "
+    + (one.in_party ? "Идёт в бой" : one.state_text);
+  body.append(name, said);
+  row.appendChild(body);
+
+  const stars = document.createElement("span");
+  stars.className = "squad-stars";
+  stars.textContent = starMark(one.stars);
+  row.appendChild(stars);
+  return row;
+}
+
+/** Карточка бойца: та же, что у человека, плюс кнопки хозяина. */
+async function openFighter(npcId) {
+  openSheet("Боец отряда", "");
+  try {
+    const data = await post("api/squad", { action: "open", npc: npcId });
+    const card = data.fighter;
+    el("sheet-title").textContent =
+      card.name + " [" + card.level + "] " + starMark(card.stars);
+    el("sheet-note").textContent =
+      card.fclass.emoji + " " + card.fclass.title + " · " + card.state_text;
+    const list = el("sheet-list");
+    list.textContent = "";
+    list.appendChild(fighterCard(card));
+    list.appendChild(fighterActions(card));
+  } catch (error) {
+    el("sheet-note").textContent = error.message;
+  }
+}
+
+/** Что хозяин может сделать с этим бойцом прямо сейчас. */
+function fighterActions(card) {
+  const row = document.createElement("div");
+  row.className = "sheet-actions";
+  if (card.state === "hospital") {
+    row.appendChild(
+      button("Забрать из больницы", {
+        onClick: () => {
+          el("sheet").classList.add("hidden");
+          squadAction({ action: "discharge", npc: card.user_id });
+        },
+      })
+    );
+  }
+  // В бой за хозяином идёт один боец, и выбирают его здесь: в клубе и
+  // в подвале выбирать уже поздно — состав собирают кнопками в чате.
+  // Занятому этой кнопки не показываем: он на точке или в больнице, и
+  // отказ после нажатия сказал бы то же самое, но позже
+  if (card.state === "free") {
+    row.appendChild(
+      button(card.in_party ? "Оставить дома" : "Взять в бой", {
+        neon: !card.in_party,
+        secondary: !!card.in_party,
+        onClick: () => {
+          el("sheet").classList.add("hidden");
+          squadAction({
+            action: card.in_party ? "leave_behind" : "take_along",
+            npc: card.user_id,
+          });
+        },
+      })
+    );
+  }
+  // Вещи бойца — своим экраном: оружие ему выдаёт хозяин из своего
+  // рюкзака, и до этой кнопки отдать бойцу что-либо было нечем вовсе
+  row.appendChild(
+    // Имя с уточнением: внизу экрана уже есть вкладка «🎒 Инвентарь»,
+    // и две одинаковые кнопки на одной странице читались бы как одна
+    button("Инвентарь бойца", {
+      secondary: true,
+      onClick: () => openFighterGear(card.user_id, card.name),
+    })
+  );
+  row.appendChild(
+    button("Уволить", {
+      secondary: true,
+      onClick: async () => {
+        // Спрашиваем до того, как уволить: вернуть бойца нельзя, а
+        // нажать мимо — можно
+        const ok = await confirmAction(
+          "Уволить " + card.name + "? Вещи вернутся в рюкзак, а сам боец "
+            + "пропадёт из города — вернуть его будет нельзя."
+        );
+        if (!ok) return;
+        el("sheet").classList.add("hidden");
+        squadAction({ action: "dismiss", npc: card.user_id });
+      },
+    })
+  );
+  return row;
+}
+
+// ---------- вещи бойца отряда ----------
+//
+// Три полки на одном экране: что на бойце, что у него в рюкзаке и что
+// можно выдать из своего. Своя мерка требований тут не годится — все
+// три полки показывают требования по бойцу, потому что хозяину важно
+// одно: наденет ли это он. Владения у бойца не спрашивают вовсе, а
+// уровень и статы спрашивают, и красным в строках бывают ровно они.
+
+let gearBusy = false;
+
+async function openFighterGear(npcId, name) {
+  openSheet("Вещи · " + (name || "боец"), "");
+  await drawFighterGear(npcId);
+}
+
+async function drawFighterGear(npcId, said) {
+  try {
+    const data = await post("api/squad", { action: "gear", npc: npcId });
+    renderFighterGear(data.gear, said);
+  } catch (error) {
+    el("sheet-note").textContent = error.message;
+  }
+}
+
+async function fighterGearAction(npcId, payload, said) {
+  if (gearBusy) return;
+  gearBusy = true;
+  try {
+    const data = await post("api/squad", { ...payload, npc: npcId });
+    renderFighterGear(data.gear, said);
+    // Карточка хозяина изменилась тоже: вещь ушла из его рюкзака
+    refresh();
+  } catch (error) {
+    el("sheet-note").textContent = error.message;
+  } finally {
+    gearBusy = false;
+  }
+}
+
+/** Кнопки надевания на бойца — по одной на каждую руку, которую вещь берёт.
+ *
+ * Руки у вещи перечислены в её же строке (`item.slots`), и кнопок
+ * столько же: нож берут и в основную, и во вторую, щит только во
+ * вторую, двуручное — только в основную. Одна кнопка без слота
+ * отправляла бы вещь всегда в первую руку, и вторая рука бойца была
+ * недостижима вовсе — ровно этим экран и был сломан.
+ *
+ * Названия те же, что на своей карточке: «Надеть» и «Во вторую руку».
+ * Иначе одно и то же действие читалось бы в двух местах по-разному.
+ */
+function wearButtons(npcId, item, first) {
+  const hands = item.slots && item.slots.length ? item.slots : [{ slot: null }];
+  return hands.map((hand, index) =>
+    button(index === 0 ? first : "Во вторую руку", {
+      secondary: index > 0,
+      disabled: !item.can_equip,
+      hint: blockedHint(item) || "Бойцу это пока не по плечу.",
+      onClick: () =>
+        fighterGearAction(
+          npcId,
+          { action: "wear", item_id: item.id, slot: hand.slot },
+          "«" + item.title + "» на бойце."
+        ),
+    })
+  );
+}
+
+function renderFighterGear(gear, said) {
+  if (!gear) return;
+  el("sheet-title").textContent = "Вещи · " + gear.name + " [" + gear.level + "]";
+  el("sheet-note").textContent = said || gear.state_text || "";
+  const list = el("sheet-list");
+  list.textContent = "";
+
+  const shelves = [
+    {
+      title: "На бойце",
+      rows: gear.worn,
+      empty: "Боец пока ни во что не одет.",
+      act: (item) => [
+        button("Снять", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "strip", slot: item.slot },
+              "«" + item.title + "» снята — лежит у бойца."
+            ),
+        }),
+      ],
+    },
+    {
+      title: "В рюкзаке бойца",
+      rows: gear.bag,
+      empty: "",
+      act: (item) => [
+        ...wearButtons(gear.npc, item, "Надеть"),
+        button("Забрать", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "take_back", item_id: item.id },
+              "«" + item.title + "» вернулась к тебе."
+            ),
+        }),
+      ],
+    },
+    {
+      title: "Твой рюкзак",
+      rows: gear.mine,
+      empty: "В твоём рюкзаке нечего выдать.",
+      act: (item) => [
+        // Одним нажатием: хозяин хочет видеть вещь на бойце, а не в
+        // его рюкзаке. Не надевшаяся вещь остаётся у хозяина — откат
+        // делает сервер
+        ...wearButtons(gear.npc, item, "Надеть на бойца"),
+        button("Выдать", {
+          secondary: true,
+          onClick: () =>
+            fighterGearAction(
+              gear.npc,
+              { action: "hand", item_id: item.id },
+              "«" + item.title + "» в рюкзаке бойца."
+            ),
+        }),
+      ],
+    },
+  ];
+
+  shelves.forEach((shelf) => {
+    const rows = shelf.rows || [];
+    if (!rows.length && !shelf.empty) return;
+    const head = document.createElement("div");
+    head.className = "thing-label";
+    head.textContent = shelf.title + (rows.length ? " · " + rows.length : "");
+    list.appendChild(head);
+    if (!rows.length) {
+      const empty = document.createElement("div");
+      empty.className = "squad-said";
+      empty.textContent = shelf.empty;
+      list.appendChild(empty);
+      return;
+    }
+    rows.forEach((item) => {
+      // Карточка без своих кнопок: вид вещи один на всю игру, а
+      // кнопки у бойца свои
+      const box = thingCard(item, 0, false, true);
+      const buttons = document.createElement("div");
+      buttons.className = "thing-buttons";
+      shelf.act(item).forEach((one) => buttons.appendChild(one));
+      const body = box.querySelector(".thing-body") || box;
+      body.appendChild(buttons);
+      // Почему кнопка погасла — строкой под ней: нажать погасшую
+      // нельзя, и подсказка на ней осталась бы ненайденной
+      const why = item.can_equip ? "" : blockedHint(item);
+      if (why) {
+        const locked = document.createElement("div");
+        locked.className = "thing-blocked";
+        locked.textContent = why;
+        body.appendChild(locked);
+      }
+      list.appendChild(box);
+    });
+  });
+}
+
+// ---------- автобой ----------
+//
+// Одна кнопка на три боя — дуэль, рейд и групповой бой: ход в них
+// устроен одинаково, и выключатель у него один. Стоит она рядом с
+// «Вперёд!», на одном с ней уровне: автобой нажимает тот же ход,
+// только за игрока, и место ему там же, где кнопке удара, — строкой
+// ниже он читался бы как другое дело.
+//
+// Знаки на ней те же, что у всякого проигрывателя: ▶ — «пусть играет
+// за меня», ⏹ — «стоп, дальше сам». Знак говорит, что сделает
+// нажатие, а строка под рядом — что происходит сейчас: включённый
+// автобой надо не угадывать, а видеть. Кнопка удара может быть
+// погасшей (ход ещё не собран), автобой — никогда: он собирает ход
+// сам, и в этом вся его работа.
+//
+// Числа в строке не придуманы: задержку присылает сервер
+// (`auto_delay`), и поменяется она там — поменяется и здесь.
+
+function autoRow(go, state, send) {
+  const box = document.createElement("div");
+  box.className = "auto-row";
+  const on = Boolean(state && state.auto);
+
+  // Удар и автобой — одна строка: «Вперёд!» забирает её всю, автобою
+  // хватает знака
+  const row = document.createElement("div");
+  row.className = "go-row";
+  go.classList.remove("wide");
+  row.appendChild(go);
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn auto-btn" + (on ? "" : " secondary");
+  btn.textContent = on ? "⏹" : "▶";
+  const what = on ? "Бить самому" : "Автобой";
+  btn.title = what;
+  btn.setAttribute("aria-label", what);
+  btn.addEventListener("click", () => send({ action: "auto" }));
+  row.appendChild(btn);
+  box.appendChild(row);
+
+  const said = document.createElement("div");
+  said.className = "auto-said";
+  const delay = (state && state.auto_delay) || 0;
+  said.textContent = on
+    ? "Игра бьёт за тебя" + (delay ? ": каждый ход через " + delay + " сек" : "")
+    : "Игра будет выбирать удар за тебя"
+      + (delay ? ": этот ход сразу, дальше через " + delay + " сек" : "");
+  box.appendChild(said);
   return box;
 }
 
@@ -11760,6 +13920,16 @@ function clanMemberRow(member, actions) {
   level.className = "fighter-level";
   level.textContent = "[" + member.level + "]";
   box.appendChild(level);
+  box.appendChild(
+    cardInfoButton({
+      user_id: member.user_id,
+      nickname: member.nickname,
+      level: member.level,
+      fclass: member.fclass,
+      pro: Boolean(member.pro),
+      badge: member.pro_badge || "",
+    })
+  );
 
   if (actions && actions.length) {
     const tools = document.createElement("div");
@@ -14025,7 +16195,7 @@ function blackoutFinish(data) {
   });
   const close = document.createElement("button");
   close.type = "button";
-  close.className = "btn wide";
+  close.className = "btn neon wide";
   close.textContent = "Завершить бой";
   close.addEventListener("click", () => blackoutAction({ action: "done" }));
   box.appendChild(close);
@@ -14549,7 +16719,7 @@ function blackoutTurnBox(data) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "blackout-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = fight.acted ? "Ждём остальных" : "Вперёд!";
   go.disabled = Boolean(fight.acted) || !blackoutReady(hands);
   go.addEventListener("click", () => {
@@ -15309,7 +17479,546 @@ let dojoCost = 0;
 const DOJO_TABS = [
   ["known", "Ваши приёмы"],
   ["study", "Обучение"],
+  // Найм живёт здесь же: школа — единственное место в городе, где
+  // берут бойцов в отряд
+  ["hire", "Найм бойцов"],
+  // И рынок рядом с витриной: приходят сюда за одним и тем же — за
+  // бойцом, — и выбирают между «нанять первого уровня» и «купить
+  // выросшего». Этот выбор удобно делать, не выходя из школы
+  ["market", "Трансферы"],
 ];
+
+// Витрина найма приезжает своей дверью: её собирает не школа, а служба
+// отряда, и держится она неделей, а не заходом
+let hireData = null;
+
+async function loadHire() {
+  try {
+    const response = await fetch("api/hire", {
+      headers: { "X-Telegram-Init-Data": (tg && tg.initData) || "" },
+    });
+    if (!response.ok) throw new Error("Витрина не отвечает.");
+    hireData = await response.json();
+    if (hireData.card) render(hireData.card, true);
+    if (dojoTab === "hire") renderDojo(dojoData || {});
+  } catch (error) {
+    el("dojo-note").textContent = error.message;
+  }
+}
+
+async function hireAction(payload) {
+  try {
+    hireData = await post("api/hire", payload);
+    haptic((feedback) => feedback.impactOccurred("light"));
+    if (hireData.card) render(hireData.card, true);
+    renderDojo(dojoData || {});
+  } catch (error) {
+    popup("Школа", error.message);
+    await loadHire();
+  }
+}
+
+/** Вкладка «Найм бойцов»: трое на неделю, цена и пересмотр. */
+function dojoHireBox() {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const data = hireData;
+  if (!data) {
+    const wait = document.createElement("p");
+    wait.className = "thing-note";
+    wait.textContent = "Школа смотрит, кто пришёл наниматься…";
+    box.appendChild(wait);
+    return box;
+  }
+
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Кандидаты недели · отряд " + data.squad + " из " + data.limit;
+  box.appendChild(head);
+
+  (data.cards || []).forEach((one) => box.appendChild(recruitCard(one, data)));
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = data.note || "";
+  box.appendChild(note);
+
+  // Пересмотр — внизу и вторичной кнопкой: это трата, а не выбор. На
+  // исходе недели цена на ней и остаток говорят сами за себя
+  const more = document.createElement("div");
+  more.className = "shelf-foot";
+  more.appendChild(
+    button(
+      data.rolls_left
+        ? "Посмотреть других · " + data.roll_price + " 💰"
+        : "Пересмотры кончились",
+      {
+        secondary: true,
+        disabled: !data.rolls_left || data.credits < data.roll_price,
+        hint: data.rolls_left
+          ? "На это не хватает кредитов."
+          : "Новые бойцы придут в понедельник.",
+        onClick: () => hireAction({ action: "reroll" }),
+      }
+    )
+  );
+  if (data.rolls_left) {
+    const left = document.createElement("p");
+    left.className = "thing-note";
+    left.textContent = "Пересмотров на этой неделе: " + data.rolls_left;
+    more.appendChild(left);
+  }
+  box.appendChild(more);
+  return box;
+}
+
+/** Кандидат на витрине: лицо, класс, звёзды и цена. */
+function recruitCard(one, data) {
+  const card = document.createElement("article");
+  card.className = "recruit" + (one.taken ? " taken" : "");
+
+  const pic = document.createElement("img");
+  pic.className = "recruit-face";
+  pic.alt = "";
+  pic.loading = "lazy";
+  pic.decoding = "async";
+  pic.addEventListener("error", () => {
+    const mark = document.createElement("span");
+    mark.className = "recruit-face emoji";
+    mark.textContent = one.class_emoji;
+    pic.replaceWith(mark);
+  });
+  pic.src = one.face;
+  card.appendChild(pic);
+
+  const body = document.createElement("div");
+  body.className = "recruit-body";
+  const name = document.createElement("h3");
+  name.className = "recruit-name";
+  name.textContent = one.name;
+  const said = document.createElement("p");
+  said.className = "recruit-said";
+  said.textContent =
+    one.class_emoji + " " + one.class_title + " · " + starMark(one.stars);
+  body.append(name, said);
+
+  body.appendChild(
+    one.taken
+      ? Object.assign(document.createElement("p"), {
+          className: "recruit-said",
+          textContent: "Уже в твоём отряде",
+        })
+      : button(one.price + " 💰 нанять", {
+          neon: true,
+          disabled:
+            data.credits < one.price || data.squad >= data.limit,
+          hint:
+            data.squad >= data.limit
+              ? "В отряде нет места."
+              : "На этого бойца не хватает кредитов.",
+          onClick: () => hireAction({ action: "hire", slot: one.slot }),
+        })
+  );
+  card.appendChild(body);
+  return card;
+}
+
+// ---------- трансферный рынок школы ----------
+//
+// Три полки и три разных вопроса: кого можно купить, кого просят у
+// меня и что я сам предложил. Свалить их в одну значило бы заставить
+// искать своё среди чужого — а своё тут самое срочное: предложение
+// ждёт ответа, и пока его нет, сделка висит.
+//
+// Цену и доплату набирают руками, потому что торг — это и есть
+// числа. Выбор бойца — пузырями: их мало, шесть от силы, и выпадающий
+// список ради шести строк был бы лишней дверью.
+
+let transferData = null;
+// Что набрано в форме продажи: кого выставляем и за сколько
+let sellWho = 0;
+let sellPrice = "";
+// По какому лоту составляется обмен, кого кладём и сколько доплаты
+let swapLot = 0;
+let swapGive = 0;
+let swapExtra = "";
+
+async function loadTransfers() {
+  try {
+    const response = await fetch("api/transfers", {
+      headers: { "X-Telegram-Init-Data": (tg && tg.initData) || "" },
+    });
+    if (!response.ok) throw new Error("Рынок не отвечает.");
+    transferData = await response.json();
+    if (transferData.card) render(transferData.card, true);
+    if (dojoTab === "market") renderDojo(dojoData || {});
+  } catch (error) {
+    el("dojo-note").textContent = error.message;
+  }
+}
+
+async function transferAction(payload) {
+  try {
+    transferData = await post("api/transfers", payload);
+    haptic((feedback) => feedback.impactOccurred("light"));
+    // Форма сделала своё дело и закрывается: оставленная открытой, она
+    // предложила бы повторить то, что уже случилось
+    swapLot = 0;
+    swapGive = 0;
+    swapExtra = "";
+    if (transferData.card) render(transferData.card, true);
+    renderDojo(dojoData || {});
+  } catch (error) {
+    popup("Трансферы", error.message);
+    await loadTransfers();
+  }
+}
+
+/** Вкладка «Трансферы»: продать своего, свои лоты, предложения, рынок. */
+function dojoTransferBox() {
+  const wrap = document.createElement("div");
+  const data = transferData;
+  if (!data) {
+    const wait = document.createElement("p");
+    wait.className = "thing-note";
+    wait.textContent = "Школа поднимает трансферные бумаги…";
+    wrap.appendChild(wait);
+    return wrap;
+  }
+
+  wrap.appendChild(transferSellBox(data));
+  if ((data.mine || []).length) wrap.appendChild(transferMineBox(data));
+  if ((data.offers || []).length) wrap.appendChild(transferOffersBox(data));
+  wrap.appendChild(transferLotsBox(data));
+  return wrap;
+}
+
+/** Строка бойца на рынке: лицо, имя, класс, уровень и звёзды. */
+function transferFace(one) {
+  const row = document.createElement("div");
+  row.className = "recruit";
+
+  const pic = document.createElement("img");
+  pic.className = "recruit-face";
+  pic.alt = "";
+  pic.loading = "lazy";
+  pic.decoding = "async";
+  pic.addEventListener("error", () => {
+    const mark = document.createElement("span");
+    mark.className = "recruit-face emoji";
+    mark.textContent = one.class_emoji;
+    pic.replaceWith(mark);
+  });
+  pic.src = one.face;
+  row.appendChild(pic);
+
+  const body = document.createElement("div");
+  body.className = "recruit-body";
+  const name = document.createElement("h3");
+  name.className = "recruit-name";
+  name.textContent = one.name;
+  const said = document.createElement("p");
+  said.className = "recruit-said";
+  said.textContent =
+    one.class_emoji +
+    " " +
+    one.class_title +
+    " · " +
+    one.level +
+    " ур. · " +
+    starMark(one.stars);
+  body.append(name, said);
+  row.appendChild(body);
+  return row;
+}
+
+/** Полка «Выставить своего»: кого и за сколько. */
+function transferSellBox(data) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Выставить своего бойца";
+  box.appendChild(head);
+
+  const free = data.free || [];
+  if (!free.length) {
+    const empty = document.createElement("p");
+    empty.className = "thing-note";
+    empty.textContent =
+      "Свободных бойцов нет. На рынок идут только те, кто не держит " +
+      "точку и не лежит в больнице.";
+    box.appendChild(empty);
+    return box;
+  }
+
+  const who = document.createElement("div");
+  who.className = "bubbles";
+  who.id = "market-who";
+  free.forEach((one) => {
+    who.appendChild(
+      chip(one.name + " · " + one.level + " ур.", sellWho === one.id, () => {
+        sellWho = one.id;
+        renderDojo(dojoData || {});
+      })
+    );
+  });
+  box.appendChild(field("Кого продаём", who));
+
+  const price = document.createElement("input");
+  price.type = "number";
+  price.inputMode = "numeric";
+  price.min = String(data.min_price);
+  price.max = String(data.max_price);
+  price.className = "field-input";
+  price.id = "market-price";
+  price.value = sellPrice;
+  box.appendChild(
+    field("Цена, 💰 (от " + data.min_price + ")", price)
+  );
+
+  const foot = document.createElement("div");
+  foot.className = "shelf-foot";
+  // Кнопка оживает по ходу набора, а не после перерисовки: перерисовка
+  // на каждой цифре отняла бы у поля курсор, и цену набирали бы с
+  // третьей попытки
+  const put = button("Выставить на рынок", {
+    neon: true,
+    onClick: () => {
+      if (!sellWho || !Number(price.value || 0)) return;
+      sellPrice = "";
+      transferAction({
+        action: "put_up",
+        npc: sellWho,
+        price: Number(price.value || 0),
+      });
+    },
+  });
+  put.disabled = !sellWho || !sellPrice;
+  price.addEventListener("input", () => {
+    sellPrice = price.value;
+    put.disabled = !sellWho || !sellPrice;
+  });
+  foot.appendChild(put);
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = data.note || "";
+  foot.appendChild(note);
+  box.appendChild(foot);
+  return box;
+}
+
+/** Полка «Мои лоты»: что выставлено и кто что предложил. */
+function transferMineBox(data) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Мои лоты";
+  box.appendChild(head);
+
+  (data.mine || []).forEach((lot) => {
+    const card = transferFace(lot);
+    const body = card.querySelector(".recruit-body");
+    const price = document.createElement("p");
+    price.className = "recruit-said";
+    price.textContent = "Цена " + lot.price + " 💰";
+    body.appendChild(price);
+    body.appendChild(
+      button("Снять с рынка", {
+        secondary: true,
+        onClick: () => transferAction({ action: "take_down", npc: lot.id }),
+      })
+    );
+    box.appendChild(card);
+
+    (lot.bids || []).forEach((bid) => {
+      const row = document.createElement("article");
+      row.className = "recruit bid";
+      const said = document.createElement("div");
+      said.className = "recruit-body";
+      const who = document.createElement("h3");
+      who.className = "recruit-name";
+      who.textContent = bid.buyer;
+      const what = document.createElement("p");
+      what.className = "recruit-said";
+      // Что именно предложили: бойца с доплатой, одного бойца или
+      // одни деньги — три разных ответа, и писать их надо по-разному
+      what.textContent = bid.give
+        ? bid.give.name +
+          " (" +
+          bid.give.level +
+          " ур. · " +
+          starMark(bid.give.stars) +
+          ")" +
+          (bid.extra ? " и " + bid.extra + " 💰" : "")
+        : bid.extra + " 💰";
+      said.append(who, what);
+      said.appendChild(
+        button("Принять", {
+          neon: true,
+          onClick: () => transferAction({ action: "accept", bid: bid.id }),
+        })
+      );
+      said.appendChild(
+        button("Отклонить", {
+          secondary: true,
+          onClick: () => transferAction({ action: "decline", bid: bid.id }),
+        })
+      );
+      row.appendChild(said);
+      box.appendChild(row);
+    });
+  });
+  return box;
+}
+
+/** Полка «Мои предложения»: что я предложил и чем могу забрать назад. */
+function transferOffersBox(data) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Мои предложения";
+  box.appendChild(head);
+
+  (data.offers || []).forEach((one) => {
+    const card = transferFace(one.lot);
+    const body = card.querySelector(".recruit-body");
+    const what = document.createElement("p");
+    what.className = "recruit-said";
+    what.textContent =
+      "Предложено: " +
+      (one.give ? one.give.name : "") +
+      (one.give && one.extra ? " и " : "") +
+      (one.extra ? one.extra + " 💰" : "");
+    body.appendChild(what);
+    body.appendChild(
+      button("Отозвать", {
+        secondary: true,
+        onClick: () => transferAction({ action: "withdraw", bid: one.id }),
+      })
+    );
+    box.appendChild(card);
+  });
+  return box;
+}
+
+/** Полка «Кого продают»: чужие лоты, выкуп и обмен. */
+function transferLotsBox(data) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Кого продают · отряд " + data.squad + " из " + data.limit;
+  box.appendChild(head);
+
+  const lots = data.lots || [];
+  if (!lots.length) {
+    const empty = document.createElement("p");
+    empty.className = "thing-note";
+    empty.textContent = "Сейчас никого не продают. Загляни позже.";
+    box.appendChild(empty);
+    return box;
+  }
+
+  lots.forEach((lot) => {
+    const card = transferFace(lot);
+    const body = card.querySelector(".recruit-body");
+    const whose = document.createElement("p");
+    whose.className = "recruit-said";
+    whose.textContent = "Хозяин: " + lot.owner;
+    body.appendChild(whose);
+    body.appendChild(
+      button(lot.price + " 💰 купить", {
+        neon: true,
+        disabled: !lot.can_buy,
+        hint: lot.why,
+        onClick: () => transferAction({ action: "buy", npc: lot.id }),
+      })
+    );
+    // Причина — строкой под кнопкой, а не подсказкой на ней: погасшая
+    // кнопка не нажимается, и всплывашку с объяснением никто не увидит
+    if (lot.why) {
+      const why = document.createElement("p");
+      why.className = "thing-note";
+      why.textContent = lot.why;
+      body.appendChild(why);
+    }
+    body.appendChild(
+      button(swapLot === lot.id ? "Не менять" : "Предложить обмен", {
+        secondary: true,
+        onClick: () => {
+          swapLot = swapLot === lot.id ? 0 : lot.id;
+          swapGive = 0;
+          swapExtra = "";
+          renderDojo(dojoData || {});
+        },
+      })
+    );
+    box.appendChild(card);
+    if (swapLot === lot.id) box.appendChild(transferSwapForm(data, lot));
+  });
+  return box;
+}
+
+/** Форма обмена под лотом: кого отдаём и сколько доплачиваем. */
+function transferSwapForm(data, lot) {
+  const box = document.createElement("div");
+  box.className = "shelf-foot";
+  box.id = "market-swap";
+
+  const free = data.free || [];
+  const who = document.createElement("div");
+  who.className = "bubbles";
+  who.appendChild(
+    chip("Только деньги", !swapGive, () => {
+      swapGive = 0;
+      renderDojo(dojoData || {});
+    })
+  );
+  free.forEach((one) => {
+    who.appendChild(
+      chip(one.name + " · " + one.level + " ур.", swapGive === one.id, () => {
+        swapGive = one.id;
+        renderDojo(dojoData || {});
+      })
+    );
+  });
+  box.appendChild(field("Кого отдаём", who));
+
+  const extra = document.createElement("input");
+  extra.type = "number";
+  extra.inputMode = "numeric";
+  extra.min = "0";
+  extra.max = String(data.max_price);
+  extra.className = "field-input";
+  extra.id = "market-extra";
+  extra.value = swapExtra;
+  box.appendChild(field("Доплата, 💰", extra));
+
+  // Пустое предложение отказала бы и служба, но отказ после нажатия
+  // хуже погашенной кнопки: тут и так видно, чего не хватает
+  const send = button("Отправить предложение", {
+    neon: true,
+    onClick: () => {
+      if (!swapGive && !Number(extra.value || 0)) return;
+      transferAction({
+        action: "offer",
+        npc: lot.id,
+        give: swapGive,
+        extra: Number(extra.value || 0),
+      });
+    },
+  });
+  send.disabled = !swapGive && !Number(swapExtra || 0);
+  extra.addEventListener("input", () => {
+    swapExtra = extra.value;
+    send.disabled = !swapGive && !Number(swapExtra || 0);
+  });
+  box.appendChild(send);
+  return box;
+}
 
 // ---------- суд: дела об угоне ----------
 //
@@ -15576,10 +18285,20 @@ function pickDojoTab(name) {
 
 function renderDojo(data) {
   dojoData = data;
-  el("dojo-note").textContent = data.said || data.note || "";
+  // У найма и трансферов своя дверь и свои ответы: «боец выставлен»
+  // приходит оттуда, а не из школы. Писать надо то, что сказал
+  // последний ответ, иначе он теряется молча, и игрок жмёт второй раз
+  const own =
+    dojoTab === "hire" ? hireData : dojoTab === "market" ? transferData : null;
+  el("dojo-note").textContent =
+    (own && own.said) || data.said || data.note || "";
 
   const tabs = el("dojo-tabs");
   tabs.textContent = "";
+  // Та же сегментированная дорожка, что в клубе: переключатель
+  // разделов в городе один, и россыпь пузырьков рядом с ней читалась
+  // бы как другой орган управления, хотя делает ровно то же
+  tabs.classList.add("segments");
   DOJO_TABS.forEach(([code, label]) => {
     tabs.appendChild(chip(label, dojoTab === code, () => pickDojoTab(code)));
   });
@@ -15589,6 +18308,18 @@ function renderDojo(data) {
   if (dojoTab === "known") {
     body.appendChild(dojoKnownBox(data));
     body.appendChild(dojoDeedsBox(data));
+    return;
+  }
+  if (dojoTab === "hire") {
+    // Витрина приезжает своей дверью: если её ещё нет — просим и
+    // дорисуем, когда придёт
+    if (!hireData) loadHire();
+    body.appendChild(dojoHireBox());
+    return;
+  }
+  if (dojoTab === "market") {
+    if (!transferData) loadTransfers();
+    body.appendChild(dojoTransferBox());
     return;
   }
   body.appendChild(dojoStudyBox(data));
@@ -15852,6 +18583,7 @@ function dojoAskStart(one) {
   buttons.className = "thing-buttons";
   buttons.append(
     button("Начать изучать", {
+      neon: true,
       onClick: () => {
         closeSheet();
         dojoAction({ action: "start", code: one.code });
@@ -15891,6 +18623,7 @@ function dojoAskLearn(one) {
   buttons.className = "thing-buttons";
   buttons.append(
     button("Подтвердить", {
+      neon: true,
       onClick: () => {
         closeSheet();
         dojoAction({ action: "learn", code: one.code });
@@ -16393,14 +19126,21 @@ function inmatesBox(data) {
     line.className = "neighbour-head";
     const name = document.createElement("span");
     name.className = "neighbour-name";
-    name.textContent = one.name + (one.mine ? " · ты" : "");
+    name.textContent =
+      one.name + (one.level ? " [" + one.level + "]" : "")
+      + (one.mine ? " · ты" : "");
     // Часы у каждого свои: час выхода приезжает с сервера, секунды
     // отсчитывает страница — как у сбора в рейд
     const left = document.createElement("span");
     left.className = "neighbour-clan jail-clock";
     left.dataset.until = String(one.until);
     left.textContent = fullClock(one.left);
-    line.append(name, left);
+    line.append(name);
+    // Карточка сидящего открывается и за решёткой: уровень у него не
+    // пропал, и знать, кого город взял, полезно. Нулевой уровень —
+    // бойца в базе уже нет, и значку нечего открывать
+    if (one.level) line.appendChild(rivalInfo(one));
+    line.appendChild(left);
     row.appendChild(line);
 
     const note = document.createElement("p");
@@ -16532,8 +19272,28 @@ function renderCrowd(data) {
     body.appendChild(robberyBox(data.fight));
     return;
   }
+  // Патруль в доме — строкой над соседями: разыскиваемому её читать
+  // поздно (его уже взяли), а чистому она говорит, где не стоит
+  // задерживаться, если на нём когда-нибудь будет ордер
+  if ((data.patrol ?? -1) >= 0) body.appendChild(patrolNote(data));
   (data.fights || []).forEach((one) => body.appendChild(fightRowCard(one)));
   body.appendChild(crowdList(data));
+}
+
+/** Плашка «в доме патруль»: двое городских, и они смотрят на ордера. */
+function patrolNote(data) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "🚔 В доме патруль";
+  const said = document.createElement("p");
+  said.className = "screen-note";
+  said.textContent =
+    "Двое городских. Разыскиваемого они берут здесь же, без "
+    + "предупреждения и без кнопок.";
+  box.append(head, said);
+  return box;
 }
 
 /** Список соседей: кто в сети, чья семья и можно ли взять за карман. */
@@ -16557,19 +19317,29 @@ function crowdList(data) {
 
 function neighbourCard(one, data) {
   const box = document.createElement("article");
-  box.className = "neighbour" + (one.online ? "" : " away");
+  box.className = "neighbour" + (one.online ? "" : " away")
+    + (one.patrol ? " patrol" : "");
 
+  // Портрета в строке нет ни у кого: в доме стоят и соседи, и
+  // городовые, и узнают их одинаково — по имени с уровнем. Лицо у
+  // городового было, и из-за него список делился надвое по тому, кто
+  // чей, а не по тому, что с человеком в этом доме можно сделать.
+  // Лицо осталось в карточке под ℹ️ — там оно есть и у соседа
   const head = document.createElement("header");
   head.className = "neighbour-head";
   const name = document.createElement("span");
   name.className = "neighbour-name";
   // Розыск виден всем, не только значку: город знает, кого ищут
-  name.textContent = (one.online ? "🟢 " : "⚪️ ") + (one.wanted ? "🔎 " : "")
+  name.textContent = (one.patrol ? "🚔 " : one.online ? "🟢 " : "⚪️ ")
+    + (one.wanted ? "🔎 " : "")
     + one.name + " [" + one.level + "]";
   const where = document.createElement("span");
   where.className = "neighbour-clan";
   where.textContent = one.clan || "";
-  head.append(name, where);
+  // Значок ℹ️ стоит у всякого, кто в доме стоит: и у соседа, и у
+  // городового. Кто перед тобой — это первый вопрос и к тому, кого
+  // собираешься взять за карман, и к тому, кто пришёл за тобой
+  head.append(name, rivalInfo(one), where);
   box.appendChild(head);
 
   const said = document.createElement("p");
@@ -16835,7 +19605,7 @@ function robberyTurnForm(fight) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "crowd-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "Вперёд!";
   go.disabled = !crowdReady(hands);
   go.addEventListener("click", () => {
@@ -17416,7 +20186,13 @@ function guardRow(spot) {
   return row;
 }
 
-/** Наём: кто на руках, кого ставить здесь и что предлагают взять. */
+/** Охрана точки: кто из отряда её держит и кого сюда поставить.
+
+ * Прилавка здесь больше нет. Охрану не покупают — на точку ставят
+ * своего бойца, нанятого в школе: со своими характеристиками, своим
+ * оружием и своей бронёй. Поэтому вместо товара здесь отряд, и у
+ * каждого видно, свободен он, занят другой точкой или лежит.
+ */
 function hireBox(data) {
   const hire = data.hire;
   const box = document.createElement("section");
@@ -17424,61 +20200,81 @@ function hireBox(data) {
   box.id = "turf-hire";
   const head = document.createElement("h2");
   head.className = "shelf-head";
-  head.textContent = hire.side === "merc" ? "Наёмники" : "Патрульные";
+  head.textContent = "Охрана точки";
   box.appendChild(head);
 
-  // Зачем это вообще. Прилавок сам по себе ничего не объясняет, а
+  // Зачем это вообще. Список сам по себе ничего не объясняет, а
   // стоящему на своей пустой точке надо сказать прямо: доход идёт за
   // то, что её держат, а не за флажок на карте
   if (hire.can_post) {
     const call = document.createElement("p");
     call.className = "thing-note hire-call";
-    const ready = hire.mine.filter((one) => !one.spot).length;
-    call.textContent = ready
-      ? "🛡 " + hire.spot_title + " за вами. Выставь человека из резерва:"
-        + " без охраны точка не платит."
-      : "🛡 " + hire.spot_title + " за вами, охраны на ней нет. Найми ниже"
-        + " и выставь здесь же: без охраны точка не платит.";
+    call.textContent =
+      "🛡 " + hire.spot_title + " за вами. Поставь сюда бойца: без охраны"
+      + " точка не платит.";
     box.appendChild(call);
   }
 
-  const note = document.createElement("p");
-  note.className = "thing-note";
-  note.textContent = "На руках " + hire.hired + " из " + hire.cap
-    + ". Платишь ты, и гибнут они насовсем.";
-  box.appendChild(note);
+  if (!hire.squad) {
+    const empty = document.createElement("p");
+    empty.className = "thing-note";
+    empty.textContent =
+      "Отряда пока нет. Бойцов нанимают в Школе боевых искусств — там же,"
+      + " где учат приёмам.";
+    box.appendChild(empty);
+    return box;
+  }
 
-  // Свои: кто в резерве и кого можно поставить здесь
   hire.mine.forEach((one) => {
     const row = document.createElement("article");
-    row.className = "neighbour" + (one.spot ? " away" : "");
+    row.className =
+      "neighbour" + (one.spot || one.hurt ? " away" : "");
     const line = document.createElement("header");
     line.className = "neighbour-head";
     const name = document.createElement("span");
     name.className = "neighbour-name";
     if (one.picture) {
-      const face = picture(one.picture, one.title, "");
+      const face = picture(one.picture, one.title, one.fclass || "");
       face.className = "npc-face";
       name.appendChild(face);
     }
     name.appendChild(
-      document.createTextNode(" " + one.title + " [" + one.level + "]")
+      document.createTextNode(
+        " " + one.title + " [" + one.level + "] " + starMark(one.stars)
+      )
     );
     const where = document.createElement("span");
     where.className = "neighbour-clan";
-    where.textContent = one.spot ? "на точке" : "в резерве";
+    // Трижды разное состояние — трижды разные слова: «в резерве» про
+    // лежачего было бы неправдой, а по ней игрок жмёт кнопку
+    where.textContent = one.hurt
+      ? "в больнице"
+      : one.spot === hire.spot
+        ? "здесь"
+        : one.spot
+          ? "на другой точке"
+          : "свободен";
     line.append(name, where);
     row.appendChild(line);
-    if (!one.spot && hire.can_post) {
-      const buttons = document.createElement("div");
-      buttons.className = "thing-buttons";
+
+    const buttons = document.createElement("div");
+    buttons.className = "thing-buttons";
+    if (one.spot === hire.spot && hire.spot) {
       buttons.appendChild(
-        button("Выставить здесь", {
-          onClick: () => turfAction({ action: "post", hire_id: one.id }),
+        button("Снять с точки", {
+          secondary: true,
+          onClick: () => turfAction({ action: "recall", npc: one.id }),
         })
       );
-      row.appendChild(buttons);
+    } else if (!one.hurt && hire.can_post) {
+      buttons.appendChild(
+        button("Поставить здесь", {
+          neon: true,
+          onClick: () => turfAction({ action: "post", npc: one.id }),
+        })
+      );
     }
+    if (buttons.childElementCount) row.appendChild(buttons);
     box.appendChild(row);
   });
 
@@ -17488,44 +20284,6 @@ function hireBox(data) {
     why.textContent = hire.why;
     box.appendChild(why);
   }
-
-  // Прилавок: три ступени, и каждая со своим лицом и своей ценой
-  const shelf = document.createElement("div");
-  shelf.className = "hire-shelf";
-  hire.grades.forEach((one) => {
-    const card = document.createElement("article");
-    card.className = "hire-card";
-    // Лицо живёт в рамке, а не само по себе: не доехавшая картинка
-    // заменяется значком класса — узлом вместо `img`, — и без рамки
-    // карточка складывалась бы, а кнопка цены растягивалась на её место
-    const frame = document.createElement("div");
-    frame.className = "hire-frame";
-    if (one.picture) {
-      const face = picture(one.picture, one.title, one.fclass || "");
-      face.className = "hire-face";
-      frame.appendChild(face);
-    } else {
-      frame.textContent = one.fclass || "";
-    }
-    card.appendChild(frame);
-    const title = document.createElement("p");
-    title.className = "hire-title";
-    title.textContent = one.title;
-    card.appendChild(title);
-    const said = document.createElement("p");
-    said.className = "hire-note";
-    said.textContent = one.fclass + " " + one.level + " ур.";
-    card.appendChild(said);
-    card.appendChild(
-      button(num(one.price) + " 💰", {
-        disabled: !hire.left,
-        hint: "Больше " + hire.cap + " на руках не держат.",
-        onClick: () => turfAction({ action: "hire", grade: one.code }),
-      })
-    );
-    shelf.appendChild(card);
-  });
-  box.appendChild(shelf);
   return box;
 }
 
@@ -17788,7 +20546,7 @@ function siegeTurnForm(siege) {
   const go = document.createElement("button");
   go.type = "button";
   go.id = "turf-go";
-  go.className = "btn wide";
+  go.className = "btn neon wide";
   go.textContent = "Вперёд!";
   go.disabled = !turfReady(hands);
   go.addEventListener("click", () => {
@@ -20337,6 +23095,10 @@ function paintInterior() {
     // а картинка тяжёлая
     if (pic.getAttribute("src") !== src) pic.src = src;
   });
+  // Кнопка работы висит на виде изнутри, а он только что мог появиться
+  // или исчезнуть: без этой строки она оставалась бы в шапке до
+  // следующей смены экрана — или висела бы на убранной картинке
+  paintWorkEntry(lastTab);
 }
 
 // Файл не доехал — убираем рамку целиком: пустая полоса под заголовком
@@ -20492,6 +23254,19 @@ el("map-cars").addEventListener("click", () => carsHereSheet());
 el("vote-chip").addEventListener("click", () => openBallot());
 startVoteClock();
 watchInteriors();
+
+// Раздачу очков открывает кнопка под характеристиками
+el("hero-up").addEventListener("click", openUpgrade);
+Object.entries(MASTERY_POOLS).forEach(([pool, how]) => {
+  el(how.button).addEventListener("click", () => openMastery(pool));
+});
+
+// Нарисованные иконки подменяют эмодзи, если приехали
+dressTabs();
+// Подложка справочной — туда же: приедет, покажем
+dressClub();
+// Панель могла стать выше: пересчитываем отступ страницы под неё
+window.addEventListener("resize", fitBar);
 
 // Кнопок на панели меньше, чем экранов: лавки открываются с карты
 TABS.forEach((tab) => {
@@ -22061,7 +24836,15 @@ function casinoDrawBox(data) {
 // назад: где встать, сколько проехать и за сколько.
 
 const CASINO_BELT_SPEED = 75;   // точек в секунду вхолостую
-const CASINO_BELT_ROUNDS = 5;   // сколько копий ленты проматывает рывок
+// Сколько предметов проматывает рывок. Счёт в предметах, а не в копиях
+// товара, — нарочно: копия тем короче, чем меньше призов в барабане, и
+// когда владелец переложил лестницу уровней, призов стало девятнадцать
+// вместо тридцати трёх. Путь «пять копий» укоротился вместе с ними на
+// треть, а с ним и хвост, по которому лента подползает к метке: вместо
+// полудюжины предметов за последние секунды оставалось три. В
+// предметах путь от длины копии не зависит, и лента едет одинаково при
+// любом барабане
+const CASINO_BELT_PATH = 165;
 const CASINO_BELT_EDGE = 12;    // ближе этого к краю карточки не встаём
 
 let casinoBeltRun = null;   // узел ленты
@@ -22279,7 +25062,11 @@ function casinoBeltAim(prize, ts) {
     return;
   }
   const ms = left * 1000;
-  const far = casinoBeltWide * CASINO_BELT_ROUNDS * Math.min(1, ms / 5000);
+  // Путь задан предметами, а ехать лента умеет копиями: переводим одно
+  // в другое по тому, сколько призов лежит в копии
+  const far = casinoBeltWide
+    * (CASINO_BELT_PATH / Math.max(1, casinoBeltCodes.length))
+    * Math.min(1, ms / 5000);
   const from = casinoBeltX;
   const rounds = Math.ceil((want - from + far) / casinoBeltWide);
   casinoBeltSpin = {

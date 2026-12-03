@@ -1,0 +1,1046 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Арсенал клуба</title>
+<style>
+  /* Сверочный лист оружейной: панель отбора сверху, дальше сетка
+     карточек «картинка — числа — пометка». Сталь и ринг: холодные
+     нейтрали, кровяной акцент у оружия, стальной — у щитов. */
+  :root {
+    --bg: #16171a;
+    --card: #1e2024;
+    --line: #32353b;
+    --fg: #eceae5;
+    --muted: #9a9892;
+    --steel: #7fb0cc;
+    --blood: #e06a6a;
+    --gold: #d8b45f;
+    --pad: #23262b;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  img { max-width: 100%; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 56px; }
+  h1 {
+    font-size: clamp(24px, 6vw, 34px);
+    letter-spacing: .01em;
+    margin: 0;
+    text-transform: uppercase;
+  }
+  .lede { color: var(--muted); margin: 6px 0 0; max-width: 64ch; }
+  .lede a { color: var(--steel); }
+  .tally {
+    display: flex; flex-wrap: wrap; gap: 6px 18px;
+    margin: 14px 0 0; padding: 0; list-style: none;
+    font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13.5px;
+  }
+  .tally b { color: var(--fg); }
+
+  .bar {
+    position: sticky; top: 0; z-index: 5;
+    margin: 18px 0 0; padding: 10px 0;
+    background: var(--bg); border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  }
+  input[type="search"] {
+    flex: 1 1 200px; min-width: 0;
+    font: inherit; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip, .ghost {
+    font: inherit; font-size: 13.5px;
+    color: var(--muted); background: var(--card);
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  .ghost { border-radius: 8px; color: var(--steel); }
+  .chip[aria-pressed="true"] { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+  .chip.warn[aria-pressed="true"] { background: var(--blood); border-color: var(--blood); color: #16171a; }
+  :focus-visible { outline: 2px solid var(--steel); outline-offset: 2px; }
+
+  .general { margin: 18px 0 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .general h2 {
+    font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
+    margin: 0 0 8px; color: var(--muted); font-weight: 500;
+  }
+  textarea {
+    width: 100%; min-height: 68px;
+    font: inherit; color: var(--fg); background: var(--pad);
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px;
+    resize: vertical;
+  }
+  .state { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; min-height: 1.2em; }
+  /* Все заметки одним текстом: в мини-аппе буфер обмена закрыт, и
+     единственный надёжный способ забрать их — выделить руками */
+  .out { margin: 10px 0 0; }
+  .out label {
+    display: block; font-size: 12.5px; color: var(--muted); margin: 0 0 4px;
+  }
+  .out textarea { min-height: 150px; }
+  .state.saved { color: var(--steel); }
+
+  .group { margin: 26px 0 0; }
+  .group > h2 {
+    font-size: 16px; letter-spacing: .04em; text-transform: uppercase;
+    margin: 0 0 2px;
+  }
+  .group > p { margin: 0 0 12px; color: var(--muted); font-size: 13.5px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px;
+  }
+  .card.flag { border-color: var(--blood); }
+  .shot {
+    width: 120px; height: 120px; border-radius: 8px; overflow: hidden;
+    background: #60656b; display: grid; place-items: center;
+    font-size: 32px; color: #fff; text-decoration: none;
+  }
+  .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .body { min-width: 0; }
+  .name { font-weight: 600; font-size: 16px; margin: 0; }
+  .was { margin: 2px 0 0; font-size: 13px; color: var(--blood); }
+  .code { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0 0; padding: 0; list-style: none; }
+  .tags li {
+    font-size: 12px; color: var(--muted); background: var(--pad);
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px;
+  }
+  .tags li.lvl { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .tags li.fam { color: var(--blood); }
+  .tags li.hold { color: var(--steel); }
+  /* Прилавок: золотом всё, что не лавка клуба, — числа таких вещей
+     назначены руками, и на листе это видно до чтения чисел */
+  .tags li.shop { color: var(--gold); border-color: #4a4126; }
+  .tags li.shop[data-club] { color: var(--muted); border-color: var(--line); }
+  dl.nums {
+    margin: 9px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px;
+    font-size: 13.5px; font-variant-numeric: tabular-nums;
+  }
+  dl.nums dt { color: var(--muted); }
+  dl.nums dd { margin: 0; }
+  .whose { margin: 9px 0 0; font-size: 13px; color: var(--muted); }
+  .whose b { color: var(--fg); }
+  /* Редактор чисел: подпись сверху, поле снизу, и всё это сеткой —
+     на телефоне встаёт в две колонки, на столе в четыре */
+  .edit {
+    grid-column: 1 / -1;
+    display: grid; gap: 6px 10px;
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    margin: 10px 0 0; padding: 10px 0 0;
+    border-top: 1px dashed var(--line);
+  }
+  .edit label { display: block; font-size: 12px; color: var(--muted); }
+  .edit input {
+    width: 100%; margin: 2px 0 0;
+    font: inherit; font-variant-numeric: tabular-nums;
+    color: var(--fg); background: var(--pad);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px;
+  }
+  .edit .unit { color: var(--muted); font-size: 11px; }
+  .edit .was { color: var(--steel); font-size: 11px; display: none; }
+  .edit .moved input { border-color: var(--steel); color: var(--steel); }
+  .edit .moved .was { display: inline; }
+  .edit .moved label { color: var(--steel); }
+  .tweaked { border-color: var(--steel); }
+  /* Снятое с прилавка — тусклее: оно вне игры, и настраивать его
+     обычно незачем. По кнопке «Снятые» его видно наравне с остальным */
+  .card.gone { opacity: .62; }
+  .card.gone .shot { filter: grayscale(1); }
+
+  /* Кому эта вещь: галочки класса в строку, как чипы */
+  .whom { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .whom span.head { color: var(--muted); font-size: 12px; }
+  .whom label {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 13px; color: var(--fg);
+  }
+  .whom.moved span.head, .whom.moved label { color: var(--steel); }
+  select {
+    font: inherit; font-size: 13.5px;
+    color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px;
+  }
+
+  .note { grid-column: 1 / -1; }
+  .note label {
+    display: block; font-size: 12px; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--muted); margin: 2px 0 5px;
+  }
+  .note textarea { min-height: 54px; }
+  .marked { border-color: var(--steel); }
+  .marked .note label { color: var(--steel); }
+  .empty { margin: 24px 0; color: var(--muted); }
+  @media (max-width: 420px) {
+    .card { grid-template-columns: 92px minmax(0, 1fr); }
+    .shot { width: 92px; height: 92px; font-size: 26px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Арсенал клуба</h1>
+  <p class="lede">Всё, что боец берёт в руки: оружие по видам, потом щиты и
+    единственный огнестрел. Картинки — прямо из бакета, числа и наборы — из
+    каталога этого выката. Рамкой обведено то, где картинки нет или она спорит
+    с названием; кнопка «Нужен арт» оставляет на листе только их, «По наборам»
+    перекладывает лист линиями наборов.</p>
+  <p class="lede">Числа у каждой вещи правятся прямо здесь: поменянное подсвечивается
+    и помнит, что было. Уровень меняется на месте — вещь сразу переезжает на свою
+    ступень и попадает под отбор по уровню; галочками рядом правят, кому эта вещь
+    предназначена. На игру это не влияет — правки живут в этом браузере, и
+    кнопка «Скопировать правки» собирает их списком «поле: было → стало», по
+    которому их переносят в каталог игры. Пометки про арт — отдельной графой у
+    карточки.</p>
+  <p class="lede">У каждой вещи написано, с какого она прилавка: лавка клуба,
+    добыча стычки с фанатами, добыча секретной базы, награда, форма должности
+    или звёзды. Золотом помечено всё, что не лавка, — числа таких вещей
+    назначает владелец, а не стол ступеней, и править их приходится порознь.
+    Отбор «любой прилавок» оставляет на листе один из них, а поиск по слову
+    «добыча» собирает рейдовое разом: с рейда падает только то, что стоит на
+    его ступени.</p>
+  <p class="lede">Снятое с прилавка на листе тусклое и по умолчанию скрыто: эти вещи
+    вне игры, и настраивать их обычно незачем. Кнопка «Снятые» показывает их
+    наравне с остальным.</p>
+  <p class="lede">Правка, которую уже перенесли в игру, снимается сама: лист
+    сверяет сохранённые правки с каталогом этого выката и оставляет только те,
+    что ещё ждут переноса. Сколько снялось, напишет строка под кнопками.</p>
+  <p class="lede">Заметки пишутся у каждой вещи и в общей записке, живут в этом
+    браузере и никуда не уходят сами. Кнопка «Показать заметки» собирает их
+    одним текстом прямо на странице — выделил, скопировал, отдал. Счётчик
+    наверху показывает, сколько их написано.</p>
+  <p class="lede">Лист показывает вещи списком. Чтобы увидеть, что стоит на какой
+    ступени и где ступень пуста, откройте <a href="/steps">лестницу ступеней</a>:
+    там тот же каталог, но разложенный по столу ступеней.</p>
+  <ul class="tally" id="tally"></ul>
+
+  <div class="bar">
+    <input type="search" id="find" placeholder="Поиск по названию, набору, классу" autocomplete="off">
+    <select id="level" aria-label="Отбор по уровню"></select>
+    <select id="counter" aria-label="Отбор по прилавку"></select>
+    <div class="chips" id="chips"></div>
+    <button type="button" class="ghost" id="reload">Обновить картинки</button>
+    <button type="button" class="ghost" id="copy">Скопировать пометки</button>
+    <button type="button" class="ghost" id="show-notes">Показать заметки</button>
+    <button type="button" class="ghost" id="save">Скачать пометки</button>
+    <button type="button" class="ghost" id="copy-tweaks">Скопировать правки</button>
+    <button type="button" class="ghost" id="save-tweaks">Скачать правки</button>
+    <button type="button" class="ghost" id="drop-tweaks">Сбросить правки</button>
+  </div>
+
+  <section class="general">
+    <h2>Общая записка</h2>
+    <textarea id="general" placeholder="Что поправить по всему арсеналу: стиль, фон, кадрирование"></textarea>
+    <p class="state" id="general-state"></p>
+    <div class="out" id="notes-out" hidden>
+      <label for="notes-text">Все заметки одним текстом — выдели и скопируй</label>
+      <textarea id="notes-text" readonly rows="8"></textarea>
+    </div>
+  </section>
+
+  <div id="list"><p class="empty">Загружаю каталог…</p></div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const list = document.getElementById("list");
+  const notes = new Map();
+  const fields = new Map();
+  const KINDS = ["Оружие", "Щит", "Огнестрел"];
+  const state = {
+    kind: "", flagged: false, text: "", bySet: false, gone: false, level: "",
+    counter: "",
+  };
+  let ITEMS = [];
+  let CLASSES = [];
+  let stamp = 0;
+  let tweakTimer = 0;
+
+  // Пометки живут в этом браузере: сервер их не хранит, и на игру они
+  // не влияют. Чтение и запись обёрнуты — в приватном окне хранилище
+  // бросает, и лист от этого падать не должен
+  const KEY = "arsenal-notes";
+  const STAMP = "arsenal-stamp";
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEY) || "{}");
+    Object.entries(kept).forEach(([code, text]) => notes.set(code, String(text)));
+    stamp = Number(localStorage.getItem(STAMP)) || 0;
+  } catch (e) { /* приватное окно */ }
+
+  function keep() {
+    try {
+      const flat = {};
+      notes.forEach((text, code) => { if (text.trim()) flat[code] = text; });
+      localStorage.setItem(KEY, JSON.stringify(flat));
+      said("Пометки сохранены в этом браузере", "saved");
+    } catch (e) {
+      said("Браузер не дал сохранить пометки — скопируй их кнопкой сверху", "");
+    }
+    // Счётчик заметок наверху идёт за написанным: по нему видно, что
+    // заметка не потерялась, не листая весь лист
+    paintTally();
+  }
+
+  // Правки чисел живут рядом с пометками и так же только в этом
+  // браузере: сервер их не знает, на игру они не влияют. Хранится
+  // только то, что отличается от каталога, — тогда новый выкат с
+  // новыми числами не тащит за собой старые правки молча
+  const TWEAKS = "arsenal-tweaks";
+  const tweaks = new Map();
+  try {
+    const kept = JSON.parse(localStorage.getItem(TWEAKS) || "{}");
+    Object.entries(kept).forEach(([code, fields]) => {
+      // Числа приходят числами, а «кому вещь» — списком кодов классов
+      tweaks.set(code, new Map(Object.entries(fields).map(
+        ([f, v]) => [f, Array.isArray(v) ? v.slice() : Number(v)]
+      )));
+    });
+  } catch (e) { /* приватное окно */ }
+
+  function keepTweaks() {
+    try {
+      const flat = {};
+      tweaks.forEach((fields, code) => {
+        if (!fields.size) return;
+        flat[code] = Object.fromEntries(fields);
+      });
+      localStorage.setItem(TWEAKS, JSON.stringify(flat));
+      said(tweakCount() ? "Правки сохранены в этом браузере" : "Правок нет", "saved");
+    } catch (e) {
+      said("Браузер не дал сохранить правки — скопируй их кнопкой сверху", "");
+    }
+    paintTally();
+  }
+
+  // Правка, которую уже перенесли в игру, перестаёт быть правкой.
+  // Хранятся они в браузере владельца и переживают выкат: пока их не
+  // снимать, лист после переноса показывает «было 2 → стало 10» там,
+  // где в каталоге уже стоит 10, и владелец видит на свежей странице
+  // свои старые пометки. Сверяем каждую с каталогом этого выката и
+  // снимаем совпавшие — остаются только те, что ещё ждут переноса
+  function settleTweaks() {
+    let gone = 0;
+    ITEMS.forEach((one) => {
+      const fields = tweaks.get(one.code);
+      if (!fields || !fields.size) return;
+      (one.edit || []).forEach((field) => {
+        if (!fields.has(field.field)) return;
+        const mine = fields.get(field.field);
+        const same = Array.isArray(mine)
+          ? sameClasses(mine, one.for_classes || [])
+          : Number(mine) === Number(field.value);
+        if (same) {
+          fields.delete(field.field);
+          gone += 1;
+        }
+      });
+      if (!fields.size) tweaks.delete(one.code);
+    });
+    if (gone) {
+      try {
+        localStorage.setItem(TWEAKS, JSON.stringify(
+          Object.fromEntries([...tweaks].map(
+            ([code, fields]) => [code, Object.fromEntries(fields)]
+          ))
+        ));
+      } catch (e) { /* приватное окно */ }
+      said(gone + " " + plural(gone, "правка уже в игре — снята",
+                               "правки уже в игре — сняты",
+                               "правок уже в игре — сняты"), "saved");
+    }
+    return gone;
+  }
+
+  function tweakCount() {
+    let total = 0;
+    tweaks.forEach((fields) => { total += fields.size; });
+    return total;
+  }
+
+  function tweakOf(code, field) {
+    const fields = tweaks.get(code);
+    return fields ? fields.get(field) : undefined;
+  }
+
+  // Действующее значение: правка, если она есть, иначе каталог. Уровень
+  // спрашивают и отбор, и заголовок карточки, и порядок внутри группы —
+  // поэтому он живой: поменяли число, и вещь тут же на своей ступени
+  function levelNow(one) {
+    const moved = tweakOf(one.code, "level_required");
+    return moved === undefined ? one.level : moved;
+  }
+
+  function classesNow(one) {
+    const moved = tweakOf(one.code, "for_classes");
+    return moved === undefined ? one.for_classes || [] : moved;
+  }
+
+  function sameClasses(first, second) {
+    if (first.length !== second.length) return false;
+    const left = [...first].sort().join(",");
+    const right = [...second].sort().join(",");
+    return left === right;
+  }
+
+  function tweaksText() {
+    const lines = [];
+    let things = 0;
+    ITEMS.forEach((one) => {
+      const fields = tweaks.get(one.code);
+      if (!fields || !fields.size) return;
+      things += 1;
+      lines.push("", one.code + "  " + one.title + " (ур. " + one.level + ")");
+      one.edit.forEach((field) => {
+        if (!fields.has(field.field)) return;
+        const unit = field.unit === "%" ? "%" : "";
+        lines.push(
+          "  " + field.field + ": " + field.value + unit
+          + " → " + fields.get(field.field) + unit
+        );
+      });
+      if (fields.has("for_classes")) {
+        const was = (one.for_classes || []).join(", ") || "все классы";
+        const now = fields.get("for_classes").join(", ") || "никому";
+        lines.push("  for_classes: " + was + " → " + now);
+      }
+    });
+    if (!things) return "Правок пока нет.";
+    return (
+      "Правки параметров: вещей " + things + ", чисел " + tweakCount()
+      + "\nПоля названы так, как в каталоге игры."
+      + lines.join("\n")
+    );
+  }
+
+  function said(text, cls) {
+    const box = document.getElementById("general-state");
+    box.className = "state " + (cls || "");
+    box.textContent = text;
+  }
+
+  // Имена файлов в бакете не меняются, и браузер охотно отдаёт старую
+  // копию из кеша. Версия в адресе её обходит
+  const shot = (url) => (stamp ? url + (url.includes("?") ? "&" : "?") + "v=" + stamp : url);
+
+  const chips = document.getElementById("chips");
+  KINDS.forEach((kind) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.textContent = kind;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => {
+      state.kind = state.kind === kind ? "" : kind;
+      paintChips();
+      render();
+    });
+    chips.appendChild(b);
+  });
+  const flagChip = document.createElement("button");
+  flagChip.type = "button";
+  flagChip.className = "chip warn";
+  flagChip.textContent = "Нужен арт";
+  flagChip.setAttribute("aria-pressed", "false");
+  flagChip.addEventListener("click", () => {
+    state.flagged = !state.flagged;
+    paintChips();
+    render();
+  });
+  chips.appendChild(flagChip);
+
+  // Два взгляда на один арсенал. По видам — чтобы судить, похожи ли
+  // топоры на топоры: вещи вида стоят рядом, от младшей ступени к
+  // старшей. По наборам — чтобы судить линию: у набора свой стиль, и
+  // его видно только тогда, когда вещи набора лежат вместе
+  const setChip = document.createElement("button");
+  setChip.type = "button";
+  setChip.className = "chip";
+  setChip.textContent = "По наборам";
+  setChip.setAttribute("aria-pressed", "false");
+  setChip.addEventListener("click", () => {
+    state.bySet = !state.bySet;
+    paintChips();
+    render();
+  });
+  chips.appendChild(setChip);
+
+  // Снятое с прилавка по умолчанию не показывается: эти вещи вне игры,
+  // и в настройке характеристик они только мешают. Кнопка возвращает их
+  // на лист — у владельцев они остались, и числа у них свои
+  const goneChip = document.createElement("button");
+  goneChip.type = "button";
+  goneChip.className = "chip";
+  goneChip.textContent = "Снятые";
+  goneChip.setAttribute("aria-pressed", "false");
+  goneChip.addEventListener("click", () => {
+    state.gone = !state.gone;
+    paintChips();
+    render();
+  });
+  chips.appendChild(goneChip);
+
+  function paintChips() {
+    [...chips.children].forEach((b) => {
+      let on = state.kind === b.textContent;
+      if (b === flagChip) on = state.flagged;
+      if (b === setChip) on = state.bySet;
+      if (b === goneChip) on = state.gone;
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  // Отбор по уровню: ступени берутся из самого каталога, а считается
+  // действующий уровень — тот, что стоит в поле после правки
+  const levelBox = document.getElementById("level");
+  levelBox.addEventListener("change", () => {
+    state.level = levelBox.value;
+    render();
+  });
+
+  // Отбор по прилавку: откуда вещь берётся. Числа клубной вещи считает
+  // стол ступеней, числа всех прочих назначает владелец, и смотреть на
+  // них приходится порознь
+  const counterBox = document.getElementById("counter");
+  counterBox.addEventListener("change", () => {
+    state.counter = counterBox.value;
+    render();
+  });
+
+  function fillCounters(names) {
+    counterBox.textContent = "";
+    const any = document.createElement("option");
+    any.value = "";
+    any.textContent = "любой прилавок";
+    counterBox.appendChild(any);
+    (names || []).forEach((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      counterBox.appendChild(option);
+    });
+    counterBox.value = state.counter;
+  }
+
+  function fillLevels() {
+    const steps = [...new Set(ITEMS.map((one) => one.level))].sort((a, b) => a - b);
+    levelBox.textContent = "";
+    const any = document.createElement("option");
+    any.value = "";
+    any.textContent = "любой уровень";
+    levelBox.appendChild(any);
+    steps.forEach((step) => {
+      const option = document.createElement("option");
+      option.value = String(step);
+      option.textContent = step + " уровень";
+      levelBox.appendChild(option);
+    });
+    levelBox.value = state.level;
+  }
+
+  document.getElementById("find").addEventListener("input", (e) => {
+    state.text = e.target.value.trim().toLowerCase();
+    render();
+  });
+
+  document.getElementById("reload").addEventListener("click", () => {
+    stamp = Date.now();
+    try { localStorage.setItem(STAMP, String(stamp)); } catch (e) { /* приватное окно */ }
+    document.querySelectorAll("img[data-src]").forEach((img) => {
+      img.src = shot(img.dataset.src);
+    });
+    said("Картинки запрошены заново", "saved");
+  });
+
+  function noteCount() {
+    let total = 0;
+    notes.forEach((text) => { if (text.trim()) total += 1; });
+    return total;
+  }
+
+  function asText() {
+    const lines = [];
+    const general = (notes.get("__general") || "").trim();
+    if (general) lines.push("Общая записка: " + general, "");
+    ITEMS.forEach((one) => {
+      const text = (notes.get(one.code) || "").trim();
+      if (text) lines.push("- " + one.title + " (" + one.code + "): " + text);
+    });
+    return lines.length ? lines.join("\n") : "Пометок пока нет.";
+  }
+
+  // Заметки одним текстом, прямо на странице. Буфер обмена в
+  // телеграмном браузере закрыт, и раньше на отказе лист сваливал весь
+  // текст в поле общей записки — то есть затирал написанное там. Теперь
+  // на отказе открывается эта панель: выделить и скопировать руками
+  // можно всегда, а записка остаётся запиской
+  function showNotes(reason) {
+    const box = document.getElementById("notes-out");
+    const area = document.getElementById("notes-text");
+    area.value = asText();
+    box.hidden = false;
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    area.focus();
+    area.select();
+    if (reason) said(reason, "");
+  }
+
+  document.getElementById("show-notes").addEventListener("click", () => {
+    showNotes(noteCount()
+      ? noteCount() + " " + plural(noteCount(), "заметка", "заметки", "заметок")
+        + " — выдели и скопируй"
+      : "Заметок пока нет");
+  });
+
+  document.getElementById("copy").addEventListener("click", async (e) => {
+    const out = asText();
+    try {
+      await navigator.clipboard.writeText(out);
+      e.target.textContent = "Скопировано";
+      setTimeout(() => { e.target.textContent = "Скопировать пометки"; }, 1600);
+    } catch (err) {
+      showNotes("Буфер обмена закрыт — заметки ниже, выдели и скопируй");
+    }
+  });
+
+  document.getElementById("save").addEventListener("click", () => {
+    const blob = new Blob([asText()], { type: "text/plain;charset=utf-8" });
+    const away = document.createElement("a");
+    away.href = URL.createObjectURL(blob);
+    away.download = "арсенал-пометки.txt";
+    document.body.appendChild(away);
+    away.click();
+    away.remove();
+    setTimeout(() => URL.revokeObjectURL(away.href), 4000);
+  });
+
+  // Выгрузка правок названа и наружу: по ней лист проверяют в
+  // браузерном тесте, и по ней же её читают из консоли, когда
+  // буфер обмена в мини-аппе недоступен
+  window.arsenalTweaks = tweaksText;
+  window.arsenalNotes = asText;
+
+  document.getElementById("copy-tweaks").addEventListener("click", async (e) => {
+    const out = tweaksText();
+    try {
+      await navigator.clipboard.writeText(out);
+      e.target.textContent = "Скопировано";
+      setTimeout(() => { e.target.textContent = "Скопировать правки"; }, 1600);
+    } catch (err) {
+      const box = document.getElementById("general");
+      box.value = out;
+      box.focus();
+      box.select();
+    }
+  });
+
+  document.getElementById("save-tweaks").addEventListener("click", () => {
+    const blob = new Blob([tweaksText()], { type: "text/plain;charset=utf-8" });
+    const away = document.createElement("a");
+    away.href = URL.createObjectURL(blob);
+    away.download = "арсенал-правки.txt";
+    document.body.appendChild(away);
+    away.click();
+    away.remove();
+    setTimeout(() => URL.revokeObjectURL(away.href), 4000);
+  });
+
+  document.getElementById("drop-tweaks").addEventListener("click", () => {
+    if (!tweakCount()) {
+      said("Правок и так нет", "");
+      return;
+    }
+    if (!window.confirm("Сбросить все правки чисел? Пометки про арт останутся.")) {
+      return;
+    }
+    tweaks.clear();
+    keepTweaks();
+    render();
+  });
+
+  function tag(text, cls) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    if (cls) li.className = cls;
+    return li;
+  }
+
+  function pair(dl, label, value) {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    dl.append(dt, dd);
+  }
+
+  function card(one) {
+    const box = document.createElement("article");
+    box.className = "card" + (one.drawn ? " flag" : "") + (one.retired ? " gone" : "");
+    if ((notes.get(one.code) || "").trim()) box.classList.add("marked");
+
+    // Картинка — ссылкой: нажатие открывает файл бакета целиком, в
+    // своём размере. Сверять арт по клетке 120 на 120 неудобно
+    const pic = document.createElement("a");
+    pic.className = "shot";
+    pic.href = one.image;
+    pic.target = "_blank";
+    pic.rel = "noreferrer";
+    const img = document.createElement("img");
+    img.alt = one.title;
+    img.loading = "lazy";
+    img.dataset.src = one.image;
+    img.src = shot(one.image);
+    img.addEventListener("error", () => {
+      pic.textContent = one.icon || "—";
+      pic.title = "Файла в бакете нет";
+    }, { once: true });
+    pic.appendChild(img);
+
+    const body = document.createElement("div");
+    body.className = "body";
+
+    const name = document.createElement("p");
+    name.className = "name";
+    name.textContent = one.title;
+    body.appendChild(name);
+
+    if (one.drawn) {
+      const was = document.createElement("p");
+      was.className = "was";
+      was.textContent = "на картинке: " + one.drawn;
+      body.appendChild(was);
+    }
+
+    const code = document.createElement("span");
+    code.className = "code";
+    code.textContent = one.code;
+    body.appendChild(code);
+
+    const tags = document.createElement("ul");
+    tags.className = "tags";
+    tags.appendChild(tag(one.kind));
+    const levelTag = tag(levelNow(one) + " ур.", "lvl");
+    tags.appendChild(levelTag);
+    if (one.family) tags.appendChild(tag(one.family, "fam"));
+    if (one.damage_kind) tags.appendChild(tag(one.damage_kind + " урон"));
+    if (one.heavy) tags.appendChild(tag("тяжёлое", "hold"));
+    if (one.hand) tags.appendChild(tag(one.hand));
+    if (one.hold) tags.appendChild(tag(one.hold, "hold"));
+    if (one.mastery) tags.appendChild(tag("владение " + one.mastery, "lvl"));
+    // Прилавок пишем всем, включая лавку клуба: на листе рядом лежат
+    // вещи пяти разных прилавков, и «откуда она» — первое, что нужно
+    // знать, прежде чем править числа
+    if (one.counter) {
+      const shop = tag(one.counter, "shop");
+      if (one.counter === "лавка клуба") shop.dataset.club = "1";
+      tags.appendChild(shop);
+    }
+    if (one.retired) tags.appendChild(tag("снято с прилавка"));
+    body.appendChild(tags);
+
+    const dl = document.createElement("dl");
+    dl.className = "nums";
+    if (one.damage) pair(dl, "Урон", one.damage[0] + "–" + one.damage[1]);
+    if (one.armor) pair(dl, "Броня", one.armor[0] + "–" + one.armor[1]);
+    if (one.shots) pair(dl, "Патроны", String(one.shots));
+    Object.entries(one.gains).forEach(([k, v]) => pair(dl, k, "+" + v));
+    Object.entries(one.shares).forEach(([k, v]) => pair(dl, k, "+" + v + "%"));
+    const need = Object.entries(one.requires).map(([k, v]) => k + " " + v).join(", ");
+    if (need) pair(dl, "Нужно", need);
+    if (one.stars) pair(dl, "Цена", one.stars + " ⭐");
+    else if (one.price) pair(dl, "Цена", one.price + " 💰");
+    if (dl.children.length) body.appendChild(dl);
+
+    const whose = document.createElement("p");
+    whose.className = "whose";
+    if (one.set) {
+      whose.append("набор ");
+      const b = document.createElement("b");
+      b.textContent = one.set;
+      whose.append(b, " · ");
+    }
+    // Строка «кому» перерисовывается вместе с галочками: число в поле
+    // и подпись под карточкой обязаны говорить одно и то же
+    const whoseTail = document.createElement("span");
+    const paintWhose = () => {
+      whoseTail.textContent = "";
+      const titles = classesNow(one)
+        .map((code) => (CLASSES.find((other) => other.code === code) || {}).title)
+        .filter(Boolean);
+      if (!titles.length) {
+        whoseTail.textContent = "для всех классов";
+        return;
+      }
+      whoseTail.append("класс ");
+      const b = document.createElement("b");
+      b.textContent = titles.join(", ");
+      whoseTail.append(b);
+    };
+    paintWhose();
+    whose.appendChild(whoseTail);
+    body.appendChild(whose);
+
+    // Числа правятся здесь же: поле на каждое, подпись сверху, и
+    // рядом — что стояло в каталоге, если число поменяли
+    const edit = document.createElement("div");
+    edit.className = "edit";
+    (one.edit || []).forEach((field) => {
+      const cell = document.createElement("div");
+      const label = document.createElement("label");
+      label.htmlFor = "edit-" + one.code + "-" + field.field;
+      label.append(field.title);
+      if (field.unit) {
+        const unit = document.createElement("span");
+        unit.className = "unit";
+        unit.textContent = " " + field.unit;
+        label.append(unit);
+      }
+      const input = document.createElement("input");
+      input.type = "number";
+      input.inputMode = "numeric";
+      input.id = label.htmlFor;
+      input.step = "1";
+      const moved = tweakOf(one.code, field.field);
+      input.value = String(moved === undefined ? field.value : moved);
+      const was = document.createElement("span");
+      was.className = "was";
+      was.textContent = "было " + field.value + (field.unit === "%" ? "%" : "");
+      const paint = () => {
+        const changed = tweakOf(one.code, field.field) !== undefined;
+        cell.classList.toggle("moved", changed);
+        box.classList.toggle("tweaked", Boolean((tweaks.get(one.code) || new Map()).size));
+      };
+      input.addEventListener("input", () => {
+        const now = input.value.trim();
+        const fields = tweaks.get(one.code) || new Map();
+        if (now === "" || Number(now) === field.value || Number.isNaN(Number(now))) {
+          fields.delete(field.field);
+        } else {
+          fields.set(field.field, Number(now));
+        }
+        if (fields.size) tweaks.set(one.code, fields);
+        else tweaks.delete(one.code);
+        paint();
+        // Уровень виден в шапке карточки, и менять его надо на месте:
+        // число в поле и число в значке обязаны совпадать всегда
+        if (field.field === "level_required") {
+          levelTag.textContent = levelNow(one) + " ур.";
+          levelTag.classList.toggle("moved", tweakOf(one.code, "level_required") !== undefined);
+        }
+        clearTimeout(tweakTimer);
+        tweakTimer = setTimeout(keepTweaks, 500);
+      });
+      if (field.field === "level_required") {
+        // А переезжает вещь, когда поле отпустили: перекладывать лист
+        // на каждую нажатую цифру значило бы отнимать у поля ввод
+        input.addEventListener("change", () => {
+          keepTweaks();
+          render();
+        });
+      }
+      cell.append(label, input, was);
+      paint();
+      edit.appendChild(cell);
+    });
+
+    // Кому эта вещь: галочки по классам. Пусто — вещь предлагают всем,
+    // и так в каталоге записаны служебные вещи
+    const whom = document.createElement("div");
+    whom.className = "whom";
+    const head = document.createElement("span");
+    head.className = "head";
+    head.textContent = "Кому:";
+    whom.appendChild(head);
+    const paintWhom = () => {
+      const changed = tweakOf(one.code, "for_classes") !== undefined;
+      whom.classList.toggle("moved", changed);
+      box.classList.toggle("tweaked", Boolean((tweaks.get(one.code) || new Map()).size));
+      paintWhose();
+    };
+    CLASSES.forEach((fclass) => {
+      const label = document.createElement("label");
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.id = "whom-" + one.code + "-" + fclass.code;
+      tick.checked = classesNow(one).includes(fclass.code);
+      tick.addEventListener("change", () => {
+        const now = CLASSES
+          .filter((other) => document.getElementById(
+            "whom-" + one.code + "-" + other.code
+          ).checked)
+          .map((other) => other.code);
+        const fields = tweaks.get(one.code) || new Map();
+        if (sameClasses(now, one.for_classes || [])) fields.delete("for_classes");
+        else fields.set("for_classes", now);
+        if (fields.size) tweaks.set(one.code, fields);
+        else tweaks.delete(one.code);
+        paintWhom();
+        keepTweaks();
+      });
+      label.append(tick, fclass.title);
+      whom.appendChild(label);
+    });
+    paintWhom();
+
+    const note = document.createElement("div");
+    note.className = "note";
+    const label = document.createElement("label");
+    label.htmlFor = "note-" + one.code;
+    label.textContent = "Пометка";
+    const area = document.createElement("textarea");
+    area.id = "note-" + one.code;
+    area.placeholder = "Что не так с картинкой или вещью";
+    area.value = notes.get(one.code) || "";
+    let timer = 0;
+    area.addEventListener("input", () => {
+      notes.set(one.code, area.value);
+      box.classList.toggle("marked", Boolean(area.value.trim()));
+      clearTimeout(timer);
+      timer = setTimeout(keep, 500);
+    });
+    note.append(label, area);
+    fields.set(one.code, area);
+
+    box.append(pic, body, edit, whom, note);
+    return box;
+  }
+
+  function matches(one) {
+    if (state.kind && one.kind !== state.kind) return false;
+    if (state.flagged && !one.drawn) return false;
+    if (one.retired && !state.gone) return false;
+    if (state.level && String(levelNow(one)) !== state.level) return false;
+    if (state.counter && one.counter !== state.counter) return false;
+    if (!state.text) return true;
+    const hay = [one.title, one.drawn, one.code, one.set, one.family, one.hold,
+                 one.kind, one.counter]
+      .concat(one.classes).join(" ").toLowerCase();
+    return hay.includes(state.text);
+  }
+
+  function plural(n, one, few, many) {
+    const ten = n % 10;
+    const hundred = n % 100;
+    if (ten === 1 && hundred !== 11) return one;
+    if (ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14)) return few;
+    return many;
+  }
+
+  function render() {
+    const shown = ITEMS.filter(matches);
+    list.textContent = "";
+    fields.clear();
+    if (!shown.length) {
+      const nothing = document.createElement("p");
+      nothing.className = "empty";
+      nothing.textContent = "Под отбор ничего не попало.";
+      list.appendChild(nothing);
+      return;
+    }
+    const groups = new Map();
+    shown.forEach((one) => {
+      const head = state.bySet
+        ? (one.set ? "Набор «" + one.set + "»" : "Без набора · " + one.kind)
+        : (one.family || one.kind);
+      if (!groups.has(head)) groups.set(head, []);
+      groups.get(head).push(one);
+    });
+    groups.forEach((rows) => {
+      rows.sort((a, b) => levelNow(a) - levelNow(b) || a.title.localeCompare(b.title));
+    });
+    groups.forEach((rows, head) => {
+      const section = document.createElement("section");
+      section.className = "group";
+      const h2 = document.createElement("h2");
+      h2.textContent = head;
+      const sub = document.createElement("p");
+      const apart = rows.filter((one) => one.drawn).length;
+      sub.textContent = rows.length + " " + plural(rows.length, "вещь", "вещи", "вещей")
+        + (apart ? " · нужен арт: " + apart : "");
+      const grid = document.createElement("div");
+      grid.className = "grid";
+      rows.forEach((one) => grid.appendChild(card(one)));
+      section.append(h2, sub, grid);
+      list.appendChild(section);
+    });
+  }
+
+  // Счётчик наверху: сколько чего в арсенале и сколько чисел поменяно.
+  // Последнее меняется на ходу, поэтому выдача запоминается
+  let COUNTS = {};
+
+  function tally(counts) {
+    COUNTS = counts;
+    paintTally();
+  }
+
+  function paintTally() {
+    const box = document.getElementById("tally");
+    if (!box) return;
+    box.textContent = "";
+    const rows = [
+      ["всего", COUNTS.all],
+      ["оружие", COUNTS.weapons],
+      ["щиты", COUNTS.shields],
+      ["в лавке клуба", COUNTS.in_club],
+      ["моих заметок", noteCount()],
+      ["в наборах", COUNTS.in_sets],
+      ["нужен арт", COUNTS.drawn_apart],
+      ["снято с прилавка", COUNTS.retired],
+    ];
+    const moved = tweakCount();
+    if (moved) rows.push(["чисел поменяно", moved]);
+    rows.forEach(([label, n]) => {
+      if (n === undefined) return;
+      const li = document.createElement("li");
+      const b = document.createElement("b");
+      b.textContent = n;
+      li.append(b, " " + label);
+      box.appendChild(li);
+    });
+  }
+
+  const general = document.getElementById("general");
+  general.value = notes.get("__general") || "";
+  let generalTimer = 0;
+  general.addEventListener("input", () => {
+    notes.set("__general", general.value);
+    clearTimeout(generalTimer);
+    generalTimer = setTimeout(keep, 500);
+  });
+
+  fetch("api/arsenal")
+    .then((answer) => {
+      if (!answer.ok) throw new Error("сервер ответил " + answer.status);
+      return answer.json();
+    })
+    .then((data) => {
+      ITEMS = data.items || [];
+      CLASSES = data.classes || [];
+      settleTweaks();
+      tally(data.counts || {});
+      fillLevels();
+      fillCounters(data.counters);
+      render();
+    })
+    .catch((err) => {
+      list.textContent = "";
+      const oops = document.createElement("p");
+      oops.className = "empty";
+      oops.textContent = "Каталог не загрузился: " + err.message;
+      list.appendChild(oops);
+    });
+})();
+</script>
+</body>
+</html>

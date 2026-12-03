@@ -106,24 +106,45 @@ async def stand(db: Database, user_ids: list[int], code: str) -> None:
         await db.save_player(player)
 
 
+async def a_guard(
+    db, owner_id: int, spot: str, level: int = 9, fclass: str = "tank",
+    name: str = "Громила", stars: int = 1,
+):
+    """Завести бойца в отряде этого игрока и поставить его на точку.
+
+    Пустая точка (`spot=""`) — боец просто в отряде и свободен.
+    """
+    from bot.game.classes import get_class
+    from bot.game.squad import npc_stats
+
+    npc_id = await db.next_npc_id()
+    stats = npc_stats(get_class(fclass), stars, level)
+    npc = Player(
+        user_id=npc_id, nickname=name, class_code=fclass, level=level,
+        **stats.as_dict(),
+    )
+    await db.save_player(npc)
+    await db.add_squad(npc_id, owner_id, stars, 1, NOW)
+    if spot:
+        await db.set_squad_spot(npc_id, spot)
+    return npc
+
+
 async def guard(db: Database, user_id: int, code: str, when: int = NOW) -> None:
-    """Поставить на точку одного наёмника.
+    """Поставить на точку одного бойца своего отряда.
 
     Без охраны точка не платит вовсе, и проверкам про деньги без этого
     шага считать нечего: взятая и брошенная — дом с вывеской.
     """
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
 
     one = await db.get_player(user_id)
-    one.credits += 5_000
     one.location = code
     one.travel_to = None
     one.arrives_at = 0
     await db.save_player(one)
-    await hire(db, await db.get_player(user_id), "merc_5", now=when)
-    taken = [row for row in await db.hirelings_of(user_id) if not row["spot"]]
-    await post(db, await db.get_player(user_id), int(taken[0]["id"]), code,
-               now=when)
+    npc = await a_guard(db, user_id, "", level=5, name=f"Охрана {user_id}")
+    await post_guard(db, await db.get_player(user_id), npc.user_id, code, when)
 
 
 async def seize(db: Database, don: Player, squad: list[int], code: str) -> int:
@@ -309,33 +330,54 @@ async def test_nobody_holds_a_spot_for_free(db):
     assert all("Охранник" in one.name for one in guards)
 
 
-async def test_the_garrison_is_made_of_the_hired(db):
-    """Гарнизон — выставленные нанятые, а не живые бойцы семьи.
+async def test_the_garrison_is_made_of_the_squad(db):
+    """Гарнизон — выставленные бойцы отряда, а не живые бойцы семьи.
 
     Раньше точку держала сама семья — даром, во сне, всем составом.
-    Теперь охрану покупают: наёмник стоит денег и гибнет насовсем.
+    Потом её держали наёмники: ступень с готовыми числами, которую
+    нельзя ни одеть, ни вырастить. Теперь на точку встаёт свой боец, со
+    своими характеристиками и своими вещами.
     """
-    from bot.hire_service import hire, post
-
     don, squad, clan = await family(db, size=3)
     await stand(db, [don.user_id], "bar")
     await db.take_turf("bar", "clan", str(clan.id), NOW)
-    rich = await db.get_player(don.user_id)
-    rich.credits = 10_000
-    await db.save_player(rich)
 
     mine = owner_of_clan(clan.id)
-    # Без наёмников у семьи на точке пусто, и городская охрана за неё
+    # Без выставленных у семьи на точке пусто, и городская охрана за неё
     # не встаёт: город не стережёт дом мафии от другой мафии
     assert await garrison(db, mine, [10], NOW, code="bar") == []
 
-    await hire(db, rich, "merc_9", now=NOW)
-    taken = (await db.hirelings_of(don.user_id))[0]
-    await post(db, rich, int(taken["id"]), "bar", now=NOW)
+    await a_guard(db, don.user_id, "bar")
 
     wall = await garrison(db, mine, [10], NOW, code="bar")
     assert [one.name for one in wall] == ["Громила"]
     assert wall[0].level == 9
+    # Номер в бою сквозной и не равен номеру бойца в базе: иначе он мог
+    # бы совпасть с номером городской охраны
+    assert wall[0].user_id < 0
+
+
+async def test_a_fighter_in_hospital_does_not_hold_the_spot(db):
+    """Лежачий точку не держит: его сняли с неё, когда вынесли."""
+    from bot.squad_service import to_hospital
+
+    don, squad, clan = await family(db, size=3)
+    await stand(db, [don.user_id], "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    npc = await a_guard(db, don.user_id, "bar")
+
+    mine = owner_of_clan(clan.id)
+    assert len(await garrison(db, mine, [10], NOW, code="bar")) == 1
+    await to_hospital(db, npc.user_id, NOW)
+    assert await garrison(db, mine, [10], NOW, code="bar") == []
+
+    # И второй засов: даже если строка осталась с точкой — а это уже
+    # сломанная база, — в гарнизон лежачий всё равно не попадёт.
+    # Правило «побитый не дерётся» держат оба места, потому что цена
+    # ошибки тут — бой бойцом, которого на точке нет
+    await db.set_squad_spot(npc.user_id, "bar")
+    assert len(await db.squad_at("bar")) == 1
+    assert await garrison(db, mine, [10], NOW, code="bar") == []
 
 
 async def test_the_city_guards_stand_where_no_family_rules(db):
@@ -386,7 +428,7 @@ async def test_the_board_names_the_deed_for_each_side(db, client):
     # взятая «три дня назад» по клубному времени, для неё ещё в будущем
     from bot.game.health import now_ts
 
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
 
     long_ago = now_ts() - 3 * DAY_SECONDS
     don, squad, clan = await family(db)
@@ -398,10 +440,7 @@ async def test_the_board_names_the_deed_for_each_side(db, client):
     boss.credits = 20_000
     boss.location = "bar"
     await db.save_player(boss)
-    await hire(db, await db.get_player(don.user_id), "merc_5", now=long_ago)
-    hired = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(hired["id"]), "bar",
-               now=long_ago)
+    await a_guard(db, don.user_id, "bar", level=5, name="Старая охрана")
 
     # Семья: своя точка — охрана, чужие и ничьи — захват
     await stand(db, [don.user_id], "bar")
@@ -433,7 +472,7 @@ async def test_the_board_names_the_deed_for_each_side(db, client):
 
 async def test_the_city_takes_a_free_spot_with_a_patrolman(db):
     """Ничью точку город берёт патрульным, а не отрядом."""
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.turf_war import TurfWar
     from tests.test_police import cop
 
@@ -442,8 +481,7 @@ async def test_the_city_takes_a_free_spot_with_a_patrolman(db):
     officer.credits = 10_000
     await db.save_player(officer)
     officer = await db.get_player(91)
-    await hire(db, officer, "patrol_5", now=NOW)
-    mine = (await db.hirelings_of(91))[0]
+    npc = await a_guard(db, 91, "", level=5, name="Патрульный")
 
     # Отряд на ничью точку город не ведёт
     war = TurfWar(db)
@@ -453,37 +491,226 @@ async def test_the_city_takes_a_free_spot_with_a_patrolman(db):
     finally:
         await war.close()
 
-    # А патрульного ставит — и точка становится городской
-    await post(db, await db.get_player(91), int(mine["id"]), "market", now=NOW)
+    # А бойца ставит — и точка становится городской
+    await post_guard(db, await db.get_player(91), npc.user_id, "market", NOW)
     row = (await db.turf_rows())["market"]
     assert row.owner == owner_of_service("police")
-    assert len(await db.hirelings_at("market")) == 1
+    assert len(await db.squad_at("market")) == 1
 
 
-async def test_one_patrolman_from_one_player_and_ten_in_all(db):
-    """От бойца — один человек, на точке — десять. Кнопка гаснет, а не прячется."""
-    from bot.hire_service import HireError, hire, post
+async def test_one_fighter_from_one_player_and_ten_in_all(db):
+    """От бойца — один человек, на точке — десять. Кнопка гаснет, а не прячется.
+
+    Правило досталось от наёмников и пережило их: оно про саму точку, а
+    не про то, кого на неё ставят. Десять мест — это десять разных
+    людей, а не один богач со всем отрядом.
+    """
+    from bot.squad_service import SquadError, post
     from bot.webapp.turf import build_turf
     from tests.test_police import cop
 
     officer = await cop(db, 92, "Ragnar")
     officer.location = "market"
-    officer.credits = 20_000
     await db.save_player(officer)
-    for _ in range(2):
-        await hire(db, await db.get_player(92), "patrol_5", now=NOW)
-    mine = await db.hirelings_of(92)
-    await post(db, await db.get_player(92), int(mine[0]["id"]), "market",
-               now=NOW)
+    first = await a_guard(db, 92, "", name="Первый")
+    second = await a_guard(db, 92, "", name="Второй")
 
-    with pytest.raises(HireError, match="уже стоит человек"):
-        await post(db, await db.get_player(92), int(mine[1]["id"]), "market",
-                   now=NOW)
+    await post(db, await db.get_player(92), first.user_id, "market", now=NOW)
+    with pytest.raises(SquadError, match="уже стоит человек"):
+        await post(db, await db.get_player(92), second.user_id, "market", now=NOW)
 
     body = await build_turf(db, await db.get_player(92), NOW)
     assert body["hire"]["guarding"] is True, "место под кнопку есть"
     assert body["hire"]["can_post"] is False, "а нажать её нельзя"
     assert "уже стоит человек" in body["hire"]["why"]
+
+
+async def test_a_hurt_fighter_is_not_offered_for_the_spot(db):
+    """Лежачего не ставят, и кнопка говорит почему."""
+    from bot.squad_service import SquadError, post, to_hospital
+    from bot.webapp.turf import build_turf
+    from tests.test_police import cop
+
+    officer = await cop(db, 94, "Марла")
+    officer.location = "market"
+    await db.save_player(officer)
+    npc = await a_guard(db, 94, "", name="Побитый")
+    await to_hospital(db, npc.user_id, NOW)
+
+    with pytest.raises(SquadError, match="в больнице"):
+        await post(db, await db.get_player(94), npc.user_id, "market", now=NOW)
+
+    body = await build_turf(db, await db.get_player(94), NOW)
+    assert body["hire"]["can_post"] is False
+    assert "в больнице" in body["hire"]["why"]
+    assert body["hire"]["mine"][0]["hurt"] is True
+
+
+async def test_without_a_squad_the_spot_button_sends_you_to_school(db):
+    """Ставить некого — и сказано, где брать бойцов."""
+    from bot.webapp.turf import build_turf
+    from tests.test_police import cop
+
+    officer = await cop(db, 95, "Тайлер")
+    officer.location = "market"
+    await db.save_player(officer)
+
+    body = await build_turf(db, await db.get_player(95), NOW)
+    assert body["hire"]["squad"] == 0
+    assert body["hire"]["can_post"] is False
+    assert "Школе" in body["hire"]["why"]
+
+
+async def test_a_fighter_whose_boss_left_the_family_stops_defending_it(db):
+    """Хозяин ушёл из семьи — его боец за неё больше не дерётся.
+
+    Боец воюет за того, за кого воюет хозяин, и ни за кого больше.
+    Сторону его нигде не хранят, поэтому и менять нечего: она читается
+    у хозяина в тот миг, когда собирают гарнизон. Проверяем это там же,
+    а не на выходе из клана: выходов много — ушёл сам, выгнали,
+    уволился со службы, — и каждый пришлось бы помнить.
+    """
+    don, squad, clan = await family(db, size=2)
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    await a_guard(db, squad[1], "bar", level=5, name="Боец семьи")
+
+    mine = owner_of_clan(clan.id)
+    assert len(await garrison(db, mine, [10], NOW, code="bar")) == 1
+
+    # Хозяин вышел из семьи — точка осталась, человек на ней тоже, а
+    # драться за неё ему больше не за кого
+    await db.remove_member(squad[1])
+    assert await garrison(db, mine, [10], NOW, code="bar") == []
+
+
+async def test_the_held_spot_pays_its_guards_in_experience(db):
+    """Отбили штурм — бойцы получили опыт, и только те, кто устоял.
+
+    Платят за отбитый штурм, а не за стояние: доход точки идёт
+    хозяину, а бойцу платят боем. Уложенного в этой же драке не платят
+    вовсе — он её не отстоял.
+    """
+    from bot.game.economy import base_exp
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=3)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    # Хозяин высоко: потолок уровня бойцу не помешает
+    for number in squad[:2]:
+        one = await db.get_player(number)
+        one.level = 20
+        await db.save_player(one)
+    held = await a_guard(db, squad[0], "bar", level=5, name="Устоял")
+    down = await a_guard(db, squad[1], "bar", level=5, name="Упал")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        # Кладём того, кто в бою стоит за второго игрока
+        keys = sorted(siege.wall)
+        for key in keys:
+            if siege.wall[key].name == "Упал":
+                siege.wall[key].hp = 0
+        await war._finish(siege, won=False)
+    finally:
+        await war.close()
+
+    paid = await db.get_player(held.user_id)
+    assert paid.total_exp == base_exp(5), "ставка своего уровня"
+    beaten = await db.get_player(down.user_id)
+    assert beaten.total_exp == 0, "упавший бой не отстоял"
+    assert "получили опыт за оборону" in " ".join(siege.summary)
+
+
+async def test_a_fighter_in_hospital_is_never_paid_for_the_defence(db):
+    """Лежачему не платят, даже если он остался записан на точке.
+
+    В развязке штурма упавших увозят раньше, чем платят уцелевшим, и
+    этим порядком правило держится само. Но порядок — вещь хрупкая:
+    переставь две строки, и больница начнёт получать опыт за бой,
+    который проиграла. Поэтому проверяем само правило, а не порядок.
+    """
+    from bot.squad_service import pay_the_guard, to_hospital
+
+    don, squad, clan = await family(db, size=2)
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    npc = await a_guard(db, squad[0], "bar", level=5, name="Побитый")
+    await to_hospital(db, npc.user_id, NOW)
+    # Возвращаем на точку заведомо сломанную строку: боец и в больнице,
+    # и записан охраной
+    await db.set_squad_spot(npc.user_id, "bar")
+
+    assert await pay_the_guard(db, "bar", NOW) == []
+    assert (await db.get_player(npc.user_id)).total_exp == 0
+
+
+async def test_a_lost_spot_pays_its_guards_nothing(db):
+    """Точку взяли — платить не за что: это проигрыш, а не бой."""
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    mine = await a_guard(db, squad[0], "bar", level=1, name="Новичок")
+
+    rival, rivals, theirs = await family(
+        db, first=50, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        await war._finish(siege, won=True)
+    finally:
+        await war.close()
+
+    assert (await db.get_player(mine.user_id)).total_exp == 0
+
+
+async def test_a_taken_spot_sends_the_whole_garrison_to_hospital(db):
+    """Точку взяли — гарнизон увезли, но бойцы целы.
+
+    Это и есть новая цена проигранной точки: отряд не гибнет, но за
+    ним надо дойти в больницу, а точка уже чужая. Прежние наёмники в
+    этом месте исчезали насовсем, и охрана была расходником.
+    """
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    mine = await a_guard(db, squad[0], "bar", level=1, name="Новичок")
+
+    rival, rivals, theirs = await family(
+        db, first=30, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        await war._finish(siege, won=True)
+    finally:
+        await war.close()
+
+    assert await db.squad_at("bar") == [], "на чужой точке своих не держат"
+    row = await db.squad_row(mine.user_id)
+    assert row is not None, "боец цел, а не вычеркнут из города"
+    assert row["hospital_at"] > 0 and row["spot"] == ""
+    assert await db.get_player(mine.user_id) is not None
 
 
 async def test_the_failed_assault_buries_the_dead_and_leaves_the_rest(db):
@@ -492,7 +719,7 @@ async def test_the_failed_assault_buries_the_dead_and_leaves_the_rest(db):
     Развязку зовём руками: предмет проверки — что делает с точкой
     проигранный штурм, а не чем кончится бросок костей.
     """
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.turf_war import TurfWar
 
     don, squad, clan = await family(db)
@@ -500,13 +727,7 @@ async def test_the_failed_assault_buries_the_dead_and_leaves_the_rest(db):
     await stand(db, squad, "bar")
     # По человеку от двоих: от одного бойца на точке стоит один
     for number in squad[:2]:
-        one = await db.get_player(number)
-        one.credits = 20_000
-        await db.save_player(one)
-        await hire(db, await db.get_player(number), "merc_9", now=NOW)
-        his = [row for row in await db.hirelings_of(number) if not row["spot"]]
-        await post(db, await db.get_player(number), int(his[0]["id"]), "bar",
-                   now=NOW)
+        await a_guard(db, number, "bar", name=f"Боец {number}")
 
     rival, rivals, theirs = await family(
         db, first=20, name="Бешеные псы", sign="silver_wolves"
@@ -526,15 +747,23 @@ async def test_the_failed_assault_buries_the_dead_and_leaves_the_rest(db):
         await war.close()
 
     assert siege.fallen == 1
-    left = await db.hirelings_at("bar")
-    assert len(left) == 1, "убитый ушёл насовсем, уцелевший остался"
+    left = await db.squad_at("bar")
+    assert len(left) == 1, "побитого увезли, уцелевший остался на точке"
+    # И увезли именно в больницу, а не из города: боец цел и ждёт хозяина
+    hurt = [
+        one
+        for one in await db.squad_of(squad[0])
+        + await db.squad_of(squad[1])
+        if one["hospital_at"]
+    ]
+    assert len(hurt) == 1 and hurt[0]["spot"] == ""
     assert (await db.turf_rows())["bar"].owner == owner_of_clan(clan.id)
-    assert "Выставленных полегло: 1" in " ".join(siege.summary)
+    assert "Бойцов увезли в больницу: 1" in " ".join(siege.summary)
 
 
 async def test_the_city_reinforces_as_many_spots_as_it_likes(db):
     """Потолок точек — забота семей: город патрулирует хоть весь город."""
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from tests.test_police import cop
 
     officer = await cop(db, 93, "Ragnar")
@@ -545,10 +774,13 @@ async def test_the_city_reinforces_as_many_spots_as_it_likes(db):
         one = await db.get_player(93)
         one.location = code
         await db.save_player(one)
-        await hire(db, await db.get_player(93), "patrol_5", now=NOW)
-        fresh = [row for row in await db.hirelings_of(93) if not row["spot"]]
-        await post(db, await db.get_player(93), int(fresh[0]["id"]), code,
-                   now=NOW)
+        npc = await a_guard(db, 93, "", level=5, name=f"Патруль {code}")
+        one = await db.get_player(93)
+        one.location = code
+        one.travel_to = None
+        one.arrives_at = 0
+        await db.save_player(one)
+        await post_guard(db, await db.get_player(93), npc.user_id, code, NOW)
 
     rows = await db.turf_rows()
     held = [code for code, row in rows.items() if row.owner.kind == "service"]
@@ -586,21 +818,18 @@ async def test_the_city_keeps_a_spot_only_while_someone_stands_on_it(db):
     не присваивает, а охраняет, и пустая вывеска участка не значит
     ничего — ни дохода, ни владельца.
     """
-    from bot.hire_service import hire, post as post_hireling
+    from bot.squad_service import post as post_guard, recall
     from tests.test_police import cop
 
     officer = await cop(db, 93, "Ragnar")
     officer.location = "market"
-    officer.credits = 10_000
     await db.save_player(officer)
-    await hire(db, await db.get_player(93), "patrol_5", now=NOW)
-    mine = (await db.hirelings_of(93))[0]
-    await post_hireling(db, await db.get_player(93), int(mine["id"]),
-                        "market", now=NOW)
+    npc = await a_guard(db, 93, "", level=5, name="Патрульный")
+    await post_guard(db, await db.get_player(93), npc.user_id, "market", NOW)
     assert (await db.turf_rows())["market"].owner == owner_of_service("police")
 
-    # Патрульного сняли — и дом сразу городской, без суток ожидания
-    await db.drop_hireling(int(mine["id"]))
+    # Бойца сняли — и дом сразу городской, без суток ожидания
+    await recall(db, await db.get_player(93), npc.user_id)
     rows = await survey(db, NOW + 60)
     here = next(one for one in rows if one.spot.code == "market")
     assert here.owner.nobody, "город не держит дом одной вывеской"
@@ -610,7 +839,7 @@ async def test_the_city_keeps_a_spot_only_while_someone_stands_on_it(db):
 async def test_the_guarded_spot_is_not_abandoned(db):
     """Поставил человека — час опустения сброшен, дом остаётся за семьёй."""
     from bot.game.turf import ABANDON_SECONDS
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
 
     don, squad, clan = await family(db)
     await db.take_turf("bar", "clan", str(clan.id), NOW)
@@ -620,10 +849,7 @@ async def test_the_guarded_spot_is_not_abandoned(db):
     boss.credits = 20_000
     boss.location = "bar"
     await db.save_player(boss)
-    await hire(db, await db.get_player(don.user_id), "merc_5", now=NOW)
-    mine = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(mine["id"]), "bar",
-               now=NOW)
+    await a_guard(db, don.user_id, "bar", level=5, name="Охрана дона")
 
     rows = await survey(db, NOW + ABANDON_SECONDS + 1)
     assert next(one for one in rows if one.spot.code == "bar").owner.kind == "clan"
@@ -632,7 +858,7 @@ async def test_the_guarded_spot_is_not_abandoned(db):
 
 async def test_the_city_frees_an_empty_family_house_without_a_fight(db):
     """Пустой дом семьи город снимает одним нажатием."""
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.turf_service import release
     from tests.test_police import cop
 
@@ -653,10 +879,7 @@ async def test_the_city_frees_an_empty_family_house_without_a_fight(db):
     boss.credits = 20_000
     boss.location = "casino"
     await db.save_player(boss)
-    await hire(db, await db.get_player(don.user_id), "merc_5", now=NOW)
-    mine = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(mine["id"]), "casino",
-               now=NOW)
+    await a_guard(db, don.user_id, "casino", level=5, name="Охрана дона")
     guard = await db.get_player(96)
     guard.location = "casino"
     await db.save_player(guard)
@@ -707,7 +930,7 @@ async def test_the_patrolled_house_is_not_untouchable(db):
     Отдыха у точек нет вовсе, и вошедший человек не запирает дом на
     сутки: он только меняет, с кем придётся драться.
     """
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.turf_war import TurfWar
     from tests.test_police import cop
 
@@ -715,9 +938,8 @@ async def test_the_patrolled_house_is_not_untouchable(db):
     officer.location = "market"
     officer.credits = 10_000
     await db.save_player(officer)
-    await hire(db, await db.get_player(98), "patrol_5", now=NOW)
-    mine = (await db.hirelings_of(98))[0]
-    await post(db, await db.get_player(98), int(mine["id"]), "market", now=NOW)
+    npc = await a_guard(db, 98, "", level=5, name="Патрульный")
+    await post_guard(db, await db.get_player(98), npc.user_id, "market", NOW)
     assert (await db.turf_rows())["market"].owner == owner_of_service("police")
 
     rival, rivals, theirs = await family(db, first=20, name="Псы",
@@ -787,7 +1009,7 @@ async def test_four_spots_are_the_ceiling(db):
     Взятое держим охраной: без неё дом через сутки вернётся городу, и
     потолок считать стало бы не с чего.
     """
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
 
     don, squad, clan = await family(db)
     moment = NOW
@@ -800,10 +1022,7 @@ async def test_four_spots_are_the_ceiling(db):
         one.credits = 20_000
         one.location = code
         await db.save_player(one)
-        await hire(db, await db.get_player(keeper), "merc_5", now=moment)
-        free = [row for row in await db.hirelings_of(keeper) if not row["spot"]]
-        await post(db, await db.get_player(keeper), int(free[0]["id"]), code,
-                   now=moment)
+        await a_guard(db, keeper, code, level=5, name=f"Охрана {code}")
 
     held = await held_by(db, owner_of_clan(clan.id), moment)
     assert len(held) == MAX_SPOTS_PER_OWNER
@@ -910,18 +1129,19 @@ async def patrolled(db, code: str, user_id: int = 90, when: int = NOW) -> None:
     Пустую городскую точку обзор возвращает под обычную охрану в тот же
     миг — полиция дом не присваивает, а охраняет.
     """
-    from bot.hire_service import hire, post as post_hireling
+    from bot.squad_service import post as post_guard
     from tests.test_police import cop
 
     officer = await cop(db, user_id, "Патрульный")
     officer.location = code
-    officer.credits = 10_000
+    officer.travel_to = None
+    officer.arrives_at = 0
     await db.save_player(officer)
-    await hire(db, await db.get_player(user_id), "patrol_5", now=when)
-    mine = [one for one in await db.hirelings_of(user_id) if not one["spot"]]
-    await post_hireling(
-        db, await db.get_player(user_id), int(mine[0]["id"]), code, now=when
-    )
+    npc = await a_guard(db, user_id, "", level=5, name=f"Патруль {code}")
+    # Ставим настоящим действием, а не записью в базу: ничью точку
+    # сторона берёт именно постановкой охраны, и проверка про отметку
+    # на карте про это и есть
+    await post_guard(db, await db.get_player(user_id), npc.user_id, code, when)
 
 
 async def post(client, user_id: int, **body):
@@ -1100,18 +1320,10 @@ async def test_the_band_offers_the_guard_on_your_own_spot(db, client):
 
 async def test_the_spot_underfoot_shows_who_stands_on_it(db, client):
     """Точка под ногами: кто её держит, кто на ней стоит и чей он."""
-    from bot.hire_service import hire, post
-
     don, squad, clan = await family(db)
     await stand(db, squad, "bar")
     await db.take_turf("bar", "clan", str(clan.id), NOW)
-    rich = await db.get_player(don.user_id)
-    rich.credits = 10_000
-    await db.save_player(rich)
-    await hire(db, await db.get_player(don.user_id), "merc_7", now=NOW)
-    taken = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(taken["id"]), "bar",
-               now=NOW)
+    await a_guard(db, don.user_id, "bar", level=7, name="Головорез")
 
     body = await (await client.get("/api/turf", headers=headers(don.user_id))).json()
     here = body["here_spot"]
@@ -1134,7 +1346,7 @@ async def test_the_panel_underfoot_knows_about_the_fight_going_on(db):
     Иначе погасшую кнопку она объясняла бы не тем — а неверная причина
     хуже, чем никакой: с ней уходят с готовым, но ложным ответом.
     """
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.turf_war import TurfWar
     from bot.webapp.turf import build_war
     from tests.test_police import cop
@@ -1145,10 +1357,8 @@ async def test_the_panel_underfoot_knows_about_the_fight_going_on(db):
     await db.save_player(boss)
     await db.take_turf("bar", "clan", str(clan.id), NOW - 3 * DAY_SECONDS)
     await stand(db, [don.user_id], "bar")
-    await hire(db, await db.get_player(don.user_id), "merc_7", now=NOW)
-    mine = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(mine["id"]), "bar",
-               now=NOW)
+    npc = await a_guard(db, don.user_id, "", level=7, name="Головорез")
+    await post_guard(db, await db.get_player(don.user_id), npc.user_id, "bar", NOW)
 
     officer = await cop(db, 99, "Ragnar")
     officer.location = "bar"
@@ -1314,7 +1524,7 @@ async def test_a_loner_is_not_shown_the_war_at_all(db, client):
 
     assert body["side"]["nobody"] is True
     assert body["spots"] == [] and body["here_spot"] is None
-    assert body["hire"]["side"] == ""
+    assert body["hire"]["mine"] == [] and body["hire"]["squad"] == 0
     assert "Вступи в клан" in body["note"]
 
     # И на карте города у домов нет ни отметок, ни плашки под ногами
@@ -1396,3 +1606,234 @@ async def test_the_done_button_is_the_way_out_of_a_hung_assault(db):
         assert war.siege_of_user(rival.user_id) is None
     finally:
         await war.close()
+
+
+# ---------- бойцы отряда в штурме ----------
+#
+# На точку ходят и с бойцами: взятый хозяином выходит вместе с ним,
+# бьёт сам и за взятую точку получает ставку своего уровня. В больницу
+# он при этом не попадает — больница это цена охраны, а не штурма.
+
+
+async def took_along(db, owner_id: int, **over):
+    """Боец в отряде этого игрока, взятый с собой в бой."""
+    npc = await a_guard(db, owner_id, "", **over)
+    await db.set_squad_party(npc.user_id, True)
+    return npc
+
+
+async def test_a_squad_fighter_marches_on_the_spot_with_his_owner(db):
+    """Взятый боец выходит на штурм и бьёт, не дожидаясь нажатий."""
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    await a_guard(db, squad[0], "bar", level=5, name="Охрана")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    npc = await took_along(db, rival.user_id, level=5, name="Громила")
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+
+        # Номер бойца в штурме свой, из тысячной сотни: с гарнизоном не
+        # столкнуться
+        assert list(siege.squad) == [-1_000]
+        assert siege.squad[-1_000] == npc.user_id
+        # И он уже отработал волну, хотя кнопок никто не нажимал.
+        # Проверяем размен, а не урон: удар могли и закрыть блоком, а
+        # броска у штурма своего нет — кости тут честные
+        assert -1_000 in siege.acted
+        assert siege.turn_number > 0
+        assert siege.rounds, "размен бойца должен попасть в разбор боя"
+    finally:
+        await war.close()
+
+
+async def test_a_taken_spot_pays_the_fighters_who_took_it(db):
+    """За взятую точку боец получает своё: ставку уровня и долю урона."""
+    from bot.game.squad import fight_exp
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    npc = await took_along(db, rival.user_id, level=5, name="Громила")
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        if not siege.finished:
+            await war._finish(siege, won=True)
+    finally:
+        await war.close()
+
+    paid = await db.get_player(npc.user_id)
+    fighter = siege.party[-1_000]
+    assert paid.total_exp == fight_exp(
+        fighter.damage_dealt,
+        npc.level,
+        max(one.level for one in siege.party.values()),
+        sum(one.max_hp for one in siege.party.values()),
+        len(siege.party),
+    )
+    # И он остался в отряде на ногах: больница — цена охраны, не штурма
+    row = await db.squad_row(npc.user_id)
+    assert row["hospital_at"] == 0 and row["spot"] == ""
+    assert "получили опыт за штурм" in " ".join(siege.summary)
+
+
+async def test_a_failed_assault_pays_the_fighters_nothing(db):
+    """Отбили — платить не за что: точку взять не вышло."""
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    await a_guard(db, squad[0], "bar", level=9, name="Охрана")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    npc = await took_along(db, rival.user_id, level=5, name="Громила")
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        if not siege.finished:
+            await war._finish(siege, won=False)
+    finally:
+        await war.close()
+
+    assert (await db.get_player(npc.user_id)).total_exp == 0
+
+
+async def test_the_squad_finishes_the_assault_without_its_owner(db):
+    """Хозяина вынесли — его бойцы доламывают гарнизон сами.
+
+    Волны при этом идут сами собой: кнопок у бойцов нет, и закрывать
+    волну некому. Проверяем, что штурм не встаёт и доходит до итога.
+    """
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    await a_guard(db, squad[0], "bar", level=1, name="Охрана")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    npc = await took_along(db, rival.user_id, level=9, name="Громила")
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        if not siege.finished:
+            # Человека выносят, и дальше волны идут без нажатий
+            siege.party[rival.user_id].hp = 0
+            assert siege.party[-1_000].alive
+            # Человек нажать уже не может: волну сводит развязка, и
+            # дальше они идут одна за другой сами
+            await war._close_wave(siege)
+        assert siege.finished, "штурм должен был доиграться сам"
+        assert siege.won, "боец доломал гарнизон"
+        assert (await db.get_player(npc.user_id)).total_exp > 0
+    finally:
+        await war.close()
+
+
+async def test_a_whole_squad_marches_on_the_spot(db):
+    """На точку идут все взятые бойцы: номера им раздают по порядку."""
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    await a_guard(db, squad[0], "bar", level=20, name="Охрана")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    mine = [
+        await took_along(db, rival.user_id, level=5, name=f"Громила{number}")
+        for number in range(3)
+    ]
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+
+        assert sorted(siege.squad) == [-1_002, -1_001, -1_000]
+        assert sorted(siege.squad.values()) == sorted(
+            npc.user_id for npc in mine
+        )
+        # И все трое отработали первую волну без нажатий
+        assert all(number in siege.acted for number in siege.squad)
+    finally:
+        await war.close()
+
+
+async def test_each_fighter_earns_his_own_on_the_spot(db):
+    """Опыт у каждого свой: кто больше набил, тот больше и получил."""
+    from bot.turf_war import TurfWar
+
+    don, squad, clan = await family(db, size=2)
+    await stand(db, squad, "bar")
+    await db.take_turf("bar", "clan", str(clan.id), NOW)
+    # Охрана крепкая нарочно: штурм не должен решиться в первой волне,
+    # иначе правило мы проверим на случайном броске, а не на формуле
+    await a_guard(db, squad[0], "bar", level=20, name="Охрана")
+
+    rival, rivals, theirs = await family(
+        db, first=40, name="Бешеные псы", sign="silver_wolves"
+    )
+    await stand(db, rivals, "bar")
+    mine = [
+        await took_along(db, rival.user_id, level=5, name=f"Громила{number}")
+        for number in range(2)
+    ]
+
+    war = TurfWar(db)
+    try:
+        muster = await war.open_muster(
+            await db.get_player(rival.user_id), "bar", now=NOW
+        )
+        siege = await war.march(muster.id, rival.user_id, now=NOW)
+        # Разводим урон руками: кости тут честные, а правило одно
+        siege.party[-1_000].damage_dealt = 400
+        siege.party[-1_001].damage_dealt = 0
+        if not siege.finished:
+            await war._finish(siege, won=True)
+    finally:
+        await war.close()
+
+    paid = [await db.get_player(npc.user_id) for npc in mine]
+    assert paid[0].total_exp > paid[1].total_exp
+    assert paid[1].total_exp > 0, "вышел и выиграл — заработал"

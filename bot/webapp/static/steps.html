@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Лестница ступеней</title>
+<style>
+  /* Лестница ступеней: сверху стол на двенадцать строк, дальше каждая
+     ступень со своими вещами. Та же сталь и ринг, что на сверочном
+     листе оружейной, — это соседние страницы одного хозяйства. */
+  :root {
+    --bg: #16171a;
+    --card: #1e2024;
+    --line: #32353b;
+    --fg: #eceae5;
+    --muted: #9a9892;
+    --steel: #7fb0cc;
+    --blood: #e06a6a;
+    --gold: #d8b45f;
+    --pad: #23262b;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  img { max-width: 100%; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 72px; }
+  h1 {
+    font-size: clamp(24px, 6vw, 34px);
+    letter-spacing: .01em;
+    margin: 0;
+    text-transform: uppercase;
+  }
+  .lede { color: var(--muted); margin: 6px 0 0; max-width: 68ch; }
+  .lede a { color: var(--steel); }
+  .tally {
+    display: flex; flex-wrap: wrap; gap: 6px 18px;
+    margin: 14px 0 0; padding: 0; list-style: none;
+    font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13.5px;
+  }
+  .tally b { color: var(--fg); }
+  .tally .bad b { color: var(--blood); }
+
+  .bar {
+    position: sticky; top: 0; z-index: 5;
+    margin: 18px 0 0; padding: 10px 0;
+    background: var(--bg); border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  }
+  input[type="search"] {
+    flex: 1 1 200px; min-width: 0;
+    font: inherit; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font: inherit; font-size: 13.5px;
+    color: var(--muted); background: var(--card);
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  .chip[aria-pressed="true"] { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+  .chip.warn[aria-pressed="true"] { background: var(--blood); border-color: var(--blood); color: #16171a; }
+  :focus-visible { outline: 2px solid var(--steel); outline-offset: 2px; }
+
+  /* ---- стол ступеней ---- */
+  .table-wrap {
+    margin: 18px 0 0; overflow-x: auto;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  caption {
+    text-align: left; padding: 12px 14px 0; color: var(--muted);
+    font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
+  }
+  th, td { padding: 7px 10px; text-align: right; white-space: nowrap; font-size: 13.5px; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  thead th { color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); }
+  tbody tr { border-top: 1px solid #262930; cursor: pointer; }
+  tbody tr:hover { background: var(--pad); }
+  tbody tr.hollow td { color: var(--blood); }
+  td a { color: inherit; text-decoration: none; }
+  .kind-set { color: var(--gold); }
+
+  /* ---- ступень ---- */
+  .step { margin: 30px 0 0; scroll-margin-top: 64px; }
+  .step > header {
+    display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline;
+    border-bottom: 1px solid var(--line); padding-bottom: 8px;
+  }
+  .step h2 { font-size: 17px; letter-spacing: .04em; text-transform: uppercase; margin: 0; }
+  .step .numbers {
+    color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums;
+    display: flex; flex-wrap: wrap; gap: 2px 12px;
+  }
+  .step .numbers b { color: var(--fg); font-weight: 500; }
+  .fam { margin: 16px 0 0; }
+  .fam > h3 {
+    font-size: 12.5px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); font-weight: 500; margin: 0 0 8px;
+  }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px;
+  }
+  .card.gone { opacity: .5; }
+  .card.far { border-color: var(--blood); }
+  .shot {
+    width: 96px; height: 96px; border-radius: 8px; background: var(--pad);
+    display: grid; place-items: center; overflow: hidden; font-size: 30px;
+  }
+  .shot img { width: 100%; height: 100%; object-fit: cover; }
+  .name { font-weight: 600; margin: 0; }
+  .code { color: var(--muted); font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+  .badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
+  .badge {
+    font-size: 11.5px; letter-spacing: .02em; padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .badge.heavy { color: var(--gold); border-color: #4a4126; }
+  .badge.set { color: var(--gold); border-color: #4a4126; }
+  .badge.off { color: var(--blood); border-color: #51292a; }
+  .badge.why { color: var(--steel); border-color: #2c4350; }
+  .lines { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
+  .lines li { display: flex; gap: 6px; }
+  .lines .what { color: var(--muted); }
+  .hollow-card {
+    border: 1px dashed #4a3030; border-radius: 12px; padding: 14px;
+    color: var(--blood); font-size: 13.5px; background: #1b1818;
+  }
+  .hollow-card b { display: block; font-size: 14.5px; margin-bottom: 2px; }
+  .empty { color: var(--muted); font-size: 13.5px; margin: 12px 0 0; }
+  footer.note { color: var(--muted); font-size: 13px; margin: 36px 0 0; max-width: 68ch; }
+  @media (max-width: 560px) {
+    .card { grid-template-columns: 72px minmax(0, 1fr); }
+    .shot { width: 72px; height: 72px; font-size: 24px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Лестница ступеней</h1>
+  <p class="lede">
+    Двенадцать ступеней, по уровню каждая. Числа вещи — урон, прибавка,
+    цена, требование и полоса долей — берутся из стола ступеней, а не из
+    головы: клубные вещи стоят на ступенях 1-2-4-6-8-10-12, наборы между
+    ними, двуручное написано на половину сильнее своей ступени и стоит те
+    же деньги. Выше десятой лавка не торгует — там призовая зона, и доли
+    стол на ней не держит. Пустая ступень и дыра по виду урона — это
+    уровень, на котором классу нечего купить, и они названы прямо.
+  </p>
+  <p class="lede">
+    Числа правят не здесь, а на <a href="/arsenal">сверочном листе
+    оружейной</a>: там у каждой вещи поля ввода и выгрузка правок. Эта
+    страница только показывает, что из них вышло.
+  </p>
+  <ul class="tally" id="tally"></ul>
+
+  <div class="bar">
+    <input type="search" id="find" placeholder="Поиск по названию, коду или набору" aria-label="Поиск">
+    <div class="chips">
+      <button class="chip warn" id="only-gaps" aria-pressed="false">Только с дырами</button>
+      <button class="chip" id="show-gone" aria-pressed="false">Снятые</button>
+      <button class="chip" id="show-apart" aria-pressed="true">Вне стола</button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table id="board">
+      <caption>Стол ступеней</caption>
+      <thead>
+        <tr>
+          <th>Ступень</th><th>Чья</th>
+          <th>Урон</th><th>Двуруч.</th><th>Прибавка</th>
+          <th>Цена</th><th>Треб.</th><th>Полоса</th><th>Вещей</th><th>Дыры</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div id="steps"></div>
+  <div id="apart"></div>
+
+  <footer class="note">
+    Страница читает тот же каталог, что игра, и ничего не правит: числа
+    меняют на сверочном листе оружейной, а переносят в код руками. Стол
+    ступеней живёт в bot/content/ladder.py.
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const board = document.querySelector("#board tbody");
+  const stepsBox = document.getElementById("steps");
+  const apartBox = document.getElementById("apart");
+  const tally = document.getElementById("tally");
+  const find = document.getElementById("find");
+  const onlyGaps = document.getElementById("only-gaps");
+  const showGone = document.getElementById("show-gone");
+  const showApart = document.getElementById("show-apart");
+
+  let data = { steps: [], apart: [], counts: {} };
+
+  // Насколько вещь вне стола может разойтись со ступенью, прежде чем
+  // это стоит обвести: четверть в любую сторону — разброс полки, а
+  // полтора раза и больше — вещь с другой лестницы
+  const FAR = 1.4;
+  const LOW = 0.7;
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function money(row) {
+    if (row.stars) return row.stars + " ★";
+    if (!row.price) return "не продаётся";
+    return row.price + " кредитов";
+  }
+
+  function pairs(map) {
+    return Object.keys(map || {}).map((key) => key + " " + map[key]);
+  }
+
+  function lines(row) {
+    const out = [];
+    if (row.damage) out.push(["Урон", row.damage[0] + "–" + row.damage[1]]);
+    if (row.armor) out.push(["Броня", row.armor[0] + "–" + row.armor[1]]);
+    if (row.shots) out.push(["Патронов", String(row.shots)]);
+    const gains = pairs(row.gains);
+    if (gains.length) out.push(["Даёт", gains.join(", ")]);
+    const shares = Object.keys(row.shares || {}).map(
+      (key) => key + " " + row.shares[key] + "%"
+    );
+    if (shares.length) out.push(["Доли", shares.join(", ")]);
+    const needs = pairs(row.requires);
+    out.push(["Нужно", needs.length ? needs.join(", ") : "ничего"]);
+    if (row.mastery) out.push(["Владение", String(row.mastery)]);
+    out.push(["Цена", money(row)]);
+    if (row.classes && row.classes.length) {
+      out.push(["Кому", row.classes.join(", ")]);
+    } else {
+      out.push(["Кому", "всем"]);
+    }
+    return out;
+  }
+
+  function card(row) {
+    const node = el("div", "card");
+    if (row.retired) node.classList.add("gone");
+    if (row.off !== null && row.off !== undefined
+        && (row.off >= FAR || row.off <= LOW)) {
+      node.classList.add("far");
+    }
+
+    const shot = el("div", "shot");
+    if (row.image) {
+      const pic = el("img");
+      pic.src = row.image;
+      pic.alt = "";
+      pic.loading = "lazy";
+      shot.appendChild(pic);
+    } else {
+      shot.textContent = row.icon || "—";
+    }
+    node.appendChild(shot);
+
+    const body = el("div");
+    body.appendChild(el("p", "name", row.title));
+    body.appendChild(el("div", "code", row.code));
+
+    const badges = el("div", "badges");
+    const tags = [];
+    tags.push([row.level + " ур.", ""]);
+    if (row.family) tags.push([row.family, ""]);
+    if (row.damage_kind) tags.push([row.damage_kind, ""]);
+    if (row.kind !== "Оружие") tags.push([row.kind, ""]);
+    if (row.heavy) tags.push(["двуручное", "heavy"]);
+    else if (row.hand) tags.push([row.hand, ""]);
+    if (row.set) tags.push([row.set, "set"]);
+    if (row.retired) tags.push(["снято с прилавка", "off"]);
+    if (row.apart) tags.push([row.apart, "why"]);
+    if (row.off !== null && row.off !== undefined && row.apart) {
+      tags.push(["×" + row.off.toFixed(2) + " от ступени",
+                 row.off >= FAR || row.off <= LOW ? "off" : ""]);
+    }
+    tags.forEach(function (tag) {
+      badges.appendChild(el("span", "badge " + tag[1], tag[0]));
+    });
+    body.appendChild(badges);
+
+    const list = el("ul", "lines");
+    lines(row).forEach(function (line) {
+      const item = el("li");
+      item.appendChild(el("span", "what", line[0]));
+      item.appendChild(el("span", "", line[1]));
+      list.appendChild(item);
+    });
+    body.appendChild(list);
+    node.appendChild(body);
+    return node;
+  }
+
+  function matches(row, needle) {
+    if (!needle) return true;
+    const hay = [row.title, row.code, row.set, row.family, row.apart]
+      .join(" ").toLowerCase();
+    return hay.indexOf(needle) >= 0;
+  }
+
+  function visible(rows, needle) {
+    return rows.filter(function (row) {
+      if (row.retired && !showGone.getAttribute("aria-pressed").match(/true/)) {
+        return false;
+      }
+      return matches(row, needle);
+    });
+  }
+
+  function pressed(button) {
+    return button.getAttribute("aria-pressed") === "true";
+  }
+
+  function drawTally() {
+    const counts = data.counts || {};
+    const rows = [
+      ["Ступеней", counts.steps, false],
+      ["На лестнице", counts.on_ladder, false],
+      ["Вне стола", counts.apart, false],
+      ["Снято с прилавка", counts.retired, false],
+      ["Пустых ступеней", counts.empty, counts.empty > 0],
+      ["Дыр по видам", counts.gaps, counts.gaps > 0],
+    ];
+    tally.textContent = "";
+    rows.forEach(function (row) {
+      const item = el("li", row[2] ? "bad" : "");
+      item.appendChild(document.createTextNode(row[0] + ": "));
+      item.appendChild(el("b", "", String(row[1] === undefined ? "—" : row[1])));
+      tally.appendChild(item);
+    });
+  }
+
+  function drawBoard() {
+    board.textContent = "";
+    data.steps.forEach(function (step) {
+      const live = step.items.filter(function (row) { return !row.retired; });
+      const row = el("tr");
+      if (!live.length || step.gaps.length) row.className = "hollow";
+      const cells = [
+        String(step.level),
+        step.kind,
+        String(step.damage),
+        String(step.heavy_damage),
+        "+" + step.gain + " / +" + step.heavy_gain,
+        String(step.price),
+        String(step.requires),
+        step.cap === null ? "—" : step.floor + "–" + step.cap + "%",
+        String(live.length),
+        step.gaps.length ? String(step.gaps.length) : "—",
+      ];
+      cells.forEach(function (text, number) {
+        const cell = el("td", number === 1 && step.kind === "наборная" ? "kind-set" : "");
+        cell.textContent = text;
+        row.appendChild(cell);
+      });
+      row.addEventListener("click", function () {
+        const where = document.getElementById("step-" + step.level);
+        if (where) where.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      board.appendChild(row);
+    });
+  }
+
+  function drawSteps() {
+    const needle = find.value.trim().toLowerCase();
+    stepsBox.textContent = "";
+    data.steps.forEach(function (step) {
+      if (pressed(onlyGaps) && !step.gaps.length) return;
+      const rows = visible(step.items, needle);
+      if (needle && !rows.length && !step.gaps.length) return;
+
+      const box = el("section", "step");
+      box.id = "step-" + step.level;
+      const head = el("header");
+      head.appendChild(el("h2", "", "Ступень " + step.level + " · " + step.kind));
+      const numbers = el("div", "numbers");
+      [
+        ["урон ", step.damage + " (двуручное " + step.heavy_damage + ")"],
+        ["прибавка ", "+" + step.gain + " (двуручное +" + step.heavy_gain + ")"],
+        ["цена ", String(step.price)],
+        ["требование ", String(step.requires)],
+        [
+          "полоса долей ",
+          step.cap === null
+            ? "стол не держит"
+            : step.floor + "–" + step.cap + "%",
+        ],
+      ].forEach(function (pair) {
+        const span = el("span");
+        span.appendChild(document.createTextNode(pair[0]));
+        span.appendChild(el("b", "", pair[1]));
+        numbers.appendChild(span);
+      });
+      head.appendChild(numbers);
+      box.appendChild(head);
+
+      step.gaps.forEach(function (gap) {
+        const hollow = el("div", "hollow-card");
+        hollow.appendChild(el("b", "", gap + " — пусто"));
+        hollow.appendChild(document.createTextNode(
+          "на этой ступени такого оружия нет: класс донашивает прежнее"
+        ));
+        box.appendChild(hollow);
+      });
+
+      const families = [];
+      rows.forEach(function (row) {
+        const title = row.family || row.kind;
+        let group = families.filter(function (one) { return one.title === title; })[0];
+        if (!group) {
+          group = { title: title, rows: [] };
+          families.push(group);
+        }
+        group.rows.push(row);
+      });
+
+      if (!rows.length) {
+        box.appendChild(el("p", "empty", "Вещей на ступени нет вовсе."));
+      }
+      families.forEach(function (group) {
+        const fam = el("div", "fam");
+        fam.appendChild(el("h3", "", group.title));
+        const grid = el("div", "grid");
+        group.rows.forEach(function (row) { grid.appendChild(card(row)); });
+        fam.appendChild(grid);
+        box.appendChild(fam);
+      });
+      stepsBox.appendChild(box);
+    });
+  }
+
+  function drawApart() {
+    apartBox.textContent = "";
+    if (!pressed(showApart)) return;
+    const needle = find.value.trim().toLowerCase();
+    const rows = visible(data.apart, needle);
+    const box = el("section", "step");
+    box.id = "apart-section";
+    const head = el("header");
+    head.appendChild(el("h2", "", "Вне стола"));
+    head.appendChild(el("div", "numbers",
+      "числа назначает владелец: награды, звёзды, фанатская полка, "
+      + "кибернетика и форма должности"));
+    box.appendChild(head);
+    if (!rows.length) {
+      box.appendChild(el("p", "empty", "Ничего не нашлось."));
+    } else {
+      const grid = el("div", "grid");
+      rows.forEach(function (row) { grid.appendChild(card(row)); });
+      const fam = el("div", "fam");
+      fam.appendChild(el("h3", "", rows.length + " вещей"));
+      fam.appendChild(grid);
+      box.appendChild(fam);
+    }
+    apartBox.appendChild(box);
+  }
+
+  function draw() {
+    drawTally();
+    drawBoard();
+    drawSteps();
+    drawApart();
+  }
+
+  [onlyGaps, showGone, showApart].forEach(function (button) {
+    button.addEventListener("click", function () {
+      button.setAttribute("aria-pressed", pressed(button) ? "false" : "true");
+      draw();
+    });
+  });
+  find.addEventListener("input", function () { drawSteps(); drawApart(); });
+
+  fetch("api/steps", { headers: { "Cache-Control": "no-cache" } })
+    .then(function (answer) { return answer.json(); })
+    .then(function (payload) {
+      data = payload;
+      draw();
+    })
+    .catch(function () {
+      stepsBox.appendChild(el("p", "empty", "Лестница не приехала. Обнови страницу."));
+    });
+})();
+</script>
+</body>
+</html>

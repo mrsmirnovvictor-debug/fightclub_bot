@@ -811,6 +811,11 @@ async def test_the_fatigue_counts_waves_not_swings(bot, db):
     """
     service = make_service(bot, db)
     players, session = await gather(service, db, 4, size=4)
+    # Здоровье отряду подпираем: проверка про шкалу усталости, а не про
+    # живучесть. Без подпорки она падала всякий раз, когда правка
+    # каталога меняла оружие городских, — упавший боец пропускает
+    # размен, и волна выходит короче
+    toughen(session)
 
     for _ in range(2):  # две полные волны — восемь разменов
         await storm(service, session, players)
@@ -1046,18 +1051,35 @@ def test_the_boss_carries_his_own_hammer():
 def test_the_hammer_sits_on_the_tenth_rung_of_the_ladder():
     """Числа кувалды — десятой ступени, а не выдуманные.
 
-    У танкового оружия лестница ровная: точность и антикрит растут по 0.07
-    за ступень. Кувалда, выпавшая из неё, читалась бы как чужая вещь —
-    и первая её редакция с точностью 0.12 стояла на четвёртой ступени.
+    Главная доля оружия держится полосы своей ступени — её считает
+    `bot/content/ladder.py`. Кувалда, выпавшая из полосы, читалась бы
+    как чужая вещь: первая её редакция с точностью 0.12 стояла на
+    четвёртой ступени.
+
+    Сверяемся с фанатской битой той же ступени, а не со ступенью ниже:
+    когда владелец переложил уровни, «Колун» встал на ту же десятую, и
+    «ступень ниже» сравнивала вещь сама с собой.
+
+    Сравниваем главные доли, а не точность с точностью: правкой 30
+    ноября владелец снял с фанатской биты точность вовсе и отдал ей крит
+    с антикритом — она стала танковой, как и положено дробящему. Общего
+    у двух вещей осталось главное: обе несут долю на потолке десятой
+    ступени и обе просят ту же выносливость.
     """
+    from bot.content.ladder import share_cap, share_floor
     from bot.game.equipment import get_item
 
+    def lead(item):
+        return max(item.accuracy, item.dodge, item.crit, item.anticrit, item.counter)
+
     hammer = get_item(CELLAR_BOSS.weapon)
-    ninth = get_item("splitting_axe")
     tenth = get_item("fan_boss_bat")
 
     assert hammer.level_required == GEAR_TOP_LEVEL
-    assert hammer.accuracy == tenth.accuracy == round(ninth.accuracy + 0.07, 2)
+    for one in (hammer, tenth):
+        assert share_floor(GEAR_TOP_LEVEL) <= lead(one) <= share_cap(GEAR_TOP_LEVEL), (
+            f"{one.title}: главная доля {lead(one):.0%} вне полосы ступени"
+        )
     assert hammer.anticrit == tenth.anticrit
     assert hammer.requires.endurance == tenth.requires.endurance
 
@@ -1214,4 +1236,364 @@ async def test_a_broken_ending_still_ends_the_raid(bot, db, monkeypatch):
         assert service.raid_of_user(player.user_id) is None
         assert service.is_busy(player.user_id) is False
         assert service.result_of_user(player.user_id) is session
+    await service.shutdown()
+
+
+# ---------- бойцы отряда в рейде ----------
+#
+# Боец идёт в подвал за хозяином и отрабатывает волну сам — кнопок у
+# него нет. Платят ему ростом: доля из кошеля и вещь с полки остаются
+# людям, иначе хозяин, пришедший с бойцом, забирал бы из общего котла
+# две доли вместо одной.
+
+
+async def a_companion(
+    db, owner, level: int = 4, name: str = "Громила", take: bool = True
+):
+    """Боец в отряде этого игрока, взятый с собой."""
+    from bot.game.classes import get_class
+    from bot.game.squad import npc_stats
+    from bot.models import Player
+
+    npc_id = await db.next_npc_id()
+    stats = npc_stats(get_class("tank"), 1, level)
+    npc = Player(
+        user_id=npc_id, nickname=name, class_code="tank", level=level,
+        rating=0,
+        **stats.as_dict(),
+    )
+    await db.save_player(npc)
+    await db.add_squad(npc_id, owner.user_id, 1, 1, 1_800_000_000)
+    if take:
+        await db.set_squad_party(npc_id, True)
+    return npc
+
+
+async def raid_with_a_companion(service, db, count: int = 2):
+    """Отряд, в котором у первого игрока есть свой боец."""
+    players = await fill(db, count)
+    npc = await a_companion(db, players[0])
+    lobby = await service.open_raid(CHAT_ID, THREAD_ID, players[0], chat_title="Клуб")
+    for player in players[1:]:
+        await service.join(lobby.id, player)
+    if service.raid_of_user(players[0].user_id) is None:
+        await service.start_now(lobby.id, players[0].user_id)
+    return players, npc, service.raid_of_user(players[0].user_id)
+
+
+async def test_a_squad_fighter_goes_down_to_the_cellar_with_his_owner(bot, db):
+    """Взятый боец выходит в рейд вместе с хозяином."""
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+
+    assert npc.user_id in session.fighters
+    await service.shutdown()
+
+
+async def test_the_lobby_card_names_the_squad_going_along(bot, db):
+    """Объявление о сборе называет бойцов, которых берут с собой.
+
+    Банда против отряда выходит больше ровно на взятых бойцов
+    (`RaidKind.roster`), и до правки объявление их не называло вовсе:
+    записывающийся видел «Идут: Тайлер» и шёл против банды, собранной
+    на троих. Теперь рядом с человеком стоят его бойцы, а числом
+    кулаков написано, сколько выйдет на самом деле.
+
+    Пересчитывается это на каждую правку объявления, а не один раз при
+    записи: состав хозяин меняет в карточке бойца и успевает передумать
+    между «записался» и «вышли».
+    """
+    from bot.game.narrator import raid_lobby_card
+
+    service = make_service(bot, db)
+    players = await fill(db, 2)
+    npc = await a_companion(db, players[0])
+    lobby = await service.open_raid(CHAT_ID, THREAD_ID, players[0], chat_title="Клуб")
+
+    # Объявление висит до первой правки, и отряд созвавшего в нём уже есть
+    assert lobby.squads == {players[0].user_id: [npc.nickname]}
+    said = raid_lobby_card(lobby, 120)
+    assert npc.nickname in said, said
+    assert f"{players[0].nickname} + {npc.nickname}" in said, said
+    # Мест в сборе бойцы не занимают, а в кулаках считаются
+    assert lobby.total == 1 and lobby.fighters_total == 2
+    assert "кулаков <b>2</b>" in said, said
+
+    # Второй записавшийся без отряда стоит в строке один, без хвоста
+    await service.join(lobby.id, players[1])
+    said = raid_lobby_card(lobby, 120)
+    assert f"{players[1].nickname}," not in said.split("Идут: ")[1].split("\n")[0]
+    assert lobby.total == 2 and lobby.fighters_total == 3
+
+    # Хозяин оставил бойца дома — и объявление забыло про него на
+    # первой же правке, а не унесло в подвал по старой памяти
+    from bot.squad_service import leave_behind
+
+    await leave_behind(db, await db.get_player(players[0].user_id), npc.user_id)
+    await service.leave(lobby.id, players[1].user_id)
+    said = raid_lobby_card(lobby, 120)
+    assert lobby.squads == {} and lobby.fighters_total == 1
+    assert npc.nickname not in said, said
+    assert "кулаков" not in said, said
+    await service.shutdown()
+
+
+async def test_a_squad_fighter_does_not_make_up_the_party(bot, db):
+    """Состав собирают люди: боец отряда не добивает его до нормы.
+
+    Гопники выходят на троих, и двое людей с бойцом — всё ещё двое.
+    Иначе один человек с полным отрядом открывал бы любой рейд.
+    """
+    from dataclasses import replace
+
+    from bot.game.raid import CELLAR_RAID
+
+    service = make_service(bot, db)
+    players = await fill(db, 1)
+    await a_companion(db, players[0])
+    # Подвал пускают и одного, поэтому норму поднимаем до двоих: вопрос
+    # не в числе, а в том, кого считают составом
+    lobby = await service.open_raid(
+        CHAT_ID, THREAD_ID, players[0],
+        kind=replace(CELLAR_RAID, min_party=2), chat_title="Клуб",
+    )
+    assert set(lobby.members) == {players[0].user_id}
+
+    with pytest.raises(RaidError):
+        await service.start_now(lobby.id, players[0].user_id)
+    await service.shutdown()
+
+
+async def test_a_squad_fighter_works_the_wave_without_pressing(bot, db):
+    """Боец отрабатывает волну сам: его размен уже в журнале волны."""
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+
+    # Волна только началась, люди ещё не нажимали — а боец уже отработал
+    assert npc.user_id in session.acted
+    assert npc.user_id not in session.waiting_for()
+    assert session.fighters[npc.user_id].damage_dealt > 0
+    await service.shutdown()
+
+
+async def test_a_won_raid_grows_the_squad_fighter_by_the_boss_level(bot, db):
+    """За победу боец получает ставку босса и долю за свой урон.
+
+    Ставка здесь не обычная. В прочих боях её режет `base_level` — «по
+    старшему, но не выше моего плюс два», — и для бойца это было тем
+    самым, из-за чего отряд не рос: третий уровень против босса
+    двенадцатого получал ставку пятого, то есть меньше, чем за
+    спарринг. Рейд же и есть то, на чём отряд растёт, поэтому ставку
+    он даёт целиком по уровню босса (`raid_exp`).
+
+    Денег бойцу по-прежнему не платят: его доля кошелька уходит
+    хозяину, а бойцу от подвала рост.
+    """
+    from bot.game.squad import fight_exp, raid_exp
+
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    weaken(session)
+    await storm(service, session, players)
+
+    assert service.raid_of_user(players[0].user_id) is None, "рейд должен был кончиться"
+    saved = await db.get_player(npc.user_id)
+    fighter = session.fighters[npc.user_id]
+    boss_level = max(one.level for one in session.enemies.values())
+    want = raid_exp(
+        fighter.damage_dealt,
+        npc.level,
+        boss_level,
+        sum(one.max_hp for one in session.fighters.values()),
+        len(session.fighters),
+    )
+    assert saved.total_exp == want
+    # И это заметно больше прежней урезанной ставки: правило меняли
+    # ровно за этим
+    assert boss_level > npc.level + 2, "босс должен быть выше бойца"
+    assert want > fight_exp(
+        fighter.damage_dealt,
+        npc.level,
+        boss_level,
+        sum(one.max_hp for one in session.fighters.values()),
+        len(session.fighters),
+    )
+    assert saved.credits == 0
+    assert not await db.list_gear(npc.user_id)
+    await service.shutdown()
+
+
+async def test_the_purse_pays_the_owner_for_his_whole_squad(bot, db):
+    """Хозяин получает долю за себя и за каждого своего бойца.
+
+    Прежде кошель делили только люди, и хозяин с отрядом забирал
+    столько же, сколько пришедший в одиночку. Выходило наказание за
+    отряд: банда против него больше ровно на его бойцов
+    (`RaidKind.roster`), платить за них надо, а заработок тот же.
+    Теперь доля идёт за каждого вышедшего, а бойцовскую забирает
+    хозяин — он за бойца платил и он его растил.
+
+    Денег в руки бойцу при этом не дают по-прежнему: ему от подвала
+    рост, а не кошелёк.
+    """
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    weaken(session)
+    await storm(service, session, players)
+
+    purse = session.kind.purse
+    owner_id = (await db.squad_row(npc.user_id))["owner_id"]
+    # В ведомости долей бойца нет: его доля записана хозяину
+    assert set(session.shares) == {player.user_id for player in players}
+    for player in players:
+        saved = await db.get_player(player.user_id)
+        want = purse * 2 if player.user_id == owner_id else purse
+        assert saved.credits - 500 == want, player.nickname
+    assert session.shares[owner_id] == purse * 2
+    assert (await db.get_player(npc.user_id)).credits == 0
+    await service.shutdown()
+
+
+async def test_a_lost_raid_pays_the_squad_fighter_nothing(bot, db):
+    """Проигранный рейд бойцу не платит, но здоровье ему запишут."""
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    toughen(session, hp=5_000)
+    # Отряд ложится: людям по нулю здоровья, бойца оставляем на ногах
+    for player in players:
+        session.fighters[player.user_id].hp = 0
+    await service.skip_the_rest(session)
+
+    assert service.raid_of_user(players[0].user_id) is None
+    saved = await db.get_player(npc.user_id)
+    assert saved.total_exp == 0
+    await service.shutdown()
+
+
+async def test_the_squad_finishes_the_raid_without_its_owner(bot, db):
+    """Хозяина вынесли — отряд доигрывает бой до победы.
+
+    Волны при этом идут сами: кнопок у бойцов нет, и закрывать волну
+    некому. Проверяем, что рейд не встаёт и доходит до итога, а боец
+    получает своё — он эту банду и добил.
+    """
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    # Банда на один удар, люди лежат — остаётся один боец отряда
+    weaken(session)
+    for player in players:
+        session.fighters[player.user_id].hp = 0
+    assert session.fighters[npc.user_id].alive
+
+    await service.skip_the_rest(session)
+
+    assert service.raid_of_user(players[0].user_id) is None
+    assert (await db.get_player(npc.user_id)).total_exp > 0
+    assert any("Противник повержен" in text for text in bot.texts)
+    await service.shutdown()
+
+
+async def test_a_squad_wiped_out_loses_the_raid(bot, db):
+    """Лёг и отряд — рейд проигран: доигрывать больше некем."""
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    toughen(session, hp=5_000)
+    for one in session.fighters.values():
+        one.hp = 0
+
+    await service.skip_the_rest(session)
+
+    assert service.raid_of_user(players[0].user_id) is None
+    assert (await db.get_player(npc.user_id)).total_exp == 0
+    assert any("Отряд кончился" in text for text in bot.texts)
+    await service.shutdown()
+
+
+async def test_the_result_counts_everyone_who_went_down(bot, db):
+    """«Ушли своими ногами N из M» считает всех, кто вышел.
+
+    Боец отряда — такая же сторона, как люди: он дерётся, его уносят,
+    и в счёт он идёт наравне.
+    """
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    weaken(session)
+    await storm(service, session, players)
+
+    said = bot.texts[-1]
+    assert f"из {len(players) + 1}." in said, said
+    await service.shutdown()
+
+
+async def test_a_whole_squad_goes_down_to_the_cellar(bot, db):
+    """В подвал идут все взятые бойцы — до шести за одним хозяином."""
+    service = make_service(bot, db)
+    players = await fill(db, 2)
+    mine = [
+        await a_companion(db, players[0], name=f"Громила{number}")
+        for number in range(3)
+    ]
+    lobby = await service.open_raid(CHAT_ID, THREAD_ID, players[0], chat_title="Клуб")
+    await service.join(lobby.id, players[1])
+    if service.raid_of_user(players[0].user_id) is None:
+        await service.start_now(lobby.id, players[0].user_id)
+    session = service.raid_of_user(players[0].user_id)
+
+    assert all(npc.user_id in session.fighters for npc in mine)
+    assert len(session.fighters) == len(players) + len(mine)
+    # И все отработали первую волну, не дожидаясь нажатий
+    assert all(npc.user_id in session.acted for npc in mine)
+    await service.shutdown()
+
+
+async def test_each_fighter_earns_his_own_in_the_cellar(bot, db):
+    """Опыт у каждого свой: кто больше набил, тот больше и получил."""
+    service = make_service(bot, db)
+    players = await fill(db, 2)
+    mine = [
+        await a_companion(db, players[0], name=f"Громила{number}")
+        for number in range(2)
+    ]
+    lobby = await service.open_raid(CHAT_ID, THREAD_ID, players[0], chat_title="Клуб")
+    await service.join(lobby.id, players[1])
+    if service.raid_of_user(players[0].user_id) is None:
+        await service.start_now(lobby.id, players[0].user_id)
+    session = service.raid_of_user(players[0].user_id)
+
+    # Разводим урон руками: броски тут честные, а правило проверяем одно
+    first, second = (session.fighters[npc.user_id] for npc in mine)
+    first.damage_dealt = 400
+    second.damage_dealt = 0
+    weaken(session)
+    await storm(service, session, players)
+
+    paid = [await db.get_player(npc.user_id) for npc in mine]
+    assert paid[0].total_exp > paid[1].total_exp
+    # И младшему всё равно платят: вышел и выиграл — заработал
+    assert paid[1].total_exp > 0
+    await service.shutdown()
+
+
+async def test_the_raid_goes_into_the_fighters_record(bot, db):
+    """Рейд идёт бойцу в счёт подвала: походы и победы — свои."""
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    weaken(session)
+    await storm(service, session, players)
+
+    saved = await db.get_player(npc.user_id)
+    assert (saved.raid_fights, saved.raid_wins) == (1, 1)
+    # Рейтинга у него нет и не появляется
+    assert saved.rating == 0
+
+
+async def test_the_companion_fights_with_his_own_face(bot, db):
+    """В подвал боец идёт со своим лицом, а не с картинкой класса."""
+    from bot.game.art import recruit_face
+
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+
+    row = await db.squad_row(npc.user_id)
+    assert session.fighters[npc.user_id].picture == recruit_face(row["face"])
     await service.shutdown()

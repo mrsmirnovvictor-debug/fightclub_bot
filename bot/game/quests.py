@@ -42,7 +42,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from bot.game.classes import Zone
 
 # Кто выдаёт. Пока один на весь город, но код стоит в записи: вторым
 # будет кто-нибудь ещё, и тогда список заданий у каждого станет своим
@@ -53,7 +52,17 @@ GYM_DAYS = 1
 
 # Сколько зон тела должна прикрывать броня в задании про экипировку.
 # Зон, а не вещей: три вещи на одну зону оставляют остальные открытыми
-ARMOR_ZONES = 3
+# Сколько ударов надо удержать блоком, чтобы закрыть задание про защиту.
+#
+# Это первое счётное условие в городе: прочие закрываются одним
+# событием — вошёл, принёс, записался, — а это копится. Поэтому отметки
+# у него нумерованные (`block:1` … `block:5`): журнал хранит множество
+# строк, и пять одинаковых в нём стали бы одной.
+#
+# Считаем только удержанный блок. Сорванный защитой не был — удар дошёл
+# до тела, — и засчитывать его значило бы учить ровно тому, от чего
+# задание отговаривает.
+BLOCK_HITS = 5
 
 # Услуга HR-агентства: там оформляют приём на работу. Нужна обходу
 # задания про смену — тому, кто уже работает в другом месте
@@ -63,7 +72,7 @@ HR_SERVICE = "hire"
 class Goal(str, Enum):
     """Чем условие закрывается — то есть что именно город должен увидеть."""
 
-    RING = "ring"  # завершить кулачный бой с живым бойцом в клубе
+    RING = "ring"  # завершить кулачный бой в клубе
     VISIT = "visit"  # дойти до двери услуги и войти
     PLACE = "place"  # войти в конкретный дом, а не в любой с услугой
     SEEN = "seen"  # открыть карточку из каталога
@@ -73,8 +82,7 @@ class Goal(str, Enum):
     SCHOOL = "school"  # записаться на курс в автошколе
     MARKET = "market"  # выставить вещь в комиссионку
     TRAIN = "train"  # отработать тренировку в зале
-    TRADE = "trade"  # положить свою часть обмена на стол
-    ARMOR = "armor"  # прикрыть бронёй три зоны тела
+    BLOCK = "block"  # удержать блок в бою, и не один раз
 
 
 # Какие цели закрываются событием, а какие видно по самому бойцу. Первые
@@ -87,7 +95,7 @@ BY_EVENT: frozenset[Goal] = frozenset(
         Goal.SEEN,
         Goal.MARKET,
         Goal.TRAIN,
-        Goal.TRADE,
+        Goal.BLOCK,
     }
 )
 
@@ -195,7 +203,7 @@ QUESTS: tuple[Quest, ...] = (
     Quest(
         code="ring",
         title="Первая кровь",
-        task="Провести кулачный бой с живым бойцом в Бойцовском клубе",
+        task="Провести кулачный бой в Бойцовском клубе",
         chapter="city",
         needs=(Need(Goal.RING),),
         exp=50,
@@ -205,8 +213,8 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="pro",
-        title="За что платят звёздами",
-        task="Посмотреть PRO и PREMIUM в элитном магазине и вернуться с ответами",
+        title="Как ускорить развитие",
+        task="Изучи подписки PRO и PREMIUM в элитном магазине",
         chapter="city",
         needs=(Need(Goal.VISIT, "premium"),),
         quiz="pro",
@@ -215,7 +223,7 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="bank",
-        title="Деньги любят счёт",
+        title="Деньги хранятся в банке",
         task="Открыть счёт в Vegas Банке",
         chapter="city",
         needs=(Need(Goal.ACCOUNT),),
@@ -231,7 +239,7 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="looks_intro",
-        title="Свой стиль",
+        title="Найди свой стиль",
         task="Открыть каталог образов в барбершопе или салоне красоты",
         chapter="city",
         # Услуга образов открыта в двух домах сразу, и это та самая
@@ -242,11 +250,10 @@ QUESTS: tuple[Quest, ...] = (
     # ---------- уровень 2: работа, обмен и тренировки ----------
     Quest(
         code="work",
-        title="Своя смена",
+        title="Новая работа",
         task="Устроиться барменом через HR-агентство",
         chapter="work",
         needs=(Need(Goal.JOB, "bartender"),),
-        quiz="work",
         exp=75,
         job_or_quiz=True,
     ),
@@ -264,16 +271,19 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="trade_intro",
-        title="Стол на двоих",
-        task="Занять стол на рынке и положить свою часть обмена",
+        title="Торговля и обмен",
+        task="Сходить на рынок и проверить, как работает обмен",
         chapter="work",
-        needs=(Need(Goal.TRADE),),
+        # Закрывается приходом на рынок, а не выложенным столом: стол
+        # складывается только с другим игроком, и задание из первых
+        # глав повисло бы в ожидании второй стороны
+        needs=(Need(Goal.VISIT, "trade"),),
         exp=50,
     ),
     Quest(
         code="gym_intro",
-        title="Спортивный интерес",
-        task="Посмотреть расписание зала и вернуться с двумя числами",
+        title="Тренажёрный зал",
+        task="Изучи тренажёрный зал",
         chapter="work",
         needs=(Need(Goal.VISIT, "train"),),
         quiz="gym",
@@ -281,7 +291,7 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="gym",
-        title="Железо не ждёт",
+        title="Сходи на тренировку",
         task="Отработать тренировку в зале целиком",
         chapter="work",
         needs=(Need(Goal.TRAIN),),
@@ -312,24 +322,30 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="armor_intro",
-        title="Броня держит удар",
-        task=f"Прикрыть бронёй не меньше {ARMOR_ZONES} разных зон тела",
+        title="Защита в бою",
+        task=(
+            f"Заблокируй удары {BLOCK_HITS} раз в боях с другими "
+            "бойцами или с тренером"
+        ),
         chapter="gear",
-        needs=(Need(Goal.ARMOR),),
+        # Прежде условием была броня на трёх зонах, и закрывалось оно
+        # покупкой: боец надевал вещи и шёл сдавать, ни разу не
+        # защитившись. Теперь задание про то, чему оно и учит, — про
+        # блок в бою
+        needs=(Need(Goal.BLOCK),),
         exp=100,
     ),
     Quest(
         code="repair_intro",
-        title="Снаряжение в порядке",
+        title="Ремонт",
         task="Открыть мастерскую и посмотреть состояние вещей",
         chapter="gear",
         needs=(Need(Goal.VISIT, "repair"),),
-        quiz="repair",
         exp=75,
     ),
     Quest(
         code="dojo_intro",
-        title="Не одной силой",
+        title="Школа боевых искусств",
         task="Открыть в школе карточку приёма с условиями изучения",
         chapter="gear",
         needs=(Need(Goal.SEEN, "dojo"),),
@@ -338,7 +354,7 @@ QUESTS: tuple[Quest, ...] = (
     # ---------- уровень 4: самостоятельная жизнь ----------
     Quest(
         code="market",
-        title="Лишнее — на прилавок",
+        title="Комиссионный магазин",
         task="Выставить кастет бармена в комиссионный магазин",
         chapter="own",
         needs=(Need(Goal.MARKET, "knuckles"),),
@@ -356,8 +372,8 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="police_intro",
-        title="Закон и кулак",
-        task="Зайти в полицию и вернуться с ответом про договорный бой",
+        title="Закон и порядок",
+        task="Зайти в полицейский участок",
         chapter="own",
         needs=(Need(Goal.VISIT, "police"),),
         quiz="police",
@@ -366,7 +382,7 @@ QUESTS: tuple[Quest, ...] = (
     Quest(
         code="cars_intro",
         title="Сначала выбери колёса",
-        task="Открыть в автосалоне карточку машины и вернуться с ответом",
+        task="Сходить в автосалон",
         chapter="own",
         needs=(Need(Goal.SEEN, "cars"),),
         quiz="cars",
@@ -374,8 +390,8 @@ QUESTS: tuple[Quest, ...] = (
     ),
     Quest(
         code="raid_intro",
-        title="Перед общим делом",
-        task="Открыть условия рейда и вернуться с ответом про общего врага",
+        title="Рейды",
+        task="Открыть условия рейда",
         chapter="own",
         needs=(Need(Goal.VISIT, "raid"),),
         quiz="raid",
@@ -496,19 +512,6 @@ def locked_by(done: set[str], taken: str = "", level: int = 1) -> int:
 # ---------- готово ли задание ----------
 
 
-def armor_zones(player) -> int:
-    """Сколько зон тела прикрыто бронёй.
-
-    Считаем зоны, а не вещи: три вещи на одну зону оставляют остальные
-    открытыми. Прикрытой считается зона, в которой броня может хоть
-    что-то поглотить, — то есть верх её разброса больше нуля. Оружие и
-    прибавки к характеристикам бронёй не считаются вовсе: у них нет ни
-    зон, ни брони, и в этот счёт они не попадают сами собой.
-    """
-    equipment = player.equipment
-    return sum(1 for zone in Zone if equipment.armor_range(zone)[1] > 0)
-
-
 # Отметка о выданной барменом вещи: в ней номер самой вещи, а не её
 # код. Код у кастетов общий, а выставить в комиссионку нужно именно тот,
 # который бармен дал: иначе задание закрывал бы любой купленный кастет
@@ -553,6 +556,8 @@ def need_done(need: Need, marks: set[str], player) -> bool:
     """Закрыто ли одно условие."""
     if need.goal is Goal.MARKET:
         return market_done(marks)
+    if need.goal is Goal.BLOCK:
+        return blocks_held(marks) >= BLOCK_HITS
     if need.goal is Goal.RING:
         # Исход боя записан в самой отметке, и годится любой: задание
         # про то, чтобы выйти на ринг, а не про то, чтобы выиграть
@@ -572,8 +577,6 @@ def need_done(need: Need, marks: set[str], player) -> bool:
         # Права на руках — значит, курс давно пройден: такому бойцу
         # повторно записываться и платить незачем
         return player.school.enrolled or player.school.has_licence
-    if need.goal is Goal.ARMOR:
-        return armor_zones(player) >= ARMOR_ZONES
     return False  # pragma: no cover - цель без проверки не заводится
 
 
@@ -601,6 +604,10 @@ def wants(quest: Quest, mark: str, marks: set[str] | None = None) -> bool:
         # поздняя победа зачтённое поражение не заменяет — иначе бонус
         # за победу брался бы перебором, не беря нового задания
         return not any(one in held for one in RING_MARKS)
+    if Goal.BLOCK in goals and mark.startswith(f"{Goal.BLOCK.value}:"):
+        # Блоки копятся, пока не набралось пяти: лишнюю отметку в
+        # журнал не кладём, иначе он рос бы весь бой
+        return blocks_held(held) < BLOCK_HITS
     if Goal.MARKET in goals and (
         mark.startswith(f"{Goal.MARKET.value}:")
         # Старая отметка без номера: так писала первая версия, и у
@@ -698,6 +705,16 @@ def quiz_done_mark(quiz: str) -> str:
 OLD_QUIZ_DONE = "quiz:done"
 
 
+def block_mark(number: int) -> str:
+    """Отметка об удержанном блоке. Номер — чтобы их было видно по счёту."""
+    return f"{Goal.BLOCK.value}:{number}"
+
+
+def blocks_held(marks: set[str]) -> int:
+    """Сколько блоков уже записано в журнале этого задания."""
+    return sum(1 for one in marks if one.startswith(f"{Goal.BLOCK.value}:"))
+
+
 def ring_mark(won: bool | None) -> str:
     """Отметка о бое на ринге с его исходом.
 
@@ -722,7 +739,9 @@ def ring_won(marks: set[str]) -> bool:
 
 
 __all__ = [
-    "ARMOR_ZONES",
+    "BLOCK_HITS",
+    "block_mark",
+    "blocks_held",
     "BARTENDER",
     "BY_CODE",
     "BY_EVENT",
@@ -741,7 +760,6 @@ __all__ = [
     "Goal",
     "Need",
     "Quest",
-    "armor_zones",
     "carried",
     "chapter_quests",
     "get_quest",

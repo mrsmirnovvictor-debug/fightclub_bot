@@ -127,7 +127,9 @@ class Spoils:
         rng = rng or random
         if rng.random() >= self.item_chance:
             return None
-        goods = shelf_of(self.item_shelf)
+        # Снятое с прилавка не выпадает и здесь: «убрано из игры»
+        # значит убрано везде, кроме рюкзаков тех, у кого оно уже есть
+        goods = [item for item in shelf_of(self.item_shelf) if not item.retired]
         return rng.choice([item.code for item in goods]) if goods else None
 
     def elixir_for(self, rng: random.Random | None = None) -> str | None:
@@ -829,7 +831,9 @@ def _hooligan(code: str, nick: str, kind: str) -> Boss:
                   "Метит по ногам и сам закрывается низко."),
         # Воину щит положен — тот же, что и лидеру: в фанатской линии он
         # один на двоих
-        "warrior": ("⚔️", "fan_warrior_transparent", "fan_warrior_bat", FAN_SHIELD,
+        # Воин выходит с топором: бейсбольная бита уехала в клубную
+        # лавку, да и дробящее — вид танка, а не воина
+        "warrior": ("⚔️", "fan_warrior_transparent", "fan_warrior_axe", FAN_SHIELD,
                     WARRIOR_TEMPER,
                     "Работает по корпусу, широко и без выдумки."),
         # У ассасина нож в каждой руке — и бьёт он поэтому дважды за ход
@@ -1011,7 +1015,7 @@ GUARD_GEAR: tuple[str, ...] = (
 
 # Лицо охраны. Одно на всех десятерых — и это не экономия на арте: на
 # базе стоит не десять характеров, а караул в одной форме. Так же
-# устроена и городская охрана (`hirelings.guard_picture`).
+# устроена и городская охрана (`guards.guard_picture`).
 #
 # Фон у портрета прозрачный, как у образов бойцов: в рамке он ложится на
 # тот же студийный серый, и караул выглядит как боец, а не как

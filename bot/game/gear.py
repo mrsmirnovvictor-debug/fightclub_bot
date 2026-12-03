@@ -279,26 +279,28 @@ def gear_share_cap(level: int) -> float:
 # линии, которой у клубного соперника нет вовсе
 FAN_SHARE_CAP = 1.30
 
-WEAPON_SHARE_ANCHOR = 5  # уровень, на котором полоса известна точно
-WEAPON_SHARE_FLOOR = 0.10  # нижний край полосы на этом уровне
-WEAPON_SHARE_TOP = 0.15  # верхний
-WEAPON_SHARE_STEP = 0.07  # насколько полоса едет вверх за уровень
+# Полоса долей живёт в столе ступеней вместе с уроном, ценой и
+# требованием (`bot/content/ladder.py`): раньше она считалась своей
+# формулой от пятого уровня, и когда владелец разложил оружие по всей
+# игре, формула разошлась со столом. Формулы у неё больше нет вовсе —
+# потолок каждой ступени стоит в столе столбцом, а низ полосы — его
+# половина. Два имени ниже остались, потому что на них смотрит половина
+# кода и проверок, — но считают они теперь по столу, и другого
+# источника у полосы нет.
 
 
 def weapon_share_cap(level: int) -> float:
-    """Верх полосы процентов для оружия этого уровня.
+    """Потолок главной доли для оружия этого уровня."""
+    from bot.content.ladder import share_cap
 
-    Ниже пятого уровня лестница упирается в свой пол: на первых ступенях
-    бойцу важнее научиться бить, чем считать доли.
-    """
-    step = WEAPON_SHARE_TOP + WEAPON_SHARE_STEP * (level - WEAPON_SHARE_ANCHOR)
-    return round(max(EARLY_SHARE_CAP, step), 2)
+    return share_cap(level)
 
 
 def weapon_share_floor(level: int) -> float:
     """Низ полосы: оружие своей ступени обязано заметно прибавлять."""
-    step = WEAPON_SHARE_FLOOR + WEAPON_SHARE_STEP * (level - WEAPON_SHARE_ANCHOR)
-    return round(max(0.0, step), 2)
+    from bot.content.ladder import share_floor
+
+    return share_floor(level)
 
 
 
@@ -312,6 +314,39 @@ class ItemKind(str, Enum):
     # отличиями: урон у него свой (сила бойца пулю не разгоняет) и
     # патроны кончаются — см. `Item.shots` и `Item.spent_into`
     FIREARM = "firearm"
+
+
+class WeaponHand(str, Enum):
+    """Каким хватом вещь берут: одной рукой, любой из двух или обеими.
+
+    Хват — это про вещь, а не про бойца: кувалду двумя руками берут
+    потому, что она кувалда. Что боец умеет держать, решают очки
+    владения (`bot.game.mastery`).
+
+    `OFFHAND` — не «только вторая рука», а «годится и во вторую»: нож
+    остаётся ножом в любой руке, и запретить держать его одного значило
+    бы оставить целое семейство без основного оружия. Второй рукой его
+    берут за очки хвата «Второе оружие»; первой — как всякое оружие
+    своего вида.
+
+    Прежде хвата не было вовсе: `slots` разрешал каждому оружию обе
+    руки, и двуручная кувалда уживалась со щитом.
+    """
+
+    MAIN = "main"
+    OFFHAND = "offhand"
+    TWO_HANDED = "two_handed"
+
+    @property
+    def title(self) -> str:
+        return HAND_TITLES[self]
+
+
+HAND_TITLES: dict[WeaponHand, str] = {
+    WeaponHand.MAIN: "основная рука",
+    WeaponHand.OFFHAND: "любая рука",
+    WeaponHand.TWO_HANDED: "обе руки",
+}
 
 
 @dataclass(frozen=True)
@@ -363,6 +398,16 @@ class Item:
     # выносливостью, как всякий удар. Единица — выстрел в упор: броня
     # его не держит, и потому он смертелен
     crit_pierce: float = 0.0
+    # ---------- владение оружием ----------
+    #
+    # Вид оружия: код семейства из `bot.game.mastery` — ножи и кастеты,
+    # дубины и булавы, молоты и топоры, мечи. Пусто — вещь вида не
+    # имеет: щиту он не положен, огнестрелу пока не требуется, а
+    # одежде не нужен вовсе
+    family: str = ""
+    # Какую руку вещь занимает. У щита хват не спрашивают: он и так
+    # только во второй руке
+    hand: WeaponHand = WeaponHand.MAIN
     level_required: int = 1
     requires: Stats = field(default_factory=Stats)  # характеристики под надевание
     price: int = 0
@@ -479,17 +524,44 @@ class Item:
 
     @property
     def slots(self) -> tuple[Slot, ...]:
-        """Куда вещь можно надеть. Оружие берут и во вторую руку.
+        """Куда вещь можно надеть. У оружия это решает хват.
+
+        Прежде любое оружие шло в обе руки, и кувалда уживалась со
+        щитом. Теперь рука у вещи своя: основное — в основную, второе —
+        во вторую, двуручное — в основную, но со второй оно снимает всё.
+        Надетое по старым правилам никто не трогает: правило спрашивают,
+        когда надевают.
 
         У кольца таких клеток три, и записано оно в первую из них —
         правую. Клетки равноправны: кольцо ложится в любую, а в какую
         именно, решает `equip`, когда надевают.
         """
         if self.is_weapon:
-            return (Slot.WEAPON, Slot.OFFHAND)
+            if self.hand is WeaponHand.OFFHAND:
+                return (Slot.WEAPON, Slot.OFFHAND)
+            return (Slot.WEAPON,)
         if self.slot in RING_SLOTS:
             return RING_SLOTS
         return (self.slot,)
+
+    @property
+    def two_handed(self) -> bool:
+        """Занимает обе руки: ни щита, ни второго оружия рядом."""
+        return self.is_weapon and self.hand is WeaponHand.TWO_HANDED
+
+    @property
+    def mastery_required(self) -> int:
+        """Сколько очков владения требует вещь. Ноль — не требует ничего.
+
+        Порог равен уровню вещи и считается, а не хранится: второе число
+        рядом с уровнем разошлось бы с ним на первой же правке лестницы.
+        Огнестрелу владение пока не требуется — он вне четырёх семейств.
+        """
+        from bot.game.mastery import required_for
+
+        if not (self.family or self.is_shield):
+            return 0
+        return required_for(self.level_required)
 
     @property
     def is_ring(self) -> bool:
@@ -753,6 +825,74 @@ def can_equip(item: Item, level: int, stats: Stats) -> bool:
     return not missing_requirements(item, level, stats)
 
 
+def hold_required(item: Item, slot: Slot | None = None) -> str:
+    """Какой навык боя нужен, чтобы держать вещь в этой клетке.
+
+    Пусто — ничего не требует: оружие в основной руке держит всякий, кто
+    дорос до его вида. Щит и двуручное требуют своего в любой клетке —
+    у них хват один и тот же, куда их ни клади, — а лёгкое оружие
+    требует «Второго оружия» только во второй руке: в первой это
+    обычное оружие своего вида.
+    """
+    from bot.game.mastery import HoldType
+
+    if item.is_shield:
+        return HoldType.SHIELD.value
+    if not item.is_weapon:
+        return ""
+    if item.hand is WeaponHand.TWO_HANDED:
+        return HoldType.TWO_HANDED.value
+    if slot is Slot.OFFHAND:
+        return HoldType.OFFHAND.value
+    return ""
+
+
+def missing_mastery(
+    item: Item,
+    mastery: dict[str, int],
+    holds: dict[str, int],
+    slot: Slot | None = None,
+) -> list[str]:
+    """Чего не хватает во владении, чтобы взять вещь. Пусто — хватает.
+
+    Возвращает коды нехваток: `family` — мало очков вида оружия,
+    `hold` — мало очков навыка боя. Словами их называет тот, кто
+    показывает отказ: экран разбирает причины порознь, и у каждой свой
+    текст — под своим столбцом раздачи.
+
+    `slot` — куда вещь кладут. От клетки зависит хват: нож в первой руке
+    требует только вида, во второй — ещё и «Второго оружия».
+
+    Надетое этой проверкой не трогают. Она спрашивается, когда вещь
+    надевают: боец, у которого после смены правил не сходится
+    раскладка, доигрывает в том, что на нём, и перераспределяет очки к
+    следующей смене оружия.
+    """
+    from bot.game.mastery import enough
+
+    gaps: list[str] = []
+    if not item.mastery_required:
+        return gaps
+    if item.family and not enough(
+        max(0, mastery.get(item.family, 0)), item.level_required
+    ):
+        gaps.append("family")
+    hold = hold_required(item, slot)
+    if hold and not enough(max(0, holds.get(hold, 0)), item.level_required):
+        gaps.append("hold")
+    return gaps
+
+
+# **Двуручное сильнее написанным, а не скрытым.** Множителя у хвата
+# больше нет: урон и прибавки у двуручной вещи на половину больше, чем
+# у обычного оружия её ступени, и это стоит прямо на вещи. Прежде всё
+# было наоборот — в каталоге те же числа, а на бойце они шли в 2,4
+# раза, — и прочитать это игрок не мог никак: вещь обещала 17–25, а
+# била на 41–60. Правило держится проверкой каталога
+# (`test_two_handed_weapons_are_half_again_stronger`), а не поправкой в
+# счёте, и цена у двуручного та же, что у одноручного его ступени.
+
+
 def describe_requirements(item: Item) -> str:
     parts = [f"уровень {item.level_required}"]
     parts += [
@@ -760,6 +900,34 @@ def describe_requirements(item: Item) -> str:
         for stat in ALL_STATS
         if item.requires.get(stat)
     ]
+    return ", ".join(parts)
+
+
+def describe_mastery(
+    item: Item, gaps: Iterable[str], slot: Slot | None = None
+) -> str:
+    """Какого владения не хватает под эту вещь — словами.
+
+    Называет порознь вид и хват, в том же порядке и теми же числами, что
+    стоят в требованиях на экране: отказ и карточка вещи обязаны
+    говорить одно и то же, иначе боец не поймёт, какое из двух чисел
+    правда.
+    """
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    parts: list[str] = []
+    for code in gaps:
+        if code == "family" and item.family:
+            parts.append(
+                f"{WeaponFamily(item.family).title.lower()} "
+                f"{item.mastery_required}"
+            )
+        elif code == "hold":
+            hold = hold_required(item, slot)
+            if hold:
+                parts.append(
+                    f"{HoldType(hold).title.lower()} {item.mastery_required}"
+                )
     return ", ".join(parts)
 
 

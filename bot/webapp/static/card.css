@@ -15,6 +15,30 @@
   --dmg: #1a63c4;
   --dmg-crit: #cc2f22;
   --gold: #b8860b;
+  /* Холодная пара редизайна: голубой и фиолетовый. Ими горит открытая
+     вкладка панели, выбранный раздел справочной и шкала опыта — один
+     язык «это твоё, это сейчас» на весь апп. На светлой теме они
+     темнее: те же, что в тёмной, на белом не читаются */
+  --cyan: #1f6fc4;
+  --violet: #6b45c0;
+  /* Цифры показателей. Семейство берём из того, что уже стоит в
+     системе: своя гарнитура значила бы ещё один запрос в сеть перед
+     тем, как боец увидит свои цифры, и прыжок вёрстки, когда она
+     доедет.
+
+     Прежде это была моноширинная гарнитура — ради того, чтобы столбец
+     чисел не плясал от строки к строке. Платили за это шириной:
+     моноширинный знак заметно шире обычного, «12 (2 + 10)» в узкой
+     коробке упиралось в край, а разряд в «1 306» приходилось поджимать
+     отрицательной разрядкой. Теперь это тот же системный шрифт, что и
+     весь текст, а ровность столбца даёт `tabular-nums` — цифры в нём
+     одной ширины, и только цифры. Поэтому шрифт узкий, а столбец
+     по-прежнему ровный.
+
+     Сам по себе этой переменной мало: `tabular-nums` включается
+     объявлением `font-variant-numeric` рядом с ней. Где считают
+     столбцом — оно стоит */
+  --digits: inherit;
   /* Фон рамки бойца. Не из темы: машины сняты в студии на ровном сером,
      и рамка обязана быть того же серого — иначе полоса машины висит
      заплаткой на фоне другого цвета. Цвет снят с самих фотографий, и по
@@ -41,6 +65,8 @@ body.dark {
   --dmg: #6cb6ff;
   --dmg-crit: #ff6a5c;
   --gold: #e8c04a;
+  --cyan: #58a6ff;
+  --violet: #a27bff;
 }
 
 /* Цвета ступеней модификации. Один список на все места, где ступень
@@ -79,8 +105,12 @@ body.dark {
 
 body {
   margin: 0;
-  /* снизу оставляем место под панель вкладок */
-  padding: 14px 14px calc(78px + env(safe-area-inset-bottom));
+  /* Снизу оставляем место под панель вкладок. Высоту панели меряет
+     `fitBar` в card.js и кладёт сюда: подобранное руками число
+     однажды разойдётся с настоящей панелью — подпись станет крупнее
+     или иконка выше, — и панель накроет последнюю строку списка.
+     Запасное значение на случай, если измерить не успели */
+  padding: 14px 14px calc(var(--bar-h, 62px) + 16px + env(safe-area-inset-bottom));
   background: var(--bg);
   color: var(--ink);
   font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -787,29 +817,94 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 
 /* ---------- раздача свободных очков ---------- */
 
-.upgrade { margin-top: 10px; }
-.upgrade.hidden { display: none; }
-.up-head {
+/* Раздача очков живёт во всплывашке: на экране бойца от неё остаётся
+   зелёная кнопка. Прежде она стояла прямо в карточке списком с
+   кнопками «−» и «+» — и занимала экран ровно в те дни, когда очки
+   есть, то есть в самые частые */
+.up-free {
+  margin: 0 0 10px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--hp-green);
-  margin-bottom: 6px;
 }
 .up-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
+  padding: 5px 0;
 }
-.up-row .label { flex: 1; min-width: 0; }
+.up-row .up-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
 .up-value {
-  min-width: 62px;
+  min-width: 58px;
   text-align: right;
+  font-family: var(--digits);
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
+  font-size: 13.5px;
 }
 .up-value.added { color: var(--hp-green); }
+/* Владение оружием: строки те же, что у раздачи очков (во всплывашке) и
+   что в атаке с защитой (на экране), плюс знак рекомендации.
+   Рекомендованное классу подсвечено, но не выделено рамкой: это
+   подсказка, а не запрет на остальное */
+.mastery-row.advised .up-name,
+.hero-line.advised .hero-line-name { color: var(--accent); }
+.mastery-row.advised .up-name::after,
+.hero-line.advised .hero-line-name::after {
+  content: " ★";
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+/* Два столбца владения — такая же пара, как атака с защитой, но с
+   кнопкой под каждым. Столбцы разной длины (четыре вида и три навыка),
+   и без этого кнопки встали бы на разной высоте: список растягивается
+   на весь столбец, кнопка прижимается к низу */
+.hero-mastery .hero-split > div {
+  display: flex;
+  flex-direction: column;
+}
+.mastery-list { flex: 1 1 auto; }
+.up-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.up-buttons button {
+  flex: 1 1 auto;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  background: var(--accent);
+  color: #fff;
+}
+body.dark .up-buttons .save {
+  color: #eaf4ff;
+  border-color: rgba(120, 200, 255, 0.45);
+  background:
+    linear-gradient(180deg, rgba(90, 170, 255, 0.3), rgba(140, 110, 255, 0.22));
+  box-shadow: 0 0 12px rgba(90, 170, 255, 0.22) inset;
+}
+.up-buttons .reset {
+  background: transparent;
+  border-color: var(--slot-line);
+  color: var(--ink);
+}
+.up-buttons button:disabled { opacity: 0.45; cursor: default; }
 .step {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex: none;
   padding: 0;
   border: 1px solid var(--slot-line);
@@ -824,11 +919,13 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .step:disabled { opacity: 0.35; cursor: default; }
 .step:not(:disabled):active { transform: scale(0.92); }
 .up-note {
-  margin-top: 8px;
-  font-size: 12.5px;
-  line-height: 1.35;
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--muted);
 }
+
+body.dark .step { border-color: rgba(150, 200, 255, 0.22); }
 
 /* ---------- вкладки и магазин ---------- */
 
@@ -847,33 +944,123 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   border-top: 1px solid var(--line);
 }
 .bar.hidden { display: none; }
+
+/* Дымчатое стекло: панель не закрашивает экран, а приглушает его. На
+   вебвью без поддержки размытия остаётся просто тёмная подложка —
+   поэтому цвет задан и сам по себе, а не только как «то, что под
+   размытием» */
+body.dark .bar {
+  background: rgba(12, 14, 20, 0.82);
+  border-top: 1px solid rgba(150, 200, 255, 0.16);
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.04) inset,
+              0 -8px 24px rgba(0, 0, 0, 0.45);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  body.dark .bar {
+    background: rgba(12, 14, 20, 0.62);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    backdrop-filter: blur(14px) saturate(130%);
+  }
+}
+
 .bar-tab {
   flex: 1;
   min-width: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+  gap: 3px;
+  /* Сорок четыре на сорок четыре — нижняя граница попадания пальцем.
+     Нажимается вся ячейка, а не значок внутри неё */
+  min-height: 44px;
   padding: 5px 2px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--muted);
   font: inherit;
   cursor: pointer;
+  transition: color 160ms ease, background 160ms ease;
 }
-.bar-icon { font-size: 19px; line-height: 1; }
+
+.bar-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Один размер на эмодзи и на картинку: иначе панель дёргается, когда
+     иконка подгрузилась, и в момент подмены видно скачок */
+  width: 24px;
+  height: 24px;
+  font-size: 19px;
+  line-height: 1;
+}
+
+.bar-pic {
+  width: 100%;
+  height: 100%;
+  /* `contain`, а не `cover`: иконки разной формы, и обрезка съела бы
+     у одних края, а у других оставила поля */
+  object-fit: contain;
+  display: block;
+}
+
 .bar-label {
   font-size: 10.5px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
 }
-.bar-tab.active { color: var(--accent); }
-.bar-tab.active .bar-icon { transform: translateY(-1px); }
+
+/* Активная вкладка: местный ореол, а не залитая ярким четверть панели.
+   Светится подложка под значком, подпись просто светлеет */
+.bar-tab.active { color: var(--ink); }
+
+body.dark .bar-tab.active {
+  color: #eaf4ff;
+  background:
+    radial-gradient(60% 70% at 50% 38%, rgba(90, 170, 255, 0.22), transparent 70%);
+}
+
+/* Тонкий акцент сверху ячейки — он и говорит, где ты находишься */
+.bar-tab.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 28%;
+  right: 28%;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg,
+    rgba(120, 200, 255, 0), rgba(120, 200, 255, 0.9),
+    rgba(170, 130, 255, 0.9), rgba(170, 130, 255, 0));
+}
+
+body.dark .bar-tab.active .bar-icon {
+  filter: drop-shadow(0 0 6px rgba(120, 200, 255, 0.55));
+}
+
 .bar-tab:active { background: var(--slot); }
+
+/* Клавиатурный фокус виден не хуже активной вкладки: по ТЗ он не
+   должен быть тише её */
+.bar-tab:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -3px;
+  color: var(--ink);
+}
+
+/* Попросили не анимировать — убираем переходы и свечение, позы и
+   читаемость остаются */
+@media (prefers-reduced-motion: reduce) {
+  .bar-tab { transition: none; }
+  body.dark .bar-tab.active .bar-icon { filter: none; }
+}
 
 .shop { max-width: 760px; margin: 0 auto; }
 .shop-head {
@@ -1007,6 +1194,16 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   font-size: 12.5px;
   font-weight: 700;
   margin-top: 4px;
+}
+
+/* Почему вещь не надеть. Строка под кнопками, а не подсказка на них:
+   погасшую кнопку не нажать. Красным не красим — это не ошибка, а
+   список того, что ещё предстоит добрать */
+.thing-blocked {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 8px;
+  line-height: 1.35;
 }
 
 /* Выбор клетки под кольцо: три клетки в ряд, под каждой — что в ней
@@ -1180,6 +1377,10 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .thing-kit { color: var(--muted); font-size: 12.5px; margin-top: 6px; line-height: 1.35; }
 .thing-kit.strong { color: var(--hp-green); font-weight: 600; }
 
+/* Чем берут вещь: вид, хват и порог владения. Строка приглушена, как
+   износ и комплект: это справка о вещи, а не то, чем вещь хвалится */
+.thing-arming { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+
 .thing-buttons {
   display: flex;
   flex-wrap: wrap;
@@ -1204,6 +1405,26 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   color: var(--accent);
   border: 1px solid var(--accent);
 }
+
+/* Кнопка боевого пути. Голубой с фиолетовым — та же пара, что на шкале
+   опыта и на выбранном приёме: в клубе это цвет самого дела, а не
+   украшение. Так выглядит весь путь до боя и обратно — «Вызвать»,
+   «Принять вызов», «В команду», «Выйти на ринг», «Вперёд!»,
+   «Завершить бой», — чтобы кнопка читалась до надписи. Отказы
+   остаются обведёнными: «Отозвать», «Выйти из состава» */
+.btn.neon {
+  border: 1px solid rgba(120, 200, 255, 0.45);
+  background: linear-gradient(135deg, var(--cyan), var(--violet));
+  box-shadow: 0 0 14px rgba(90, 170, 255, 0.22);
+}
+/* Нельзя — значит нельзя: погасшая кнопка не должна светиться. Правило
+   длиннее общего нарочно — у `.btn[disabled]` тот же вес, и без
+   третьего имени победил бы тот, кто написан ниже */
+.btn.neon[disabled] {
+  border-color: transparent;
+  background: var(--hp-track);
+  box-shadow: none;
+}
 .btn:active { transform: scale(0.98); }
 .btn[disabled] {
   background: var(--hp-track);
@@ -1211,6 +1432,110 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   border-color: transparent;
   cursor: not-allowed;
   transform: none;
+}
+
+/* ---------- состав группового боя ---------- */
+/* Две стороны — два столбца: так видно, куда тебя зовут и кого там уже
+   набрали. Сплошной строкой стороны читались одна за другой, и
+   выбирать приходилось по надписи кнопки. На узком экране столбцы
+   остаются столбцами: сторон всего две, и в 320 пикселей они влезают */
+.lineup {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 8px 0;
+}
+.lineup.single { grid-template-columns: 1fr; }
+/* Цвет стороны приглушённый: он подсказывает, где чьё, а не кричит.
+   Яркая заливка спорила бы с кнопкой, которая под ней и стоит */
+.lineup-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.lineup-side.red {
+  border-color: rgba(255, 110, 110, 0.35);
+  background: rgba(255, 90, 90, 0.07);
+}
+.lineup-side.blue {
+  border-color: rgba(110, 170, 255, 0.35);
+  background: rgba(90, 150, 255, 0.07);
+}
+.lineup-head { margin: 0; font-weight: 700; font-size: 13px; }
+.lineup-rows { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; }
+/* Каждый с новой строки: имя слева, значок карточки сразу за уровнем */
+.lineup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+}
+.lineup-name { overflow-wrap: anywhere; }
+/* Боец отряда — та же строка, только приглушённая: он дерётся наравне
+   с человеком, но кнопок не жмёт и в бой его привели.
+
+   Зовётся она `hired`, а не `npc`: `npc` в аппе уже занято
+   нарисованным барменом, и тот `position: absolute`. Строка состава
+   подхватывала его правила и уезжала из столбца совсем — место на
+   стороне считалось, а имени в списке не было */
+.lineup-row.hired { color: var(--muted); }
+.lineup-empty { margin: 0; color: var(--muted); font-size: 13px; }
+/* Оставленный дома — та же строка, ещё тише и в рамке по пунктиру: он
+   не в составе, но позвать его можно, пока на стороне есть место */
+.lineup-row.benched { opacity: 0.65; }
+/* Крестик и плюс у своего бойца. Кружок маленький: строк в столбце до
+   десяти, и кнопка в сорок пикселей заняла бы его целиком. Палец сюда
+   попадает — вокруг знака пустое поле той же кнопки */
+.lineup-hand {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lineup-hand.off { color: var(--muted); }
+.lineup-hand[disabled] { opacity: 0.4; cursor: not-allowed; }
+.lineup-hand:active { transform: scale(0.92); }
+body.dark .lineup-hand { border-color: rgba(255, 255, 255, 0.22); }
+
+/* Форма сбора под кнопкой «Создать бой»: отбита от неё, чтобы было
+   видно, что это её содержимое, а не следующий блок раздела */
+.fight-form { margin-top: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lineup-hand:active { transform: none; }
+}
+/* Значок карточки в составе меньше: строк в столбце до десяти, и
+   кружок в 26 пикселей занимал бы половину ширины */
+.lineup-row .fighter-info { width: 22px; height: 22px; font-size: 12px; }
+
+/* Часы сбора и полоса под ними: сколько осталось, видно не читая */
+.lobby-wait { margin: 8px 0; }
+.lobby-bar {
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--hp-track);
+  overflow: hidden;
+}
+.lobby-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--cyan), var(--violet));
+  transition: width 0.25s linear;
 }
 
 /* ---------- больница ---------- */
@@ -1459,6 +1784,14 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   white-space: nowrap;
 }
 .fighter-level { color: var(--muted); font-weight: 700; font-size: 13px; }
+
+/* В списке игроков уровень стоит вплотную к нику, а не у правого
+   края: «Victor [1]» читается как одно целое, тогда как уровень,
+   уехавший к рейтингу, читался как часть рейтинга. Имя поэтому
+   перестаёт растягиваться на всё свободное место, а рейтинг
+   отодвигается вправо сам */
+.club-row .fighter-name { flex: 0 1 auto; }
+.club-row .fighter-elo { margin-left: auto; }
 
 /* ---------- рейтинг игроков ----------
 
@@ -2098,6 +2431,14 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 /* Своя строка в списке: себя в нём ищут первым делом */
 .neighbour.me { border-color: var(--accent); }
 .neighbour.fight { border-color: #b02020; }
+
+/* Строка городового: та же строка, что у соседа, и только рамка синяя,
+   по цвету VCPD. Своя строка и строка в драке красятся так же —
+   цветная рамка в этом списке значит «эта строка про другое», а не
+   «здесь другая вёрстка». Раскладка была своя, под лицо слева; лица
+   больше нет, и раскладка вернулась общей */
+.neighbour.patrol { border-color: #3b6fb0; }
+
 .neighbour-head {
   display: flex;
   align-items: baseline;
@@ -2105,6 +2446,11 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   gap: 10px;
 }
 .neighbour-name { font-weight: 700; font-size: 14px; }
+/* Значок держится имени с уровнем, а не уезжает в середину строки:
+   между ними ничего не стоит, и читается строка одной мыслью — кто,
+   какого уровня, вот его карточка. Служба и клан остаются у правого
+   края, и свободное место забирает значок, а не промежуток за ним */
+.neighbour-head .fighter-info { margin-right: auto; }
 .neighbour-clan { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .neighbour-note { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
 .neighbour-why { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
@@ -2113,11 +2459,15 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 
 /* Лицо нанятого в строке: кружок размером со значок класса, который он
    и заменяет. Больше делать нельзя — строка боя и так тесная */
+/* Лицо рядом с именем — кружок в строку. Режем по верху, а не по
+   середине: портрет бойца нарисован в полный рост, и квадрат по центру
+   показывал бы туловище вместо лица */
 .npc-face {
   width: 22px;
   height: 22px;
   border-radius: 50%;
   object-fit: cover;
+  object-position: top center;
   vertical-align: middle;
   background: var(--slot);
 }
@@ -2666,6 +3016,14 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 }
 /* Значок ℹ️ рисует сам шрифт эмодзи: наклон и жирность ему только мешают,
    а кружок вокруг цветной картинки выглядит обводкой по обводке */
+/* Та же кнопка в строке вызова и на табло боя: там она стоит в абзаце,
+   а не в строке-флексе, и её надо выровнять по тексту руками */
+.fight-line .fighter-info,
+.fight-name .fighter-info {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
 .fighter-info {
   width: 24px;
   height: 24px;
@@ -3187,6 +3545,13 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   margin-bottom: 8px;
 }
 .fight-line { margin: 0 0 8px; font-size: 14px; }
+/* Режим боя — хвост строки вызова, за значком карточки. Отступ слева
+   свой: у значка он есть только с одной стороны, и без этого «ℹ️—
+   кулачный бой» слипалось бы */
+.fight-mode { margin-left: 6px; }
+/* Почему вызов сейчас не принять: подпись под строкой заявки.
+   Нужна Тренеру — его заявка остаётся на экране и занятой */
+.fight-note { margin: -4px 0 8px; font-size: 12px; color: var(--muted); }
 .fight-panel { display: grid; gap: 10px; }
 .fight-round { margin: 0; font-weight: 600; font-size: 14px; }
 /* Один на один доска осталась прежней: обе половины здесь одинаковой
@@ -3656,7 +4021,7 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .sheet-hp-note.online { color: var(--hp-green); font-weight: 700; }
 /* Кнопка под карточкой одна, и она про всю карточку целиком —
    поэтому во всю ширину, а не по ширине надписи */
-.sheet-actions { margin-bottom: 4px; }
+
 
 /* ---------- приёмы в бою ---------- */
 
@@ -3796,6 +4161,40 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   font: inherit;
   text-align: center;
   cursor: pointer;
+}
+
+/* Выученный приём и пустая ступень различаются как выбранная кнопка
+   раздела и невыбранная: тем же приёмом, теми же цветами. Учить
+   второй язык «это есть / этого нет» ради одного ряда незачем */
+.skill.on {
+  background: #fff;
+  border-color: var(--slot-line);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12);
+}
+
+body.dark .skill.on {
+  border-color: rgba(120, 200, 255, 0.35);
+  background:
+    linear-gradient(180deg, rgba(90, 170, 255, 0.18), rgba(140, 110, 255, 0.12));
+  box-shadow: 0 0 10px rgba(90, 170, 255, 0.18) inset;
+}
+
+/* Пустая ступень тише во всём: и рамкой, и картинкой, и подписью.
+   Гасим её целиком прозрачностью, а не серым цветом, — на картинке
+   нарисована цифра ступени, и она обязана остаться читаемой */
+.skill.off {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--slot-line);
+  cursor: default;
+  opacity: 0.55;
+}
+
+.skill.off .skill-title { color: var(--muted); font-weight: 600; }
+
+.skill:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -2px;
 }
 /* Строка приёма — там, где его выбирают: на развилке уровня и на
    прилавке школы. Без описания выбора нет, поэтому картинка, цена и
@@ -4067,12 +4466,19 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 
    Колонки растут сами: кнопок бывает две (календаря ещё нет) и три, и в
    обоих случаях они делят строку ровно. */
+/* Разделы персонажа — такой же сегментированный переключатель, как
+   разделы справочной: не россыпь кнопок, а одна дорожка, по которой
+   ездит выбранное. Расположение прежнее — четыре в два этажа по две */
 .hero-acts {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  gap: 6px;
+  gap: 3px;
   margin: 10px 0 12px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--slot);
+  border: 1px solid var(--line);
 }
 /* Три кнопки встают в ряд и читаются с одного взгляда. Четвёртая ряд
    ломает: на четверть телефона «Характеристики» не влезают и обрезаются
@@ -4088,10 +4494,14 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   justify-content: center;
   gap: 5px;
   min-width: 0;
-  padding: 9px 8px;
-  border: 1px solid var(--slot-line);
-  border-radius: 999px;
-  background: var(--slot);
+  /* Сорок четыре на сорок четыре не выходит: кнопок четыре, и две
+     полосы такой высоты заняли бы треть экрана. Тридцать шесть —
+     нижняя граница, на которой палец ещё не промахивается */
+  min-height: 36px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: 12px;
@@ -4099,14 +4509,32 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   line-height: 1.2;
   cursor: pointer;
 }
-/* Выбранный раздел горит так же, как выбранный пузырь на других экранах:
+/* Выбранный раздел горит так же, как выбранный раздел справочной:
    один язык на весь апп, чтобы «выбрано» нигде не переучивалось */
 .hero-act.on {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  color: var(--ink);
+  background: #fff;
+  border-color: var(--slot-line);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12);
+}
+
+body.dark .hero-act.on {
+  color: #eaf4ff;
+  border-color: rgba(120, 200, 255, 0.35);
+  background:
+    linear-gradient(180deg, rgba(90, 170, 255, 0.18), rgba(140, 110, 255, 0.12));
+  box-shadow: 0 0 10px rgba(90, 170, 255, 0.18) inset;
+}
+
+.hero-act:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -2px;
 }
 .hero-act:active { transform: scale(0.97); }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-act:active { transform: none; }
+}
 .hero-act-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4506,9 +4934,8 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .wallet-pick {
   position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
+  align-items: stretch;
+  gap: 7px;
   min-width: 0;
   padding: 7px 9px;
   border: 1px solid var(--slot-line);
@@ -4520,16 +4947,84 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   cursor: pointer;
 }
 .wallet-pick.on { border-color: var(--accent); background: var(--panel); }
+
+/* Выбранный кошелёк горит тем же холодным стеклом, что и выбранный
+   раздел: «это сейчас» на весь апп говорится одним языком */
+body.dark .wallet-pick.on {
+  border-color: rgba(120, 200, 255, 0.45);
+  background:
+    linear-gradient(180deg, rgba(90, 170, 255, 0.18), rgba(140, 110, 255, 0.12));
+  box-shadow: 0 0 10px rgba(90, 170, 255, 0.18) inset;
+}
+
+body.dark .wallet-pick { border-color: rgba(150, 200, 255, 0.18); }
+
+.wallet-pick:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: 1px;
+}
 /* Кошелька нет или он тут не ходит: кнопку не прячем — по ней и видно,
    чего не хватает. Спрятанная ничего не объясняет */
 .wallet-pick.off { opacity: 0.45; cursor: default; }
-.wallet-pick-title { font-size: 12px; font-weight: 600; }
-.wallet-pick-money { font-size: 13.5px; font-weight: 700; }
+/* Правая половина кнопки: название сверху, сумма под ним */
+.wallet-pick-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wallet-pick-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Кнопок две в ряд, и места тут вдвое меньше, чем в плашке над
+   рюкзаком: значок берёт свою долю, но мельче — иначе «Карта Premium»
+   с суммой в оставшуюся четверть экрана не встают */
+.wallet-pick .wallet-sign {
+  width: 26%;
+  max-width: 40px;
+  height: auto;
+  align-self: stretch;
+  font-size: 18px;
+}
+
+
+
+/* Название жмётся многоточием, а значок — нет: «Карта Premium» длиннее
+   «Карты», и в четверть экрана помещается только так */
+.wallet-pick-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-pick-money {
+  font-family: var(--digits);
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  font-weight: 700;
+}
 .wallet-pick.on .wallet-pick-money { color: var(--accent); }
+/* Сумма и скидка в одной строке: скидка — про цену, и место ей рядом
+   с деньгами. В углу кнопки она лежала поверх названия */
+.wallet-pick-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
 .wallet-pick-off {
-  position: absolute;
-  top: 5px;
-  right: 7px;
+  flex: 0 0 auto;
   font-size: 11px;
   font-weight: 700;
   color: var(--gold);
@@ -4665,6 +5160,25 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 /* Идёт смена — кнопка горит: из дома всё равно не выйти, и это не
    новость, о которой надо догадываться */
 .work-entry.on { border-color: var(--accent); color: var(--accent); }
+
+/* Кнопка стоит поверх вида изнутри, в правом верхнем углу дома. Фон у
+   неё свой, тёмный: под ней фотография, и подложка карточки на одном
+   виде пропадала бы, а на другом — слепила. Тот же приём, что у значка
+   соседей на карте, и по той же причине */
+.work-entry.on-art {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  margin: 0;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+}
+/* Горящая смена остаётся горящей и на картинке: цвет акцента читается
+   на тёмной подложке, а рамка — единственное, чем эта кнопка отличается
+   от обычной */
+.work-entry.on-art.on { border-color: var(--accent); color: var(--accent); }
 
 /* Своя работа: часы за неделю и когда платят */
 .job {
@@ -5662,7 +6176,7 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   flex: 0 0 auto;
   min-width: 58px;
   padding-right: 14px;
-  border-right: 2px solid var(--hp-red);
+  border-right: 2px solid var(--cyan);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -5721,8 +6235,8 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .xp-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #d4571a, #f0922a);
-  box-shadow: 0 0 10px rgba(226, 100, 31, 0.4);
+  background: linear-gradient(90deg, var(--cyan), var(--violet));
+  box-shadow: 0 0 10px rgba(90, 170, 255, 0.4);
 }
 .xp-mark {
   position: absolute;
@@ -5749,16 +6263,19 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   font-size: 10px;
   line-height: 1;
 }
+/* Взятый апгрейд залит голубым, следующий уровень впереди — обведён
+   фиолетовым: та же пара, что и везде. Золото тут было лишним — оно
+   осталось за призёрами рейтинга, и больше нигде его нет */
 .xp-mark.taken .xp-gem {
-  border-color: var(--hp-yellow);
-  background: var(--hp-yellow);
-  color: #2a1a05;
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: #06121f;
 }
 .xp-mark-level .xp-gem {
   width: 22px;
   height: 22px;
-  border-color: var(--hp-red);
-  color: var(--hp-red);
+  border-color: var(--violet);
+  color: var(--violet);
 }
 .xp-mark-level .xp-gem i { font-size: 11px; }
 /* Флажок с номером апгрейда стоит над ромбом — как в макете, стрелкой
@@ -5788,10 +6305,10 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   border-top-color: var(--slot-line);
 }
 .xp-mark.taken .xp-flag {
-  background: var(--hp-yellow);
-  color: #2a1a05;
+  background: var(--cyan);
+  color: #06121f;
 }
-.xp-mark.taken .xp-flag::after { border-top-color: var(--hp-yellow); }
+.xp-mark.taken .xp-flag::after { border-top-color: var(--cyan); }
 .xp-at {
   position: absolute;
   left: 50%;
@@ -5846,7 +6363,11 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
    оранжевая дорожка — те же, что в бою */
 .xp-panel {
   padding: 12px 14px;
-  margin-bottom: 14px;
+  margin-bottom: 7px;
+  /* Та же коробка, что в разделе бойца: тот же радиус, та же рамка и
+     тот же фон. Плоская панель рядом с ними выглядела плотнее и
+     читалась как блок из другой вёрстки */
+  border-radius: 12px;
 }
 /* Правая половина по высоте выравнивается с числом уровня: шапка,
    дорожка и числа стоят посередине, а не висят от верхнего края */
@@ -5873,20 +6394,85 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   gap: 8px;
   margin-bottom: 12px;
 }
+/* Значок слева во всю высоту плашки, надписи справа столбиком. Карта
+   нарисована горизонтальной, и рядом с текстом она читается карточкой,
+   а над ним — просто картинкой */
 .wallet-tile {
   padding: 8px 10px 9px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--panel);
   border: 1px solid var(--line);
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: 9px;
 }
+
+/* Правая половина: название сверху, сумма под ним. Прижата к краям по
+   высоте — так она и занимает всю плашку рядом со значком */
+.wallet-tile-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Дымчатое стекло и холодный контур — как у коробок раздела бойца:
+   деньги не должны выглядеть другим приложением */
+body.dark .wallet-tile {
+  border-color: rgba(150, 200, 255, 0.16);
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+}
+
 .wallet-tile-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 11px;
   letter-spacing: 0.04em;
   color: var(--muted);
+}
+
+.wallet-tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Место под значок: один размер у смайла и у картинки, иначе плашка
+   дёргается, когда картинка подгрузилась */
+.wallet-sign {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.wallet-pic {
+  width: 100%;
+  height: 100%;
+  /* `contain`: значки разной формы, и обрезка съела бы у одних края */
+  object-fit: contain;
+  display: block;
+}
+
+/* В плашке значок тянется на всю её высоту и держит свою долю ширины:
+   карта — половина того, что в плашке вообще есть, и мельче значка
+   рядом с названием ей быть незачем. Ширина долей, а не числом, —
+   плашки бывают разной ширины, а выглядеть должны одинаково */
+.wallet-tile .wallet-sign {
+  width: 34%;
+  max-width: 64px;
+  height: auto;
+  align-self: stretch;
+  font-size: 26px;
 }
 /* Сумма и плюс стоят в одной строке. Плюс своей строкой растягивал
    плашку наличных на три ряда, а плашку счёта — нет, и ряд из двух
@@ -5894,10 +6480,28 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
 .wallet-tile-sum {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   font-size: 17px;
   font-weight: 800;
+}
+
+/* Сумма со значком монеты не рвётся посередине: «580» на одной строке
+   и монета на другой читаются как два разных числа */
+.wallet-tile-sum > span { white-space: nowrap; }
+
+/* На узком экране значок уступает место надписям: «Счёт в банке» —
+   самое длинное имя кошелька, и в четверть экрана оно влезает только
+   так. Картинка при этом остаётся картинкой, а не полоской */
+@media (max-width: 380px) {
+  .wallet-tile { gap: 7px; padding: 7px 8px 8px; }
+  .wallet-tile .wallet-sign { width: 28%; max-width: 46px; }
+  .wallet-tile-sum { font-size: 15px; gap: 6px; }
+  .wallet-tile-head { font-size: 10.5px; }
+  /* Кнопок оплаты две в ряд, и им тесно вдвое: значок ужимается
+     сильнее, чем в плашке, иначе «Карта Premium» не влезает */
+  .wallet-pick { gap: 6px; padding: 7px 7px; }
+  .wallet-pick .wallet-sign { width: 22%; max-width: 32px; }
+  .wallet-pick-title { font-size: 11.5px; }
 }
 /* Кнопка пополнения стоит у наличных: звёзды приходят кредитами в
    карман, а не на счёт */
@@ -5935,3 +6539,1110 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   margin: 8px 0 14px;
 }
 .car-here-acts .btn { flex: 1 1 0; }
+
+/* ---------- сцена кулачного боя ---------- */
+
+.fight-scene {
+  position: relative;
+  margin: 10px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0e0f14;
+}
+
+.fight-canvas {
+  display: block;
+  width: 100%;
+  /* Соотношение ставит скрипт по фону: держать его ещё и здесь значит
+     завести второй источник правды, и однажды они разойдутся */
+  height: auto;
+}
+
+/* Прелоадер: пока едет графика, человек видит прогресс, а не пустоту */
+.fight-veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #0e0f14;
+  transition: opacity 220ms ease;
+}
+
+.fight-veil.gone {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fight-veil-word {
+  margin: 0;
+  font-size: 13px;
+  color: #8a8d98;
+}
+
+.fight-veil-track {
+  width: 60%;
+  max-width: 220px;
+  height: 4px;
+  border-radius: 2px;
+  background: #22242e;
+  overflow: hidden;
+}
+
+.fight-veil-bar {
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: #c8a24a;
+  transition: width 120ms linear;
+}
+
+/* Человек попросил систему не анимировать — убираем и наши переходы */
+@media (prefers-reduced-motion: reduce) {
+  .fight-veil,
+  .fight-veil-bar {
+    transition: none;
+  }
+}
+
+/* ---------- стенд сцены боя ---------- */
+
+body.bench {
+  padding: 0;
+  overflow-y: auto;
+}
+
+.bench-wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.bench-title {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.bench-note,
+.bench-sub {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.bench-sub {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.bench-scene {
+  margin: 0 0 14px;
+}
+
+.bench-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.bench-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.bench-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 140px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.bench-strikes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Строка размена: на телефоне поля переносятся, а не сжимаются в
+   нечитаемые — выбирать зону из трёхбуквенного поля невозможно */
+.bench-strike {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.bench-strike select,
+.bench-strike input,
+.bench-field select {
+  flex: 1 1 96px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+/* Выключенное поле не прячем: по нему видно, что у этого исхода его
+   не бывает, — а исчезнувшее поле читается как сбой вёрстки */
+.bench-strike .off {
+  opacity: 0.35;
+}
+
+.bench-drop {
+  flex: 0 0 auto;
+  width: 32px;
+  padding: 7px 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bench-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bench-line {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.bench-line.quiet {
+  color: var(--muted);
+  background: transparent;
+  padding-left: 0;
+}
+
+/* Готовые размены: тестировщик жмёт название и смотрит, похоже ли */
+.bench-ready-wrap {
+  margin-bottom: 14px;
+}
+
+.bench-ready-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bench-ready {
+  flex: 0 1 auto;
+  width: auto;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+/* Ручной сбор свёрнут: он нужен не всем, а развёрнутым занимал экран
+   целиком и прятал сцену */
+.bench-hand {
+  margin-bottom: 12px;
+}
+
+.bench-hand > summary {
+  padding: 9px 0;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bench-again {
+  margin-bottom: 18px;
+}
+
+/* ---------- сегментированный переключатель справочной ---------- */
+
+/* Три раздела обязаны лечь в одну строку на трёхстах двадцати
+   пикселях. Поэтому не перенос, а сжатие: отступы и кегль едут по
+   `clamp`, а названия остаются целыми — сокращать их ТЗ запрещает, да
+   и «Рейт. нед.» никому не помогает */
+.bubbles.segments {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--slot);
+  border: 1px solid var(--line);
+}
+
+.bubbles.segments .chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: clamp(6px, 1.9vw, 9px) clamp(3px, 1.4vw, 10px);
+  font-size: clamp(10.5px, 3vw, 13px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+/* Выбранный раздел — приподнятая плашка на дорожке, а не общий
+   `.chip.on`: тот заливает пузырь акцентом, и внутри дорожки выходит
+   кнопка поверх кнопки. Цвет текста здесь обязателен: `.chip.on`
+   ставит белый под свою заливку, а заливку у него забрали выше —
+   без этой строки выбранная надпись становится белой на светлом и
+   пропадает совсем */
+.bubbles.segments .chip.on {
+  color: var(--ink);
+  background: #fff;
+  border-color: var(--slot-line);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12);
+}
+
+body.dark .bubbles.segments .chip.on {
+  color: #eaf4ff;
+  border-color: rgba(120, 200, 255, 0.35);
+  background:
+    linear-gradient(180deg, rgba(90, 170, 255, 0.18), rgba(140, 110, 255, 0.12));
+  box-shadow: 0 0 10px rgba(90, 170, 255, 0.18) inset;
+}
+
+.bubbles.segments .chip:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -2px;
+}
+
+/* ---------- подложка справочной ---------- */
+
+/* Картинка идёт во всю ширину экрана, поэтому вылезает из отступов
+   страницы отрицательными полями. Пропорция близка к 3:1 — такой
+   нарисован файл; высоту сверх этого не тянем, иначе на узком экране
+   подложка съедает пол-страницы до первой строки рейтинга */
+.club-top {
+  margin: -14px -14px 10px;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 3 / 1;
+  max-height: 190px;
+}
+
+.club-top-pic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* `cover` с центром: файл широкий, а экран бывает узким, и обрезать
+     его по краям честнее, чем сплющивать лица в середине */
+  object-fit: cover;
+  object-position: center;
+}
+
+/* Низ подложки растворяется в фоне страницы: без этого её край режет
+   экран ровной линией поперёк, и меню под ней выглядит приклеенным */
+.club-top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 58%;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), var(--bg));
+}
+
+/* ---------- кликабельная строка бойца и подиум рейтинга ---------- */
+
+/* Строка-кнопка должна остаться строкой: сбрасываем всё, что браузер
+   добавляет кнопке от себя, и возвращаем раскладку `.fighter` */
+.fighter-pick {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.fighter-pick:active { transform: scale(0.995); }
+
+.fighter-pick:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -2px;
+}
+
+/* Свой боец — тонкой холодной рамкой со свечением, а не сплошной
+   заливкой: залитая строка перебивает собой и золото призёра, и
+   собственные цифры */
+body.dark .fighter.me {
+  border-color: rgba(120, 200, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(120, 200, 255, 0.18),
+              0 0 12px rgba(90, 170, 255, 0.14);
+}
+
+/* Цифры рейтинга выровнены по правому краю и не прыгают от разной
+   ширины знаков: табличные цифры одинаковой ширины */
+.fighter-elo,
+.ladder-prize {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Тройка призёров: металл в рамке и лёгкая подложка. Золото — только
+   здесь, больше нигде на экране его нет */
+.ladder-top { border-width: 1px; }
+
+.ladder-top-1 {
+  border-color: rgba(198, 158, 12, 0.7);
+  background: linear-gradient(135deg,
+    rgba(226, 183, 20, 0.22), rgba(226, 183, 20, 0.06) 60%, transparent);
+}
+
+.ladder-top-2 {
+  border-color: rgba(150, 160, 176, 0.65);
+  background: linear-gradient(135deg,
+    rgba(198, 206, 219, 0.26), transparent 60%);
+}
+
+.ladder-top-3 {
+  border-color: rgba(176, 108, 42, 0.6);
+  background: linear-gradient(135deg,
+    rgba(205, 127, 50, 0.2), transparent 60%);
+}
+
+/* Золото светится только в тёмной теме: на светлой подложке свечение
+   не читается, а края строки размывает */
+body.dark .ladder-top-1 {
+  border-color: rgba(226, 183, 20, 0.6);
+  box-shadow: 0 0 14px rgba(226, 183, 20, 0.16);
+}
+
+body.dark .ladder-top-2 { border-color: rgba(198, 206, 219, 0.5); }
+body.dark .ladder-top-3 { border-color: rgba(205, 127, 50, 0.5); }
+
+/* Медаль занимает колонку места целиком. Ширину колонка получает
+   только вместе с картинкой: не доехала — остаётся обычный номер в
+   своих двадцати двух пикселях, и список не зияет пустыми колонками.
+   Исходник у медали 1254 px, и ставить его в CSS нельзя: на экране
+   она в двадцать раз меньше */
+.fighter-place.has-rank {
+  --rank-size: clamp(30px, 10vw, 44px);
+  min-width: var(--rank-size);
+  text-align: center;
+}
+
+/* Размер едет по ширине экрана. На полноразмерном телефоне медаль
+   такая, как просит макет; на трёхстах двадцати она ужимается —
+   иначе от имени призёра остаётся первая буква с многоточием, а
+   имя в строке рейтинга важнее размера значка */
+.rank-pic {
+  --rank-size: clamp(30px, 10vw, 44px);
+  display: block;
+  width: var(--rank-size);
+  height: var(--rank-size);
+  object-fit: contain;
+}
+
+/* Первое место крупнее второго и третьего — они между собой равны */
+.ladder-top-1 .fighter-place.has-rank,
+.ladder-top-1 .rank-pic {
+  --rank-size: clamp(38px, 13vw, 56px);
+}
+
+/* Первое место крупнее остальных, но не на полэкрана: вырастает
+   место и имя, строка остаётся строкой */
+.ladder-top-1 { padding: 9px 10px; }
+.ladder-top-1 .fighter-name { font-size: 15px; }
+.ladder-top-1 .fighter-place { font-size: 15px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fighter-pick { transition: none; }
+  .fighter-pick:active { transform: none; }
+}
+
+/* ---------- сводка статистики: плитки и доли ---------- */
+
+/* Плитки кладутся в сетку, а не в строку: на трёхстах двадцати
+   пикселях пять штук в ряд не читаются, а перенос сам разложит их по
+   две-три. `auto-fit` с минимумом в 92 пикселя — это и есть «столько,
+   сколько влезло» */
+/* Ровно три плитки в ряду, а не «сколько влезло»: доли стоят под
+   своими числами только тогда, когда ширина ряда не гуляет от экрана
+   к экрану. На четырёх столбцах «% побед» уезжало в первый ряд и
+   оказывалось под «боями» */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  /* На трёхстах двадцати на плитку остаётся девяносто семь точек, и
+     «% поражений» в них помещается только с этими полями */
+  padding: 8px clamp(5px, 2.2vw, 10px);
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+body.dark .tile {
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+  border-color: rgba(150, 200, 255, 0.14);
+}
+
+.tile-value {
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-label {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.dark .tile-win .tile-value { color: #5ec46a; }
+body.dark .tile-loss .tile-value { color: #e4594b; }
+body.dark .tile-draw .tile-value { color: #c9ced8; }
+body.dark .tile-raid .tile-value { color: #8fb6ff; }
+
+/* ---------- заголовок открытого боя ---------- */
+
+.fight-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+/* Компактная, но не мелкая: тридцать шесть точек — та граница, на
+   которой палец ещё не промахивается мимо стрелки, а строка всё ещё
+   читается строкой, а не панелью кнопок */
+.fight-back {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--slot-line);
+  background: var(--slot);
+  color: var(--ink);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fight-back:active { transform: scale(0.95); }
+
+.fight-back:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: 1px;
+}
+
+.fight-head-text { min-width: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fight-back:active { transform: none; }
+}
+
+
+/* ---------- раздел бойца: коробками, а не ведомостью ----------
+
+   Сорок строк подряд читались как ведомость: найти в ней нужное число
+   можно было только сверху вниз. Коробка — это вопрос, с которым в
+   раздел заходят: «что у меня по бою», «сколько я выиграл», «чем я
+   бью», «чем закрываюсь». Рейтинг стоит выше, отдельной строкой: он
+   про место в клубе, а не про то, что боец себе раздаёт. */
+
+.hero-sheet { margin-top: 12px; }
+
+.hero-box {
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+body.dark .hero-box,
+body.dark .xp-panel {
+  border-color: rgba(150, 200, 255, 0.16);
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+}
+
+/* ---------- витрина найма ---------- */
+/* Кандидат карточкой, а не строкой: его выбирают, а не перечисляют, и
+   лицо здесь важнее имени — по нему боец и запоминается */
+
+.recruit {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  margin-top: 8px;
+}
+
+body.dark .recruit {
+  border-color: rgba(150, 200, 255, 0.16);
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+}
+
+/* Нанятого со стенда не убираем, а гасим: по стенду видно, кого уже
+   взяли, и место не занимает кто-то новый */
+.recruit.taken { opacity: 0.5; }
+
+/* Предложение по лоту — приписка под ним, а не отдельный боец: сдвиг
+   вправо и бледная рамка говорят «это ответ на то, что выше» */
+.recruit.bid {
+  margin-left: 24px;
+  border-style: dashed;
+  background: transparent;
+}
+
+body.dark .recruit.bid { background: transparent; }
+
+.recruit-face {
+  width: 72px;
+  height: 96px;
+  flex: 0 0 72px;
+  border-radius: 10px;
+  object-fit: cover;
+  object-position: top center;
+  background: var(--hp-track);
+}
+
+.recruit-face.emoji {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.recruit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.recruit-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.recruit-said {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shelf-foot { margin-top: 14px; }
+
+/* ---------- отряд ---------- */
+/* Строка бойца: лицо слева, имя и место службы посередине, звёзды
+   справа. Тот же ряд, что у вещей в рюкзаке, — отряд читается как
+   список людей, а не как витрина карточек */
+
+.squad-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.squad-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+}
+
+body.dark .squad-row {
+  border-color: rgba(150, 200, 255, 0.16);
+  background: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+}
+
+.squad-row:active { transform: scale(0.99); }
+
+/* Лежачий виден сразу: по строке, а не по подписи в ней */
+.squad-row.hurt { border-color: rgba(255, 77, 77, 0.45); }
+
+.squad-face {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  object-position: top center;
+  background: var(--hp-track);
+}
+
+/* Значок класса вместо лица, если картинка не приехала */
+.squad-face.emoji {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+}
+
+.squad-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.squad-name {
+  font-weight: 700;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.squad-said {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Звёздность рядом значков: пять штук шире, чем «5⭐», и место им
+   уступает имя — оно и так обрезается многоточием, если длинное.
+   Переносить ряд нельзя: разорванные звёзды читаются как две разные
+   звёздности */
+.squad-stars {
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* Кнопки под карточкой бойца во всплывашке */
+.sheet-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sheet-actions .btn { flex: 1 1 0; }
+
+/* ---------- рейтинг строкой во всю ширину ---------- */
+
+/* Рейтинг и награда за вход стоят в одном ряду, четыре к одному:
+   рейтинг — строка с числом, и ему нужна вся ширина, какая есть, а
+   значку хватает квадрата. Доли считает flex от остатка после зазора,
+   поэтому ряд держит пропорцию на любой ширине экрана */
+.hero-rating-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  /* Отступ снизу у ряда, а не у коробки рейтинга: коробка в ряду не
+     одна, и отступ у одной из них развалил бы ряд */
+  margin-bottom: 14px;
+}
+
+.hero-rating-row > .hero-rating { flex: 4 1 0; min-width: 0; }
+.hero-rating-row > .hero-daily { flex: 1 1 0; }
+
+.hero-rating {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Награда за вход: только картинка, без подписи. Две картинки на два
+   состояния — рука с подарком и забранная, — и рисует их сервер, а не
+   рамка вокруг: подпись «Награды» под значком повторяла бы то, что
+   картинка уже сказала, и съедала ширину у рейтинга */
+.hero-daily {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  cursor: pointer;
+  /* Кнопка, а не коробка: своего вида у неё нет, весь вид — картинка */
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.hero-daily:active { transform: scale(0.96); }
+
+/* Картинка тянется по ширине кнопки и держит квадрат: файл 256×256, и
+   коробка рейтинга рядом задаёт ряду высоту. `contain` — чтобы рука с
+   подарком не обрезалась, когда ряд окажется ниже квадрата */
+.hero-daily-pic {
+  width: 100%;
+  max-height: 52px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Забранная награда — приглушённо: значок остаётся на месте, чтобы ряд
+   не прыгал, но в глаза не лезет. Яркая рука означает «забери», и
+   светить ею до завтра — обещание, которого нет */
+.hero-daily.taken .hero-daily-pic { opacity: 0.45; }
+
+/* Слово вместо картинки, пока та не приехала. То же правило, что у
+   медали призёра: не приехала — остаётся подпись, и вход в календарь
+   на месте */
+.hero-daily-word {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Золото строки рейтинга — единственное на экране: больше его тут
+   нигде нет, и поэтому оно и значит «призовое место». Не призёру
+   коробка достаётся обычная: золотая рамка вокруг четырнадцатого
+   места обещала бы награду, которой нет */
+body.dark .hero-rating.prize {
+  border-color: rgba(226, 183, 20, 0.35);
+  background: linear-gradient(135deg,
+    rgba(226, 183, 20, 0.12), rgba(255, 255, 255, 0.015) 55%);
+}
+
+.hero-head {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hero-rating-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hero-elo {
+  font-family: var(--digits);
+  font-variant-numeric: tabular-nums;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  /* Разряд в «1 306» отбивают пробелом, и у моноширинных знаков он был
+     шириной с цифру — число разваливалось надвое, приходилось поджимать
+     на треть кегля. В обычном шрифте пробел узкий сам, и поджимать его
+     почти не нужно */
+  word-spacing: -0.08em;
+  color: var(--gold);
+}
+
+/* Непризовое место — обычной подписью: медаль за четырнадцатое место
+   была бы обещанием, которого нет */
+.hero-place {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Призовое — картинкой. Та же, что в рейтинге недели, и по тому же
+   правилу: не приехала — остаётся подпись с номером места */
+.hero-medal {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Во всплывашке бойца из списка клуба те же коробки, что на своём
+   экране: вопрос, с которым смотрят на чужого бойца, тот же самый, и
+   ответ не должен выглядеть вторым способом */
+.sheet-hero { margin-bottom: 4px; }
+
+/* ---------- коробка-кнопка ---------- */
+
+/* Синяя плашка посреди коробок читалась как принесённая из другого
+   экрана. Кнопка — такой же прямоугольник, как всё над ней: подпись
+   слева, уголок справа, и только он говорит, что отсюда уходят */
+.hero-go {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.hero-go .hero-head { color: var(--ink); }
+body.dark .hero-go .hero-head { color: #dff0ff; }
+
+.hero-go-sign {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
+}
+body.dark .hero-go-sign { color: #8fc4ff; }
+
+.hero-go:active { transform: scale(0.99); }
+.hero-go:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-go:active { transform: none; }
+}
+
+/* ---------- коробки парами ---------- */
+
+.hero-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px;
+  margin-bottom: 7px;
+  align-items: start;
+}
+
+/* Заголовок внутри коробки: холодная подпись и тонкая черта под ней —
+   та же пара цветов, что горит в панели и в разделах */
+.hero-sub {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+body.dark .hero-sub {
+  color: #8fc4ff;
+  border-bottom-color: rgba(120, 200, 255, 0.28);
+}
+
+/* Защита — фиолетовой половиной пары: столбцы различаются не только
+   словом в заголовке */
+body.dark .hero-sub.guard {
+  color: #b79cff;
+  border-bottom-color: rgba(170, 130, 255, 0.28);
+}
+
+/* Строка показателя: подпись слева, число справа */
+.hero-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1.5px 0;
+  font-size: 12px;
+}
+
+.hero-line-name {
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-line-value {
+  font-family: var(--digits);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+  word-spacing: -0.05em;
+  white-space: nowrap;
+}
+
+body.dark .hero-line-value { color: #dff0ff; }
+
+.hero-line-value .bonus { color: var(--muted); font-weight: 400; }
+
+/* Просевшая от травмы характеристика — красная целиком, вместе с
+   прибавкой: «Проворство -5 (-20)» читается как одно число, и красить
+   в нём половину значило бы делать вид, что вторая половина цела */
+.hero-line-value .hurt,
+.hero-line-value.hurt { color: var(--hp-red); font-weight: 700; }
+.hero-line-value .hurt .loss { font-weight: 600; }
+.hero-line-value .hurt .bonus { color: var(--hp-red); opacity: 0.8; }
+
+/* «нет» — не число, и моноширинным его набирать незачем */
+.hero-line-value.none {
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+body.dark .hero-line-value.win { color: #5ec46a; }
+body.dark .hero-line-value.loss-count { color: #e4594b; }
+body.dark .hero-line-value.draw { color: #c9ced8; }
+body.dark .hero-line-value.raid { color: #8fb6ff; }
+
+/* Пустая зона брони — тем же тоном, что и подпись: ноль не должен
+   спорить за внимание с теми зонами, где броня есть */
+.hero-line-value.zero { color: var(--muted); font-weight: 600; }
+
+/* Процент, упёршийся в потолок клуба. Золотом, а не подписью: подпись
+   ломала строку, а объяснение и так живёт в подсказке */
+.hero-line-value.capped { color: var(--gold); }
+
+/* Кнопка раздачи очков — зелёная, и зелёная она тут одна: этим цветом
+   на экране отмечено только то, что боец ещё может взять */
+.hero-up {
+  width: 100%;
+  margin-top: 8px;
+  min-height: 34px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--hp-green);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  background: var(--hp-green);
+  color: #fff;
+}
+
+/* На тёмной теме сплошная заливка слишком криклива рядом с дымчатыми
+   коробками: оставляем свечение и прозрачную подложку */
+body.dark .hero-up {
+  color: #9af0a0;
+  background: rgba(76, 191, 82, 0.16);
+  border-color: rgba(76, 191, 82, 0.55);
+  box-shadow: 0 0 12px rgba(76, 191, 82, 0.18) inset;
+}
+
+.hero-up:active { transform: scale(0.98); }
+
+.hero-up:focus-visible {
+  outline: 2px solid rgba(120, 200, 255, 0.9);
+  outline-offset: 2px;
+}
+
+/* ---------- коробка в два столбца ---------- */
+
+.hero-split {
+  display: grid;
+  /* `minmax(0, 1fr)`, а не `1fr`: у `1fr` нижняя граница — ширина
+     содержимого, и «Сопротивление» с числом рядом выталкивали столбец
+     за край коробки. С нулевой границей сжимается подпись, а число
+     остаётся целым — оно и есть то, ради чего строку читают */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+/* Тонкая черта между столбцами: это два разных списка, а не один в
+   две колонки, и граница между ними нужна */
+.hero-split > div + div {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+
+body.dark .hero-split > div + div {
+  border-left-color: rgba(150, 200, 255, 0.12);
+}
+
+.hero-fight { margin-bottom: 7px; }
+
+/* ---------- место и день рождения ---------- */
+
+.hero-born {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.hero-born b { font-weight: 700; color: var(--ink); }
+
+.hero-born span {
+  display: block;
+  font-family: var(--digits);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* На самом узком экране коробкам тесно: ужимаем кегль и отступы, но в
+   столбик не складываем — пары «характеристики и бои», «атака и
+   защита» читаются именно парами */
+@media (max-width: 345px) {
+  .hero-box { padding: 8px 9px; }
+  .hero-duo { gap: 6px; }
+  .hero-line { font-size: 11px; gap: 4px; }
+  .hero-line-value { font-size: 11.5px; }
+  .hero-split { column-gap: 7px; }
+  .hero-split > div + div { padding-left: 7px; }
+  .hero-up { font-size: 11.5px; padding: 7px 4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-up:active { transform: none; }
+}
+
+/* Автобой: знак в строке удара и строка-объяснение под ней. Строка
+   нужна не для красоты — включённый автобой надо видеть, а не
+   угадывать по цвету кнопки */
+.auto-row { margin-top: 10px; }
+/* Удар и автобой — на одном уровне. Автобой нажимает тот же ход, и
+   строкой ниже он читался бы как другое дело; рядом с «Вперёд!» он
+   читается тем, чем и является: «нажимай сам» или «нажимай за меня».
+   Кнопка удара забирает строку, автобою хватает знака проигрывателя */
+.go-row { display: flex; align-items: stretch; gap: 8px; }
+.go-row > .btn { margin: 0; }
+.go-row > .btn:first-child { flex: 1 1 auto; width: auto; padding: 11px 10px; }
+.btn.auto-btn {
+  flex: 0 0 auto;
+  min-width: 52px;
+  padding: 11px 12px;
+  font-size: 16px;
+  line-height: 1;
+}
+.auto-said {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 4px;
+  text-align: center;
+}

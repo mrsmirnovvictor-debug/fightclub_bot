@@ -273,12 +273,22 @@ def lobby_payload(
 
 
 def raid_payload(
-    session: RaidSession, viewer_id: int, pro: bool = False
+    session: RaidSession,
+    viewer_id: int,
+    pro: bool = False,
+    auto: bool = False,
+    auto_delay: int = 0,
 ) -> dict[str, Any]:
     """Панель рейда: босс, отряд, что уже нажато и чем всё кончилось."""
     mine = session.choices.get(viewer_id)
     fighter = session.fighters.get(viewer_id)
     return {
+        # Автобой: игра нажимает за того, кто его включил. Флаг нужен
+        # кнопке — она же и выключатель, и показывать ей надо текущее
+        # состояние, а не последнее нажатие
+        "auto": auto,
+        "auto_delay": auto_delay,
+
         # Набор кнопок у каждого свой: второе оружие даёт второй столбец
         # ударов, щит — блок в три зоны
         "hands": hands_payload(fighter),
@@ -524,7 +534,13 @@ def build_raid(
     )
     if session is not None:
         body["kind"] = kind_row(session.kind)
-        body["raid"] = raid_payload(session, player.user_id, player.is_pro())
+        body["raid"] = raid_payload(
+            session,
+            player.user_id,
+            player.is_pro(),
+            auto=service.auto.is_on(session.id, player.user_id),
+            auto_delay=service.auto.delay,
+        )
         body["roster"] = [
             boss_card(
                 session.enemies[number],

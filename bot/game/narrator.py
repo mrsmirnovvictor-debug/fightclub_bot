@@ -515,13 +515,45 @@ def round_report(
     return "\n".join(head + said)
 
 
-def finish_report(
+def fallen_line(fallen: list[Fighter]) -> str:
+    """Для кого бой кончился — строкой в ленту судьи. Пусто — ни для кого.
+
+    Череп тут не украшение: по ленте читают бой, и в групповом по ней
+    же считают, кого уже нет. Удар, которым боец упал, от обычного
+    размена ничем не отличается — отличает его только эта строка.
+    """
+    if not fallen:
+        return ""
+    names = ", ".join(mention(one) for one in fallen)
+    return f"💀 Для {names} бой закончен"
+
+
+def winners_line(champions: list[Fighter]) -> str:
+    """Кто взял бой — строкой в ленту судьи. Пусто — ничья.
+
+    Имена через запятую: в дуэли победитель один, в групповом бою их
+    столько, сколько устояло.
+    """
+    if not champions:
+        return ""
+    names = ", ".join(mention(one) for one in champions)
+    return f"🏆 Победа за {names}"
+
+
+def fight_verdict(
     result: RoundResult,
     fighters: dict[int, Fighter],
     rng: random.Random | None = None,
-) -> str:
+) -> tuple[str, str]:
+    """Чем бой кончился и кто его взял — двумя отдельными строками.
+
+    Рассказ и приговор ходят порознь, потому что живут в разных местах:
+    рассказ — в ленте судьи, рядом с ударом, которым всё кончилось, а
+    приговор — на экране итога, где он и есть итог. Броском судья
+    выбирает слова один раз: позвать это дважды — значит получить про
+    тот же нокаут два разных рассказа.
+    """
     rng = rng or random
-    lines: list[str] = []
     winner = fighters.get(result.winner_id) if result.winner_id else None
     loser = (
         next((f for f in fighters.values() if f.user_id != winner.user_id), None)
@@ -529,41 +561,62 @@ def finish_report(
         else None
     )
 
+    story, verdict = "", ""
     if result.end_reason is DuelEnd.KO and winner and loser:
-        lines.append(rng.choice(KO_LINES).format(loser=f"<b>{mention(loser)}</b>"))
-        lines.append("")
-        lines.append(f"🏆 Победа: {mention(winner)} ({winner.fclass.label})")
+        story = rng.choice(KO_LINES).format(loser=f"<b>{mention(loser)}</b>")
+        verdict = f"🏆 Победа: {mention(winner)} ({winner.fclass.label})"
     elif result.end_reason is DuelEnd.DOUBLE_KO:
-        lines.append("🤝 " + rng.choice(DRAW_LINES))
+        story = "🤝 " + rng.choice(DRAW_LINES)
     elif result.end_reason is DuelEnd.TECHNICAL:
         if winner and loser:
-            lines.append(
-                rng.choice(TECHNICAL_LINES).format(loser=f"<b>{mention(loser)}</b>")
+            story = rng.choice(TECHNICAL_LINES).format(
+                loser=f"<b>{mention(loser)}</b>"
             )
-            lines.append("")
-            lines.append(f"🏆 Техническая победа: {mention(winner)}")
+            verdict = f"🏆 Техническая победа: {mention(winner)}"
         else:
-            lines.append("🤝 Оба бойца перестали отвечать. Судья закрывает бой ничьёй.")
+            story = "🤝 Оба бойца перестали отвечать. Судья закрывает бой ничьёй."
     elif result.end_reason is DuelEnd.JUDGE:
-        lines.append(
+        story = (
             f"🔔 Финальный гонг! Все {boxing_round(result.number)} раундов позади, "
             "никто не упал — решение за судьёй."
         )
         if winner:
             other = next(f for f in fighters.values() if f.user_id != winner.user_id)
-            lines.append(
+            verdict = (
                 f"🏆 По нанесённому урону побеждает {mention(winner)} — "
                 f"{winner.damage_dealt} против {other.damage_dealt}."
             )
         else:
-            lines.append("🤝 Судья фиксирует ничью — бойцы неотличимы.")
+            verdict = "🤝 Судья фиксирует ничью — бойцы неотличимы."
     else:  # pragma: no cover - неизвестный исход
-        lines.append("🤝 Ничья.")
+        story = "🤝 Ничья."
+    return story, verdict
 
+
+def finish_text(story: str, verdict: str, fighters: dict[int, Fighter]) -> str:
+    """Итог боя для ветки: рассказ, приговор и шкалы здоровья.
+
+    В ветке итог — единственное сообщение о конце боя, и в нём стоит
+    всё сразу. На экране мини-аппа у рассказа и шкал своё место: лента
+    судьи и табло, — и там этот текст не нужен.
+    """
+    lines = [story]
+    if verdict:
+        lines += ["", verdict]
     lines.append("")
     for fighter in fighters.values():
         lines.append(hp_line(fighter))
     return "\n".join(lines)
+
+
+def finish_report(
+    result: RoundResult,
+    fighters: dict[int, Fighter],
+    rng: random.Random | None = None,
+) -> str:
+    """Итог боя для ветки целиком. Зовут те, кому части не нужны."""
+    story, verdict = fight_verdict(result, fighters, rng)
+    return finish_text(story, verdict, fighters)
 
 
 def health_line(player: "Player", now: int | None = None) -> str:
@@ -716,17 +769,56 @@ def broken_gear_report(broken: list[tuple["Player", list]]) -> list[str]:
     return lines
 
 
+def screen_rewards(
+    rows: list[tuple["Player", "ProgressReport"]],
+    damage: dict[int, int] | None = None,
+) -> str:
+    """Итог боя для экрана бойца: урон, опыт и рейтинг — и всё.
+
+    В ветке под итогом стоит ещё многое: кредиты, апы, свободные очки,
+    урезание за повторный бой, отлёживание. На экране это лишнее —
+    и не потому, что мелко, а потому, что у каждого из этих чисел своё
+    место в карточке, и под итогом они повторяют сами себя. Бой
+    кончился: сколько ударил, сколько взял опыта, куда уехал рейтинг.
+    """
+    lines = ["📊 <b>Итоги</b>"]
+    for player, report in rows:
+        parts: list[str] = []
+        dealt = (damage or {}).get(player.user_id)
+        if dealt is not None:
+            parts.append(f"Нанесено урона {dealt}")
+        parts.append(
+            f"получено +{report.exp} опыта" if report.exp else "получено 0 опыта"
+        )
+        if report.rating_delta:
+            sign = "+" if report.rating_delta > 0 else "−"
+            parts.append(f"рейтинг {player.rating} ({sign}{abs(report.rating_delta)})")
+        else:
+            # Ничья: рейтинг на месте, и «(+0)» рядом с ним только сбивает
+            parts.append(f"рейтинг {player.rating} — без изменений")
+        lines.append(
+            f"{player.avatar} <b>{player_link(player)}</b>: " + ", ".join(parts)
+        )
+    return "\n".join(lines)
+
+
 def rewards_report(
     rows: list[tuple["Player", "ProgressReport"]],
     share: float = 1.0,
     previous_fights: int = 0,
     broken: list[tuple["Player", list]] | None = None,
     damage: dict[int, int] | None = None,
+    recovery: bool = True,
 ) -> str:
     """Что каждый унёс с ринга: урон, опыт, кредиты, рейтинг, апы и уровни.
 
     `damage` — сколько каждый боец успел нанести. Урон стоит первым: по нему
     судья и решает бой, дошедший до последнего гонга.
+
+    `recovery` — ставить ли в конце строку про отлёживание. В ветке она
+    нужна: там итог — единственное сообщение о конце боя. На экране
+    бойца она лишняя: здоровье и часы до готовности стоят в его
+    карточке, и повторять их под итогом значит говорить дважды.
     """
     lines = ["📊 <b>Итоги</b>"]
     events: list[str] = []
@@ -774,8 +866,9 @@ def rewards_report(
                 f"(всего {player.total_exp}), но новых уровней пока нет."
             )
 
-    lines.append("")
-    lines.append(recovery_line([player for player, _ in rows]))
+    if recovery:
+        lines.append("")
+        lines.append(recovery_line([player for player, _ in rows]))
 
     if share < 1.0:
         lines.append("")
@@ -885,7 +978,19 @@ def raid_lobby_card(lobby, timeout: int) -> str:
     отсчёт идёт в карточке, а здесь честная отметка на момент правки.
     """
     kind = lobby.kind
-    names = ", ".join(esc(name) for name in lobby.members.values()) or "—"
+    # Рядом с человеком — его бойцы отряда: они выйдут с ним, и банда
+    # против отряда вырастет ровно на них. Прежде объявление их не
+    # называло вовсе, и записывающийся не знал, во что идёт
+    squads = getattr(lobby, "squads", {}) or {}
+    said = []
+    for user_id, name in lobby.members.items():
+        mine = squads.get(user_id) or []
+        tail = " + " + ", ".join(esc(one) for one in mine) if mine else ""
+        said.append(f"{esc(name)}{tail}")
+    names = ", ".join(said) or "—"
+    kulaks = getattr(lobby, "fighters_total", lobby.total)
+    # «Кулаков» пишем только когда отряды есть: без них это то же число
+    fists = f" · кулаков <b>{kulaks}</b>" if kulaks != lobby.total else ""
     left = lobby.seconds_left(timeout)
     clock = f"выходим через {format_duration(left)}" if left else "время вышло"
     need = kind.min_party
@@ -894,7 +999,7 @@ def raid_lobby_card(lobby, timeout: int) -> str:
             f"{kind.emoji} <b>{esc(kind.title)}</b>",
             "",
             esc(kind.tagline) if kind.tagline else "",
-            f"Отряд: <b>{lobby.total}/{lobby.size}</b> · {clock}",
+            f"Отряд: <b>{lobby.total}/{lobby.size}</b>{fists} · {clock}",
             f"Идут: {names}",
             "",
             raid_terms(kind),
@@ -1149,6 +1254,13 @@ def _raid_spoils_line(session, outcome, prizes: dict[int, list[str]]) -> str:
     return "🎁 Набившему больше всех кое-что досталось."
 
 
+def _with_party(lobby, user_id: int) -> str:
+    """Ник записавшегося и сколько бойцов он привёл: «Тайлер (+2)»."""
+    held = len(lobby.parties.get(user_id, ()))
+    name = esc(lobby.names[user_id])
+    return f"{name} (+{held})" if held else name
+
+
 def lobby_card(lobby, timeout: int) -> str:
     """Объявление о сборе: кто уже записался, кого ждём и до каких пор."""
     from bot.game.battle import BLUE, RED, BattleKind, team_name
@@ -1164,8 +1276,13 @@ def lobby_card(lobby, timeout: int) -> str:
     if lobby.kind is BattleKind.TEAM:
         for team in (RED, BLUE):
             side = lobby.side(team)
-            names = ", ".join(esc(lobby.names[user_id]) for user_id in side) or "—"
-            lines.append(f"{team_name(team)} ({len(side)}/{lobby.size}): {names}")
+            # Бойцы отряда места занимают, но имён у них тут нет: к
+            # нику хозяина дописываем, сколько он привёл. Иначе счёт
+            # «3/3» при двух именах читался бы как ошибка
+            names = ", ".join(_with_party(lobby, user_id) for user_id in side) or "—"
+            lines.append(
+                f"{team_name(team)} ({lobby.side_total(team)}/{lobby.size}): {names}"
+            )
     else:
         names = ", ".join(esc(name) for name in lobby.names.values()) or "—"
         lines.append(f"Записались ({lobby.total}/{lobby.size}): {names}")

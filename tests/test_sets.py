@@ -167,10 +167,12 @@ def test_a_stranger_set_does_not_count():
 
 def test_things_outside_the_sets_have_no_kit():
     """Вещь без набора ничего не считает и ни во что не растёт."""
-    plain = worn(weapon="viking_axe", head="moto_helmet", offhand="riot_shield")
+    # Оружие берём лёгкое: секира двуручна, и щит рядом с ней в
+    # сборке живого бойца не стоял бы
+    plain = worn(weapon="fire_axe", head="moto_helmet", offhand="riot_shield")
     assert plain.kits == {}
     assert plain.kit_worn("") == 0
-    axe = CATALOGUE["viking_axe"]
+    axe = CATALOGUE["fire_axe"]
     assert plain.weapon_damage == (axe.damage_min, axe.damage_max)
     assert plain.accuracy == pytest.approx(axe.accuracy)
 
@@ -184,13 +186,13 @@ def test_the_whole_weapon_grows_not_only_its_damage():
     Доля на оружии — половина его силы, и оставить её в стороне значило
     бы, что собранный комплект ассасина бьёт чаще, но мимо.
     """
-    weapon = CATALOGUE["set_bouncer_weapon"]
+    weapon = CATALOGUE["set_hero_weapon"]
     strong = amplified(weapon, 1.5)
 
-    # Половинка идёт вверх, а не к чётному, как у `round`: 19 и 23
-    # превращаются в 29 и 35, а не в 28 и 34
-    assert (weapon.damage_min, weapon.damage_max) == (19, 23)
-    assert (strong.damage_min, strong.damage_max) == (29, 35)
+    # Половинка идёт вверх, а не к чётному, как у `round`: 27
+    # превращается в 41, а не в 40
+    assert (weapon.damage_min, weapon.damage_max) == (18, 27)
+    assert (strong.damage_min, strong.damage_max) == (27, 41)
     assert strong.accuracy == pytest.approx(weapon.accuracy * 1.5)
     assert strong.anticrit == pytest.approx(weapon.anticrit * 1.5)
     assert strong.strength == 6  # четвёрка и половина сверху
@@ -207,10 +209,12 @@ def test_the_power_rounds_to_the_nearest_so_the_step_is_not_lost():
     На второй ступени 120% от двойки — это 2.4, и вниз оно превратилось
     бы в ту же двойку: комплект не дал бы ничего.
     """
-    small = CATALOGUE["set_plut_weapon"]  # 2–5 на третьем уровне
-    assert (small.damage_min, small.damage_max) == (2, 5)
+    small = CATALOGUE["set_plut_weapon"]  # 4–9 на третьей ступени
+    assert (small.damage_min, small.damage_max) == (4, 9)
     grown = amplified(small, 1.2)
-    assert (grown.damage_min, grown.damage_max) == (2, 6)
+    # 120% от четвёрки — это 4.8, и вниз оно превратилось бы в ту же
+    # четвёрку: нижняя граница урона не сдвинулась бы совсем
+    assert (grown.damage_min, grown.damage_max) == (5, 11)
 
 
 def test_the_set_grows_only_its_weapon():
@@ -222,8 +226,8 @@ def test_the_set_grows_only_its_weapon():
     assert gear.kit_power("bouncer") == 1.50
     assert gear.grown(gear.get(Slot.OFFHAND)) == shield
     assert gear.grown(gear.get(Slot.HEAD)) == head
-    # А оружие в тех же руках выросло вполтора раза: 19–23 → 29–35
-    assert gear.weapon_damage == (29, 35)
+    # А оружие в тех же руках выросло вполтора раза: 14–16 → 21–24
+    assert gear.weapon_damage == (21, 24)
 
 
 def test_the_growing_weapon_reaches_everything_the_fight_asks():
@@ -308,8 +312,8 @@ def test_the_sharpened_weapon_grows_from_what_the_smith_left():
     gear.items[Slot.WEAPON] = sharp
 
     whetted = modified(weapon, get_mod("sharpen_weapon_2"), 5)
-    assert (whetted.damage_min, whetted.damage_max) == (24, 28)
-    assert gear.weapon_damage == (36, 42)
+    assert (whetted.damage_min, whetted.damage_max) == (19, 21)
+    assert gear.weapon_damage == (29, 32)
 
 
 def test_the_power_lands_in_the_card_as_a_line():

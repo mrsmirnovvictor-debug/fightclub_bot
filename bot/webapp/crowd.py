@@ -232,6 +232,14 @@ async def neighbour_row(
         "user_id": one.user_id,
         "name": one.nickname,
         "level": one.level,
+        # Класс в строке — для значка ℹ️: он подписывает всплывашку до
+        # того, как приедет карточка. Имена полей те же, что в строке
+        # вызова на ринге: значок один на весь город, и переклад у него
+        # один
+        "emoji": one.fclass.emoji,
+        "fclass": one.fclass.title,
+        "pro": one.is_pro(moment),
+        "badge": one.badge,
         "clan": "",
         "online": online,
         "presence": presence_text(one.seen_at, moment),
@@ -250,6 +258,56 @@ async def neighbour_row(
         # `wanted_car_mark`, и видит её только патруль
         "wanted_car": {},
     }
+
+
+def patrol_rows(pair: int, level: int) -> list[dict[str, Any]]:
+    """Патрульные строками в списке дома: кто стоит и чем он тебе будет.
+
+    Уровень показываем тот, каким они выйдут против смотрящего: пять
+    сверху от его собственного. Это не пугалка, а честный ответ на
+    вопрос «что будет, если за мной придут» — число зависит от него, и
+    видеть он должен своё.
+
+    Кнопок у строки нет никаких. Задерживают они сами, а напасть на
+    патруль нельзя: это не сосед, которого можно взять за карман, а
+    городская служба. Видно имя, звание и то, что они на смене.
+
+    Лица в строке нет: в доме стоят и соседи, и городовые, и строка у
+    них одна на всех. Портрет у одних и ник у других делил список
+    надвое по тому, кто чей, а не по тому, что с человеком в этом доме
+    можно сделать. Лицо никуда не делось — оно в карточке под ℹ️, где
+    стоит и лицо соседа.
+    """
+    from bot.game.patrol import officers
+
+    return [
+        {
+            "user_id": one.user_id,
+            "name": one.name,
+            "level": one.level,
+            "emoji": one.fclass.emoji,
+            "fclass": one.fclass.title,
+            "pro": False,
+            "badge": "",
+            "clan": "VCPD",
+            "online": True,
+            "presence": "На смене",
+            # По этому полю экран и узнаёт пост: у него своя плашка и
+            # никаких кнопок
+            "patrol": True,
+            "wanted": False,
+            "can_arrest": False,
+            "can_rob": False,
+            "same_clan": False,
+            "calm": 0,
+            "calm_text": "",
+            "busy": False,
+            "why": "Городской патруль. Задерживает по ордеру, без кнопок.",
+            "car": {},
+            "wanted_car": {},
+        }
+        for one in officers(level, pair=pair)
+    ]
 
 
 async def car_mark(
@@ -356,12 +414,18 @@ async def build_crowd(
 
     from bot.police_service import serves_in_police, theft_suspects
 
+    from bot.patrol_service import catch, patrol_at
+
     moment = now_ts() if now is None else now
     here = player.where(moment)
+    # Патруль берёт здесь же, где человек стоит: вошёл в дом или открыл
+    # его на экране — город посмотрел, и если на нём ордер, а в доме
+    # пара, драка начинается сама. Фонового обхода у патруля нет
+    await catch(db, service, player, moment)
     place = get_location(here)
     clan_id = player.clan.clan.id if player.clan else 0
     badge = serves_in_police(player)
-    hunted = {int(one["suspect_id"]) for one in await db.wanted()}
+    hunted = {int(one["suspect_id"]) for one in await db.wanted(moment)}
     # Угон — тоже ордер: кто держит разыскуемую машину, того задерживают
     # так же, как грабителя. Считаем это только для значка: остальным
     # список розыска ни к чему
@@ -383,6 +447,8 @@ async def build_crowd(
         "crowd": [],
         "fights": [],
         "fight": None,
+        # Номер патрульной пары в этом доме. Минус один — никого
+        "patrol": -1,
         "result": None,
         "licences": {"left": 0, "bought": 0, "pack": ATTACKS_PER_LICENCE,
                      "price": LICENCE_PRICE},
@@ -391,6 +457,9 @@ async def build_crowd(
         body["note"] = _note(body, clan_id)
         return body
 
+    # Патруль в этом доме: его видно всем, кто сюда вошёл. Разыскиваемый
+    # имеет право знать, куда не ходить, — прятаться от патруля законно
+    body["patrol"] = patrol_at(here, moment)
     body["licences"] = await service.licences(player.user_id, moment)
     live = service.of_user(player.user_id)
     result = service.result_of(player.user_id)
@@ -432,6 +501,10 @@ async def build_crowd(
             else _why_not_rob(row, clan_id, left)
         )
         rows.append(row)
+    # Патруль стоит в списке дома первым: это не сосед, с которым что-то
+    # делают, а то, с чем в этом доме приходится считаться
+    if body["patrol"] >= 0:
+        rows = patrol_rows(body["patrol"], player.level) + rows
     body["crowd"] = rows
     body["note"] = _note(body, clan_id)
     return body
@@ -444,7 +517,16 @@ async def crowd_marks(db, player: Player, service, now: int | None = None
     Считается отдельно от экрана и нарочно коротко: карта открывается
     на каждом шаге по городу, и тащить ради значка в углу полсотни
     соседей со всеми их отказами было бы дорого ни за что.
+
+    **Патруль в доме тоже считается.** Городовые в списке дома стоят
+    строками, и не считать их здесь значило бы прятать сам вход: в дом,
+    где стоит одна пара и больше никого, значок не загорался бы вовсе —
+    и человек, стоящий перед патрулём, не мог бы его открыть. Они на
+    смене, поэтому идут и в «сколько здесь», и в «сколько в сети».
     """
+    from bot.game.patrol import PAIR_SIZE
+    from bot.patrol_service import patrol_at
+
     moment = now_ts() if now is None else now
     here = player.where(moment)
     rows = [
@@ -454,9 +536,12 @@ async def crowd_marks(db, player: Player, service, now: int | None = None
         and one.where(moment) == here
         and not one.in_transit(moment)
     ]
+    cops = PAIR_SIZE if patrol_at(here, moment) >= 0 else 0
     return {
-        "total": len(rows),
-        "online": sum(1 for one in rows if is_online(one.seen_at, moment)),
+        "total": len(rows) + cops,
+        "online": sum(
+            1 for one in rows if is_online(one.seen_at, moment)
+        ) + cops,
         "fights": len(service.at(here)) if service is not None else 0,
     }
 

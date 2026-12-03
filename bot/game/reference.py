@@ -8,7 +8,13 @@
 
 from __future__ import annotations
 
-from bot.game.classes import START_POINTS, FighterClass, Stat, Stats
+from bot.game.classes import (
+    START_POINTS,
+    START_POINTS_PER_STAT_CAP,
+    FighterClass,
+    Stat,
+    Stats,
+)
 from bot.game.economy import MICRO_UPS_PER_LEVEL
 from bot.game.equipment import (
     ALL_SLOTS,
@@ -41,8 +47,55 @@ def developed_stats(fclass: FighterClass, level: int) -> Stats:
     return stats
 
 
+def focused_stat(fclass: FighterClass, level: int, stat: Stat) -> int:
+    """Сколько этой характеристики у бойца, вложившего в неё всё, что можно.
+
+    Эталонная сборка (`developed_stats`) — боец осмысленный, а не
+    крайний: она делит очки между профильной характеристикой, силой и
+    выносливостью. Верхнее оружие требует больше: с правок владельца от
+    30 ноября требование десятой ступени — 30, а эталон к десятому
+    уровню приходит с 25–26. Вещь от этого не становится мёртвой — её
+    держит боец, вложившийся в одно, — и чтобы отличить «требует
+    специализации» от «не надеть никому», нужна вторая граница: предел.
+
+    Предел считается по правилам прокачки, а не на глаз: при создании в
+    один стат нельзя вложить больше `START_POINTS_PER_STAT_CAP`,
+    дальше каждый уровень даёт `MICRO_UPS_PER_LEVEL` очков, и
+    выносливость вдобавок растёт сама по очку за уровень.
+    """
+    base = fclass.base_stats.plus(Stat.ENDURANCE, level - 1)
+    pool = min(START_POINTS, START_POINTS_PER_STAT_CAP)
+    pool += MICRO_UPS_PER_LEVEL * (level - 1)
+    return base.get(stat) + pool
+
+
+def advised_families(class_code: str):
+    """Какие виды оружия рекомендованы этому классу.
+
+    Обёртка над `advice_for` ради одного места: эталонная сборка
+    спрашивает это на каждый слот, и тянуть сюда весь модуль правил
+    владения незачем.
+    """
+    from bot.game.mastery import advice_for
+
+    families, _ = advice_for(class_code)
+    return families
+
+
 def best_kit(fclass: FighterClass, level: int) -> dict[Slot, Item]:
-    """Лучшее, что боец этого класса мог купить к своему уровню."""
+    """Лучшее, что боец этого класса мог купить к своему уровню.
+
+    Сборка обязана быть носимой: по ней меряется баланс и по ней одевают
+    городских, а эталон, в котором боец держит двуручный меч и щит
+    разом, мерил бы бойца, которого не бывает.
+
+    **Эталон берёт оружие в одну руку.** Двуручное — выбор игрока, и
+    выбор этот со своей ценой: вторая рука остаётся пустой. Эталон же
+    должен быть серединой, а не крайностью, поэтому из двух одинаково
+    хороших вещей он берёт ту, рядом с которой встаёт щит. Двуручное
+    попадает в сборку только там, где одноручного на этом уровне нет
+    вовсе, — и тогда вторая рука пустеет, как и на живом бойце.
+    """
     kit: dict[Slot, Item] = {}
     for slot in ALL_SLOTS:
         options = [
@@ -51,8 +104,18 @@ def best_kit(fclass: FighterClass, level: int) -> dict[Slot, Item]:
             if item.slot is slot and item.level_required <= level
         ]
         mine = [item for item in options if fclass.code in item.for_classes] or options
+        if slot is Slot.WEAPON:
+            mine = [item for item in mine if not item.two_handed] or mine
+            # Своё семейство вперёд: вещь бывает предложена двум классам
+            # (бита — и воину, и танку), и без этого отбора эталонный
+            # трикстер брал гладиус, а эталон обязан драться своим видом
+            own = {one.value for one in advised_families(fclass.code)}
+            mine = [item for item in mine if item.family in own] or mine
         if mine:
             kit[slot] = max(mine, key=lambda item: (item.level_required, item.price))
+    weapon = kit.get(Slot.WEAPON)
+    if weapon is not None and weapon.two_handed:
+        kit.pop(Slot.OFFHAND, None)
     return kit
 
 

@@ -14,8 +14,15 @@ from __future__ import annotations
 from typing import Any
 
 from bot.duel_service import Challenge, DuelService, DuelSession
+from bot.game import art
 from bot.game.clock import club_date
-from bot.game.classes import ALL_ZONES, BLOCK_WIDTH, block_button, block_combos
+from bot.game.classes import (
+    ALL_ZONES,
+    BLOCK_WIDTH,
+    block_button,
+    block_combos,
+    get_class,
+)
 from bot.game.equipment import BARE_HANDS_ICON
 from bot.game.combat import (
     TURNS_PER_ROUND,
@@ -33,7 +40,16 @@ from bot.game.abilities import (
     energy_gain,
 )
 from bot.game.scout import advise
+from bot.game.trainer import (
+    TRAINER_ART,
+    TRAINER_EMOJI,
+    TRAINER_ID,
+    TRAINER_NAME,
+    may_learn,
+    trainer_level,
+)
 from bot.models import Player
+from bot.trainer_service import TRAINER_CHALLENGE_ID, calls
 
 # Кнопки удара одни и те же на весь клуб: зон пять, и от снаряжения их
 # число не зависит. А вот сколько будет столбцов ударов и какой ширины
@@ -110,6 +126,18 @@ def fighter_payload(fighter: Fighter, ready: bool, you: bool) -> dict[str, Any]:
         # молча развалится. Для показа остаётся `fclass`, для выбора —
         # этот код
         "class_code": fighter.fclass.code,
+        # Какую папку образов брать сцене боя. Имя папки не всегда равно
+        # коду класса: `rogue` рисуется как `trickster`, женский боец —
+        # как `female` при любом классе, а Тренер выходит своим
+        # комплектом, даже когда дерётся в классе ученика. Весь этот
+        # выбор живёт в одном месте, `bot.game.art`, а сюда приезжает
+        # готовым именем: завелась бы вторая копия правила в браузере —
+        # разъехалась бы, и сцена молча начала бы грузить не того бойца
+        "art_line": (
+            TRAINER_ART
+            if fighter.user_id == TRAINER_ID
+            else art.art_line(fighter.fclass.code, female=fighter.female)
+        ),
         "hp": fighter.hp,
         "max_hp": fighter.max_hp,
         "percent": round(fighter.hp_percent * 100),
@@ -139,11 +167,120 @@ def challenge_payload(challenge: Challenge, viewer_id: int) -> dict[str, Any]:
     }
 
 
-def duel_payload(session: DuelSession, viewer_id: int) -> dict[str, Any]:
+def trainer_row(
+    trainer: Player, learner: Player, busy: bool
+) -> dict[str, Any] | None:
+    """Заявка Тренера для списка вызовов. None — показывать нечего.
+
+    Выше четвёртого уровня её не видно вовсе: учиться у Тренера уже
+    нельзя, и вечно серая строка в списке только мешала бы. А вот пока
+    он занят или не затянулся, строка остаётся — с подписью, почему
+    сейчас нельзя: иначе заявка то появлялась бы, то исчезала, и по
+    экрану нельзя было бы понять, что в клубе вообще есть Тренер.
+
+    Выглядит она как обычный вызов, потому что это он и есть. Отличает
+    её `npc`: кнопка уходит другим действием, живого вызова за ней нет.
+    """
+    if not may_learn(learner.level):
+        return None
+    open_now = calls(trainer, busy=busy)
+    # Класс — ученика, уровень — его плюс фора: в строке должно стоять
+    # то, с чем Тренер выйдет, а не то, что лежит в его записи
+    fclass = get_class(learner.class_code)
+    return {
+        "id": TRAINER_CHALLENGE_ID,
+        "npc": True,
+        "mode": mode_payload(FightMode.FIST),
+        "mine": False,
+        "personal": False,
+        "in_app": True,
+        "open": open_now,
+        # Подпись говорит, кто это и зачем он нужен. Числа — уровень и
+        # класс — стоят в самой строке и в карточке по кнопке ℹ️, и
+        # повторять их здесь значило бы объяснять бой до боя
+        "note": (
+            "Твой учитель, который поможет набраться опыта."
+            if open_now
+            else "Твой учитель сейчас занят. Загляни позже."
+        ),
+        # Фора — то, что о бое надо знать заранее: подпись говорит это
+        # словами, а кнопка ℹ️ рядом открывает его карточку, где те же
+        # числа стоят целиком
+        "mirror": True,
+        "challenger": {
+            "user_id": TRAINER_ID,
+            "name": TRAINER_NAME,
+            "level": trainer_level(learner.level),
+            # Значок свой, а не классовый: класс в строке — ученика, и
+            # его значок читался бы как «он твой же боец». Класс при
+            # этом остаётся названием: подпись под строкой объясняет,
+            # почему он совпал с твоим
+            "emoji": TRAINER_EMOJI,
+            "fclass": fclass.title,
+        },
+    }
+
+
+def spar_row(row: dict, npc: Player, owner: Player, busy: bool) -> dict[str, Any]:
+    """Строка спарринга со своим бойцом — такая же заявка, как у Тренера.
+
+    Выглядит вызовом, потому что это он и есть: хозяин выходит против
+    своего человека. Отличает её `spar` — номер бойца, которого зовут
+    на ринг; живого вызова за ней нет.
+
+    Занятого бойца из списка не прячем, а гасим с подписью: исчезающая
+    строка читалась бы как сбой, а по подписи видно, что с ним не так —
+    лежит, держит точку или уже на ринге.
+    """
+    fclass = get_class(npc.class_code)
+    why = ""
+    if row["hospital_at"]:
+        why = "В больнице. Забери его, и выходите на ринг."
+    elif row["spot"]:
+        why = "Держит точку. Сними его оттуда, если нужен здесь."
+    elif busy:
+        why = "Уже на ринге."
+    elif not npc.can_fight():
+        why = "Ещё не отдышался после боя."
+    return {
+        "id": -npc.user_id,
+        "npc": True,
+        "spar": npc.user_id,
+        "mode": mode_payload(FightMode.FIST),
+        "mine": False,
+        "personal": False,
+        "in_app": True,
+        "open": not why,
+        "note": why or (
+            "Твой боец. Опыт идёт обоим, в рейтинг и статистику бой не идёт."
+        ),
+        "mirror": False,
+        "challenger": {
+            "user_id": npc.user_id,
+            "name": npc.nickname,
+            "level": npc.level,
+            "emoji": fclass.emoji,
+            "fclass": fclass.title,
+        },
+    }
+
+
+def duel_payload(
+    session: DuelSession,
+    viewer_id: int,
+    auto: bool = False,
+    auto_delay: int = 0,
+) -> dict[str, Any]:
     """Панель боя: кто с кем, чей ход, что уже нажато и чем всё кончилось."""
     mine = session.choices.get(viewer_id)
     return {
         "id": session.id,
+        # Автобой: игра нажимает за того, кто его включил. Флаг нужен
+        # кнопке — она же и выключатель, и показывать ей надо текущее
+        # состояние, а не последнее нажатие
+        "auto": auto,
+        "auto_delay": auto_delay,
+
         "mode": mode_payload(session.mode),
         "in_app": session.in_app,
         "started": session.started,
@@ -153,6 +290,9 @@ def duel_payload(session: DuelSession, viewer_id: int) -> dict[str, Any]:
         # Бой доигран: панель держится на экране, пока итог не закроют
         "finished": session.finished,
         "summary": session.summary,
+        # Номер размена подряд, от первого удара: по нему экран и
+        # считает ход. Раунд и удар в нём остаются — их считает ветка
+        "number": session.round_number,
         "round": boxing_round(session.round_number) if session.round_number else 0,
         "turn": turn_in_round(session.round_number) if session.round_number else 0,
         "turns_per_round": TURNS_PER_ROUND,
@@ -296,8 +436,19 @@ def at_club(player: Player) -> bool:
     return place is not None and place.allows(Service.FIGHT)
 
 
-def build_fights(player: Player, service: DuelService | None) -> dict[str, Any]:
-    """Всё, что нужно вкладке «Бои», одним ответом."""
+def build_fights(
+    player: Player,
+    service: DuelService | None,
+    trainer: dict[str, Any] | None = None,
+    squad: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Всё, что нужно вкладке «Бои», одним ответом.
+
+    Ответ один на три раздела клуба: идущий бой, живые заявки
+    («Одиночные бои») и тренировки — Тренер и свои бойцы. Разделы
+    опрашивают один и тот же адрес, потому что состояние у них общее:
+    вышел на ринг — и в тренировках принимать уже нечего.
+    """
     body: dict[str, Any] = {
         "attacks": [dict(row) for row in ATTACK_BUTTONS],
         "blocks": [dict(row) for row in BLOCK_BUTTONS],
@@ -305,6 +456,10 @@ def build_fights(player: Player, service: DuelService | None) -> dict[str, Any]:
         "duel": None,
         "challenge": None,
         "challenges": [],
+        # Тренировки живут своим разделом: это бои против города, а не
+        # чужие заявки. Смешанные в один список, они путали одно с
+        # другим — новичок искал живого соперника и находил Тренера
+        "training": [],
         "can_fight": player.can_fight(),
         # Драться можно только в клубе. Список боёв при этом отдаём:
         # ушедшему за покупками полезно видеть, что его ждут
@@ -319,13 +474,22 @@ def build_fights(player: Player, service: DuelService | None) -> dict[str, Any]:
         player.user_id
     )
     if duel is not None:
-        body["duel"] = duel_payload(duel, player.user_id)
+        body["duel"] = duel_payload(
+            duel,
+            player.user_id,
+            auto=service.auto.is_on(duel.id, player.user_id),
+            auto_delay=service.auto.delay,
+        )
         return body
 
     body["challenge"] = None
     own = service.challenge_of_user(player.user_id)
     if own is not None:
         body["challenge"] = challenge_payload(own, player.user_id)
+    # Тренер и свои бойцы — в «Тренировки», живые заявки — в «Одиночные
+    # бои». Тренер стоит первым: в пустом клубе это единственный бой,
+    # который новичку доступен, и искать его под своими бойцами незачем
+    body["training"] = ([trainer] if trainer else []) + list(squad or [])
     body["challenges"] = [
         challenge_payload(challenge, player.user_id)
         for challenge in service.open_challenges()

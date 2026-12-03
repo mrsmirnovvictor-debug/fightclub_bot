@@ -41,8 +41,8 @@ from bot.game.equipment import (
     set_power,
     shop_sections,
 )
-from bot.game.abilities import MAX_ABILITIES, TIER_COST
-from bot.game.gear import ModKind
+from bot.game.abilities import MAX_ABILITIES, TIERS, TIER_COST
+from bot.game.gear import HAND_TITLES, ModKind, hold_required
 from bot.game.market import FEE as MARKET_FEE, buyback
 from bot.game.health import (
     FULL_REGEN_SECONDS,
@@ -51,7 +51,8 @@ from bot.game.health import (
     now_ts,
 )
 from bot.game.locations import Service, get_location
-from bot.game.looks import DEFAULT_LOOK, get_look
+from bot.game.looks import DEFAULT_LOOK, class_look, get_look
+from bot.game.trainer import TRAINER_EMOJI, TRAINER_ID, TRAINER_NAME
 from bot.game import pro
 from bot.game.presence import is_online, plural, presence_text
 from bot.game.pro import current_offer
@@ -182,6 +183,8 @@ def worn_payload(
         "image": owned.image,
         "bonus": shown.describe_bonus(),
         "bonuses": bonuses_payload(shown, fclass, owned),
+        # Чем берут эту вещь: вид, хват и требуемое владение
+        "arming": arming_payload(shown),
         # Класс меняет урон оружия — говорим об этом там же, где число
         "in_hands": f"У {fclass.title.lower()}а в руках: {in_hands}"
         if in_hands
@@ -234,6 +237,16 @@ def requirements_payload(player: Player, item: Item) -> list[dict]:
     «Есть» считается по надетому: меч с прибавкой к интуиции открывает нож,
     до которого боец сам не дотягивается, — значит и в требованиях должно
     стоять то число, по которому решает сервер.
+
+    Недостаток перечисляется порознь — уровень, каждая характеристика,
+    вид оружия и навык боя отдельными строками: «нельзя» одной строкой
+    не говорит, что именно докупать, а вид и навык докупаются
+    по-разному, из разных пулов и под разными кнопками.
+
+    Владение считается для основной руки. Лёгкое оружие годится и во
+    вторую, но строка о «Втором оружии» в карточке вещи сбивала бы с
+    толку: нож прежде всего оружие своего вида, а вторая рука — это
+    выбор сборки, а не свойство ножа.
     """
     missing = set(player.missing_for(item))
     rows = [
@@ -258,7 +271,87 @@ def requirements_payload(player: Player, item: Item) -> list[dict]:
                     "ok": stat.value not in missing,
                 }
             )
+    return rows + mastery_rows(player, item)
+
+
+def mastery_rows(player: Player, item: Item) -> list[dict]:
+    """Строки владения в требованиях вещи: вид оружия и навык боя.
+
+    Городским этих строк не рисуем вовсе: очков владения у них нет, их
+    оружие приходит вместе с ними, — и перечислять городскому недостачу
+    значило бы показывать на его карточке долг, которого не бывает.
+
+    Одежде и огнестрелу владения не нужно, и строк у них нет: порог у
+    таких вещей нулевой, а требование в ноль — это не требование.
+    """
+    if player.user_id <= 0 or not item.mastery_required:
+        return []
+
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    gaps = set(player.mastery_gaps(item))
+    rows: list[dict] = []
+    if item.family:
+        family = WeaponFamily(item.family)
+        rows.append(
+            {
+                "code": "family",
+                "title": family.title,
+                "emoji": family.emoji,
+                "need": item.mastery_required,
+                "have": player.mastery_in(item.family),
+                "ok": "family" not in gaps,
+            }
+        )
+    code = hold_required(item)
+    if code:
+        hold = HoldType(code)
+        rows.append(
+            {
+                "code": "hold",
+                "title": hold.title,
+                "emoji": hold.emoji,
+                "need": item.mastery_required,
+                "have": player.hold_in(code),
+                "ok": "hold" not in gaps,
+            }
+        )
     return rows
+
+
+def arming_payload(item: Item) -> dict:
+    """Чем берут вещь: вид, хват и требуемое владение. Пусто — ничем.
+
+    Это свойство вещи, а не бойца, поэтому строка одна и та же на
+    прилавке, в рюкзаке и на рынке. Сколько у бойца вложено, говорят
+    требования (`mastery_rows`) — здесь только сама вещь.
+
+    Тип урона едет вместе с видом: вид и тип урона это одно и то же, и
+    в карточке вещи игрок читает именно его — «рубящий», а не
+    «chopping». Вес приезжает словом, а не признаком: «тяжёлое, обе
+    руки» говорит и о весе, и о том, что рядом с ним ничего не встанет.
+    """
+    if not item.mastery_required:
+        return {}
+
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    family = WeaponFamily(item.family) if item.family else None
+    hold = hold_required(item)
+    return {
+        "family": item.family,
+        "family_title": family.title if family else "",
+        "damage_kind": family.damage if family else "",
+        "emoji": family.emoji if family else HoldType(hold).emoji,
+        # Хват есть только у оружия. Щит держат второй рукой всегда, и
+        # «основная рука» в его строке была бы прямой неправдой
+        "hand": item.hand.value if item.is_weapon else "",
+        "hand_title": HAND_TITLES[item.hand] if item.is_weapon else "",
+        "heavy": bool(item.two_handed),
+        "hold": hold,
+        "hold_title": HoldType(hold).title if hold else "",
+        "mastery": item.mastery_required,
+    }
 
 
 def mod_mark(owned: OwnedItem) -> dict:
@@ -307,7 +400,11 @@ def item_payload(player: Player, owned: OwnedItem) -> dict:
         # Сколько даст лавка, если сдать вещь. Ноль — такое она не берёт
         "buyback": buyback(item),
         "requirements": requirements_payload(player, item),
-        "can_equip": player.can_equip(item),
+        "arming": arming_payload(item),
+        # «Надеть» гаснет и без владения: сервер вещь не наденет, и живая
+        # кнопка обещала бы то, чего не будет. Чего не хватает, разобрано
+        # по строкам требований — порознь рост и владение
+        "can_equip": player.can_equip(item) and not player.mastery_gaps(item),
         "bonus": item.describe_bonus(),
         "bonuses": bonuses_payload(item, player.fclass, owned),
         "kit": kit_payload(owned.item, player.equipment),
@@ -316,23 +413,70 @@ def item_payload(player: Player, owned: OwnedItem) -> dict:
     }
 
 
+def _wallet_faces(player: Player, is_self: bool) -> dict:
+    """Лицо каждого кошелька: код значка, название и запасной смайл.
+
+    Чужую карточку это не касается вовсе: чужие деньги не наше дело,
+    и показывать по ним ступень подписки — тем более.
+    """
+    from bot.game import art
+    from bot.game.bank import CASH_FACE, card_face
+
+    if not is_self:
+        return {}
+    bank = card_face(player.has_card, player.tier_rank())
+    return {
+        "bank": {
+            "code": bank[0],
+            "title": bank[1],
+            "emoji": bank[2],
+            "image": art.wallet_icon(bank[0]),
+            # Со счёта в городе не платят: за этим и идут в банк за
+            # картой. Страница по этому полю и гасит выбор
+            "pays": player.has_card,
+        },
+        "cash": {
+            "code": CASH_FACE[0],
+            "title": CASH_FACE[1],
+            "emoji": CASH_FACE[2],
+            "image": art.wallet_icon(CASH_FACE[0]),
+            "pays": True,
+        },
+    }
+
+
 def abilities_payload(player: Player) -> dict:
     """Приёмы бойца в карточке: что выучено и что предстоит выбрать."""
     from bot.abilities_service import known, next_tier_after, pending_choice
+    from bot.game import art
 
     choice = pending_choice(player)
+    learned = [
+        {
+            "code": ability.code,
+            "title": ability.title,
+            "icon": ability.icon,
+            "image": ability.picture,
+            "note": ability.note,
+            "tier": tier,
+            "cost": TIER_COST[tier],
+        }
+        for ability, tier in known(player)
+    ]
+    by_tier = {row["tier"]: row for row in learned}
     return {
-        "known": [
+        "known": learned,
+        # Ряд из четырёх ступеней, с первого уровня и всегда целиком:
+        # место невзятого приёма занимает заглушка с нарисованной на
+        # ней ступенью. Так видно не только что взято, но и сколько
+        # ещё будет, — а это и есть вопрос, с которым в приёмы заходят
+        "tiers": [
             {
-                "code": ability.code,
-                "title": ability.title,
-                "icon": ability.icon,
-                "image": ability.picture,
-                "note": ability.note,
                 "tier": tier,
-                "cost": TIER_COST[tier],
+                "known": by_tier.get(tier),
+                "image": art.ability_placeholder(tier),
             }
-            for ability, tier in known(player)
+            for tier in TIERS
         ],
         "slots": MAX_ABILITIES,
         # Развилка, если боец дорос и ещё не выбрал
@@ -359,8 +503,8 @@ def abilities_payload(player: Player) -> dict:
 def public_abilities(player: Player) -> dict:
     """То же, но для чужих глаз: приёмы видно, развилку — нет."""
     rows = abilities_payload(player)
-    return {"known": rows["known"], "slots": rows["slots"],
-            "choice": None, "next_tier": 0}
+    return {"known": rows["known"], "tiers": rows["tiers"],
+            "slots": rows["slots"], "choice": None, "next_tier": 0}
 
 
 def weapon_in_hands(item: Item, fclass: FighterClass | None) -> str:
@@ -513,6 +657,7 @@ def goods_payload(
         "can_equip": player.can_equip(item),
         "owned": owned,
         "requirements": requirements_payload(player, item),
+        "arming": arming_payload(item),
         "bonuses": bonuses_payload(item, player.fclass),
         "kit": kit_payload(item, player.equipment),
         "suits": suits_payload(item),
@@ -727,6 +872,56 @@ def pro_payload(
     }
 
 
+def mastery_payload(player: Player) -> dict[str, Any]:
+    """Владение оружием для экрана: два пула, направления и остаток.
+
+    Рекомендации класса приезжают отметкой `advised`, а не отдельным
+    списком: экран их подсвечивает, но ничего не запрещает — вкладывать
+    очки можно куда угодно, и у танка с мечами свои резоны.
+
+    Значка направления здесь нет: экран рисует два столбца подписью и
+    числом, как атаку с защитой, и семь картинок в них читались раньше
+    слов, по которым тут и выбирают. Поле, которое никто не читает,
+    хуже отсутствующего — его шлют и думают, что оно работает.
+
+    Городским этот блок не собирается вовсе: очков владения у них нет,
+    как нет и апгрейдов, — их оружие приходит вместе с ними.
+    """
+    from bot.game.mastery import (
+        ALL_FAMILIES,
+        ALL_HOLDS,
+        advice_for,
+        free_points,
+    )
+
+    families, holds = advice_for(player.class_code)
+    advised = {one.value for one in families} | {one.value for one in holds}
+    return {
+        "free": {
+            "family": free_points(player.level, player.mastery),
+            "hold": free_points(player.level, player.holds),
+        },
+        "families": [
+            {
+                "code": one.value,
+                "title": one.title,
+                "level": player.mastery_in(one.value),
+                "advised": one.value in advised,
+            }
+            for one in ALL_FAMILIES
+        ],
+        "holds": [
+            {
+                "code": one.value,
+                "title": one.title,
+                "level": player.hold_in(one.value),
+                "advised": one.value in advised,
+            }
+            for one in ALL_HOLDS
+        ],
+    }
+
+
 def ups_payload(player: Player) -> list[dict[str, Any]]:
     """Засечки шкалы: по апгрейду на каждый, кроме четвёртого.
 
@@ -933,6 +1128,7 @@ def lot_payload(player: Player, lot: dict, now: int = 0) -> dict:
         "affordable": player.can_afford(price, now, Service.MARKET),
         "can_equip": player.can_equip(item),
         "requirements": requirements_payload(player, item),
+        "arming": arming_payload(item),
         "bonuses": bonuses_payload(item, player.fclass),
         "shop_price": item.price if item.on_sale and not item.is_magic else 0,
     }
@@ -1000,9 +1196,24 @@ def avatar_payload(player: Player, avatar_url: str) -> dict:
     Загруженное фото важнее образа: боец поставил своё лицо осознанно.
     Нет фото — показываем картинку образа, нет и её — значок образа.
     """
-    look = get_look(player.look)
-    # Образ не выбирали — оставляем всё как было: значок бойца
-    own_face = bool(player.avatar_file_id) or look is None
+    from bot.game import art
+
+    if player.user_id == TRAINER_ID:
+        # У Тренера свой портрет и никакого образа: гардероб — это
+        # товар, а он не игрок и купить ничего не может. Значок под
+        # портретом свой, не классовый: в бою он выходит в классе
+        # ученика, и классовый значок соврал бы про него
+        return {
+            "emoji": TRAINER_EMOJI,
+            "url": art.TRAINER_AVATAR,
+            "look": "",
+            "look_title": TRAINER_NAME,
+            "photo": False,
+        }
+    # Образ не выбирали — на бойце тот, что положен его классу: выбора
+    # на старте больше нет, и пустое поле значит именно это
+    look = get_look(player.look) or class_look(player.class_code, player.sex)
+    own_face = bool(player.avatar_file_id)
     return {
         "emoji": player.avatar if own_face else look.emoji,
         "url": avatar_url or ("" if own_face else look.picture),
@@ -1203,6 +1414,11 @@ def build_card(
     ready_in = player.seconds_until_ready(moment)
     full_in = player.seconds_until_full(moment)
 
+    # Апгрейды — дело живого игрока: это он решает, куда вложить очко.
+    # У городских — Тренера, бойца отряда, охраны, патруля — их нет
+    # вовсе: характеристики считаются от уровня, и очков в запасе у них
+    # не бывает. Шкала опыта у них про уровень, а не про апы
+    by_ups = player.user_id > 0
     avatar_url = None
     if player.avatar_file_id:
         expires = moment + AVATAR_TTL
@@ -1300,11 +1516,14 @@ def build_card(
             for effect in player.active_effects(moment)
         ],
         "city": player.city,
+        # Владение оружием: два пула и семь направлений. У городских его
+        # нет — оружие приходит вместе с ними, и раздавать им нечего
+        "mastery": mastery_payload(player) if player.user_id > 0 else None,
         "progress": {
             "exp": player.exp,
             "exp_needed": player.exp_needed,
             "total_exp": player.total_exp,
-            "micro_ups": player.micro_ups,
+            "micro_ups": player.micro_ups if by_ups else 0,
             "ups_per_level": MICRO_UPS_PER_LEVEL,
             "exp_to_next_up": player.exp_to_next_up,
             "capped": player.at_max_level,
@@ -1312,10 +1531,14 @@ def build_card(
             "free_points": player.free_points,
             "level": player.level,
             "next_level": min(player.level + 1, MAX_LEVEL),
+            # Раздаёт ли этот боец очки апгрейдами. У городских — нет:
+            # характеристики у них считаются от уровня, и шкала не
+            # должна обещать очки, которых никто не возьмёт
+            "ups_matter": by_ups,
             # Пороги апгрейдов этого уровня — те самые, по которым
             # начисляются очки. Шкала рисует по ним засечки, и считать их
             # на странице было бы вторым местом, где живёт лестница
-            "ups": ups_payload(player),
+            "ups": ups_payload(player) if by_ups else [],
         },
         "place": place_payload(player, moment),
         # Работа: по ней в шапке того дома, где боец стоит, встаёт кнопка
@@ -1336,7 +1559,12 @@ def build_card(
             # над людьми, и складывать их в один счёт нечестно
             "raid_wins": player.raid_wins,
             "raid_fights": player.raid_fights,
-            "rating": player.rating,
+            # Рейтинг — место среди живых игроков, и у городских его
+            # нет вовсе: ни у Тренера, ни у патруля, ни у бойца отряда.
+            # Пусто здесь значит «в лестнице не участвует», и экран
+            # прячет строку целиком, а не рисует ноль: ноль читался бы
+            # как «последнее место»
+            "rating": player.rating if player.user_id > 0 else None,
             # Чужой кошелёк не наше дело: карточку соседа открывают из чата боя
             "credits": player.credits if is_self else 0,
             # Счёт в банке — рядом с наличными: над рюкзаком они стоят
@@ -1347,6 +1575,11 @@ def build_card(
             "has_account": bool(is_self and player.has_account),
             "has_card": bool(is_self and player.has_card),
         },
+        # Чем выглядят кошельки у этого бойца: счёт, пока карта не
+        # выпущена, карта своей ступени после, и наличные рядом.
+        # Название и значок решает `bot.game.bank`, адрес — `art`:
+        # страница не знает ни про подписки, ни про бакет
+        "wallet": _wallet_faces(player, is_self),
         "birthplace": player.home,
         "birthday": format_birthday(player.created_at),
         "combat": {

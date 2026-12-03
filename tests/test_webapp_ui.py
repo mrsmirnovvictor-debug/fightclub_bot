@@ -27,7 +27,8 @@ from bot.models import Player
 from bot.game.locations import Service
 from bot.webapp.card import build_card, build_magic, build_shop, build_topup
 from bot.webapp.server import create_app
-from tests.test_webapp import TOKEN
+from bot.webapp.squad import EMPTY_NOTE as SQUAD_EMPTY
+from tests.test_webapp import TOKEN, make_init_data
 
 async_playwright = pytest.importorskip(
     "playwright.async_api", reason="playwright не установлен"
@@ -52,6 +53,25 @@ def find_chromium() -> str | None:
 
 
 CHROMIUM = find_chromium()
+
+# Как подписаны разделы справочной клуба. Рейтинг идёт первым и
+# открывается по умолчанию: его смотрят чаще остального, он меняется
+# каждый день. Подписи в одном месте — иначе переименование раздела
+# ловится не проверкой, а глазами, по десятку строк враздробь
+DESK_TABS = {
+    "ladder": "👑 Рейтинг недели",
+    "players": "Список игроков",
+    "stats": "Статистика",
+}
+
+
+async def pick_desk(page, section):
+    """Переключить справочную на раздел и дождаться его."""
+    await page.locator("#club-sections .chip").get_by_text(
+        DESK_TABS[section], exact=True
+    ).click()
+    await page.wait_for_selector(f"#club-{section}:not(.hidden)")
+
 # Всё, что рисуется картинкой: у лавки клуба jpeg, у мага png, у
 # столов казино webp. Пропустить расширение нельзя: пропущенное идёт в
 # настоящую сеть, не доходит и выглядит как «картинки нет»
@@ -96,6 +116,7 @@ EMPTY_RING = {
     "duel": None,
     "challenge": None,
     "challenges": [],
+    "training": [],
     "can_fight": True,
 }
 
@@ -1015,8 +1036,11 @@ async def open_page(
     police=None, mafia=None, clan=None, flats=None, post=None, bar=None,
     quests=None, study=None, turf=None, crowd=None, elections=None,
     cars=None, keys=None, dorm=None, charge=None, dojo=None, barber=None,
+    squad=None, hire=None, transfers=None,
     court=None, blackout=None, casino=None, ladder=None,
     images=False,
+    broken=None,
+    real=None,
     telegram="",
     loader_wait=False,
 ):
@@ -1080,6 +1104,15 @@ async def open_page(
     await page.route("**/api/dorm", canned(dorm or {}))
     await page.route("**/api/charge", canned(charge or {}))
     await page.route("**/api/dojo", canned(dojo or {}))
+    await page.route(
+        "**/api/squad",
+        canned(squad or {"rows": [], "limit": 6, "note": SQUAD_EMPTY}),
+    )
+    await page.route("**/api/hire", canned(hire or {"cards": []}))
+    await page.route(
+        "**/api/transfers", canned(transfers or {"lots": [], "mine": [],
+                                                 "offers": [], "free": []})
+    )
     await page.route("**/api/barber", canned(barber or {}))
     # Ключи — либо один список машин на руках, либо весь ответ целиком:
     # у этого экрана есть и вторая полка, «У этого здания»
@@ -1106,6 +1139,16 @@ async def open_page(
         ))
     else:
         await page.route(IMAGES, lambda route: route.abort())
+    # Одна картинка, которой нет. Правило ставится последним: Playwright
+    # разбирает правила с конца, и общее `IMAGES` иначе забирает её себе
+    if broken:
+        await page.route(broken, lambda route: route.fulfill(status=404))
+    # А это — картинки, которые надо взять с настоящего сервера, из
+    # статики приложения. Правило тоже последнее и по той же причине:
+    # общее `IMAGES` подменяет всё подряд пикселем, а тут проверяют
+    # как раз то, что лежит в репозитории
+    if real:
+        await page.route(real, lambda route: route.continue_())
     await page.goto(f"{server.make_url('/')}{query}")
     return browser, page
 
@@ -1235,7 +1278,9 @@ async def test_the_weapon_shop_holds_only_what_you_hold(weapon_page):
 
     titles = await visible_titles(weapon_page)
     assert "Кастет" in titles  # открыто по уровню
-    assert "Бита" not in titles  # закрыто, лежит под кнопкой
+    # Закрытое лежит под кнопкой. Биту сюда больше не возьмёшь: владелец
+    # увёл её на четвёртую ступень, и бойцу пятого уровня она открыта
+    assert "Уличный топор" not in titles
     assert "Билет в казино" in titles
 
 
@@ -1772,7 +1817,7 @@ async def test_locked_goods_stay_folded_at_the_end_of_the_shelf(weapon_page):
     """Закрытое по уровню видно только под кнопкой — это не фильтр, а раскладка."""
     titles = await visible_titles(weapon_page)
     assert "Кастет" in titles  # открыто по уровню
-    assert "Бита" not in titles  # закрыто
+    assert "Уличный топор" not in titles  # закрыто, шестая ступень
 
     text = await weapon_page.locator("#shop-list").inner_text()
     assert "Показать закрытые" in text
@@ -1791,6 +1836,88 @@ async def server(db):
     await server.close()
 
 
+async def test_the_arsenal_sheet_draws_every_thing_in_hand(server):
+    """Сверочный лист оружейной: сто с лишним карточек, и переехавшие сверху.
+
+    Лист живёт не в мини-аппе, а отдельной страницей на том же хосте, и
+    открывается без подписи Telegram. Проверяется то, ради чего он
+    сделан: вещи на месте, у переименованных стоит прежнее имя, пометка
+    переживает перезагрузку, и страница не разъезжается по ширине.
+
+    Картинки режем маршрутом, как и всюду: до бакета из проверки не
+    дотянуться, а лист обязан стоять и без них.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        assert await page.locator(".card").count() == 105
+        # Снятое с прилавка по умолчанию не показывается: шестнадцать
+        # вещей ушли из игры, и в настройке характеристик они мешают
+        assert await page.locator(".card.gone").count() == 0
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card.gone").count() == 16
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+
+        # Лист начинается с каталога, а не с недостач: первый вид по
+        # правилам — колющее, и первой стоит его младшая вещь
+        # Заголовки групп набраны прописными в вёрстке, поэтому сверяем
+        # их в нижнем регистре: проверяется порядок, а не начертание
+        heads = [
+            head.lower() for head in await page.locator(".group h2").all_inner_texts()
+        ]
+        assert heads[:2] == ["ножи и кастеты", "топоры и секиры"], heads
+        assert heads[-2:] == ["щит", "огнестрел"], heads
+        first = await page.locator(".card").first.inner_text()
+        assert "колющий урон" in first, first
+        assert "на картинке" not in first, first
+        # Обведена одна: полицейскую дубинку просили перерисовать
+        # крупнее. Кнопка оставляет на листе ровно её
+        assert await page.locator(".card.flag").count() == 1
+        await page.get_by_role("button", name="Нужен арт").click()
+        await page.wait_for_timeout(120)
+        assert await page.locator(".card").count() == 1
+        assert "дубинка" in (await page.locator(".card").inner_text()).lower()
+        await page.get_by_role("button", name="Нужен арт").click()
+        await page.wait_for_timeout(120)
+        assert await page.locator(".card").count() == 105
+        # А линию набора видно по второму переключателю
+        await page.get_by_role("button", name="По наборам").click()
+        await page.wait_for_timeout(120)
+        lines = [
+            head.lower() for head in await page.locator(".group h2").all_inner_texts()
+        ]
+        assert any(head.startswith("набор «") for head in lines), lines
+        await page.get_by_role("button", name="По наборам").click()
+        await page.wait_for_timeout(120)
+        tally = await page.locator("#tally").inner_text()
+        assert "121" in tally and "98" in tally and "16 снято с прилавка" in tally
+
+        # Пометка остаётся в браузере: сервер её не хранит
+        await page.locator(".card textarea").first.fill("проверка пометки")
+        await page.wait_for_timeout(700)
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+        kept = await page.locator(".card textarea").first.input_value()
+        assert kept == "проверка пометки"
+
+        for width in (1180, 390):
+            await page.set_viewport_size({"width": width, "height": 1200})
+            await page.wait_for_timeout(120)
+            wide = await page.evaluate(
+                "document.documentElement.scrollWidth > window.innerWidth + 1"
+            )
+            assert not wide, f"страница шире окна при {width}"
+        await browser.close()
+
+
 async def test_stranger_card_has_no_backpack_and_no_shop(server):
     """Имя бойца в чате открывает его карточку — без инвентаря и лавки."""
     stranger = make_player()
@@ -1807,9 +1934,9 @@ async def test_stranger_card_has_no_backpack_and_no_shop(server):
 
         # зато боец и его характеристики на месте
         assert await page.locator("#hero-name").inner_text() == stranger.nickname
-        rows = await page.locator("#stats li").all_inner_texts()
+        rows = await page.locator("#stats .hero-line").all_inner_texts()
         assert any("Сила" in row for row in rows)
-        combat = await page.locator("#combat").inner_text()
+        combat = await page.locator("#hero-stats").inner_text()
         for line in ("Урон", "Крит", "Уворот", "Сопротивление"):
             assert line in combat
         # кошелёк соседа не показываем
@@ -1944,6 +2071,7 @@ def look_row(look, current: str, owned: bool) -> dict:
 
 def wardrobe(
     current: str = "rookie", gender: str = "male", bought: tuple = (),
+    class_code: str = "warrior",
 ) -> dict:
     """Гардероб, как его отдаёт сервер: только свои образы.
 
@@ -1952,16 +2080,18 @@ def wardrobe(
     """
     from bot.game.looks import LOOKS
 
+    def mine(look) -> bool:
+        if look.pro or look.gender != gender:
+            # Старая выдача видна только хозяину, чужой пол — никому
+            return False
+        if look.for_class and look.for_class != class_code:
+            # Классовый образ чужого класса в гардероб не идёт
+            return False
+        return not look.paid or look.code in bought
+
     return {
         "credits": 1200,
-        "looks": [
-            look_row(look, current, True)
-            for look in LOOKS
-            # Старая выдача видна только своему хозяину, чужой пол — никому
-            if not look.pro
-            and look.gender == gender
-            and (not look.paid or look.code in bought)
-        ],
+        "looks": [look_row(look, current, True) for look in LOOKS if mine(look)],
     }
 
 
@@ -1975,7 +2105,9 @@ def barber_shelf(
 
     shelf = []
     for look in LOOKS:
-        if look.pro or look.gender != gender:
+        # Классовые образы на полку не идут: их не продают — они и так
+        # твои с первого дня. Старую выдачу тем более не продают
+        if look.pro or look.starter or look.gender != gender:
             continue
         row = look_row(look, current, not look.paid or look.code in bought)
         row["can_buy"] = bool(not row["owned"] and mine)
@@ -2021,7 +2153,8 @@ async def test_tapping_the_avatar_opens_the_wardrobe(server):
         await page.locator("#hero-avatar").click()
         await page.wait_for_selector("#sheet:not(.hidden)")
 
-        assert await page.locator(".look").count() == 4
+        # Образ класса, три открытых и один купленный
+        assert await page.locator(".look").count() == 5
         assert await page.locator(".look.current .look-title").inner_text() == "Новичок"
         # Цен в гардеробе нет: всё на нём уже своё
         tags = await page.locator(".look-tag").all_inner_texts()
@@ -2519,6 +2652,284 @@ async def test_the_bag_counts_the_fights_a_thing_has_left(server):
         await browser.close()
 
 
+async def test_the_character_sheet_stands_in_boxes(server):
+    """Раздел разложен по коробкам, и каждая отвечает на свой вопрос.
+
+    Прежде это был один список в сорок строк: найти в нём нужное число
+    можно было только сверху вниз. Коробка — это вопрос, с которым в
+    раздел заходят: сколько рейтинга, что по бою, чем бью, чем закрыт.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-stats")
+
+        # Заголовки набраны прописными через `text-transform`, и
+        # браузер отдаёт их такими же: сверяем слова, а не регистр
+        heads = await page.locator("#hero-stats .hero-sub").all_inner_texts()
+        # Владение стоит сразу за раздачей очков: обе коробки о том, что
+        # боец выбрал сам, — и только ниже начинается бой. Столбцов у
+        # владения два, как у атаки с защитой: вид оружия и навык боя —
+        # разные очки, и раздаются они порознь
+        assert [one.lower() for one in heads] == [
+            "характеристики",
+            "бои",
+            "владение оружием",
+            "навыки боя",
+            "атака",
+            "защита",
+            "модификаторы",
+        ], heads
+
+        # Место рождения и дата — под всем, одной подписью. Место
+        # берём из карточки: у свежего бойца в модели его ещё нет, а
+        # сервер подставляет город сам
+        born = await page.locator("#hero-born").inner_text()
+        assert "Место рождения" in born
+        assert card["birthplace"] in born
+        assert card["birthday"] in born
+        await browser.close()
+
+
+async def test_the_figures_are_narrow_but_the_column_stays_even(server):
+    """Цифры — обычным шрифтом с табличными знаками, а не моноширинным.
+
+    Моноширинная гарнитура стояла ради ровного столбца, и платили за неё
+    шириной: «15 (14 + 1)» в узкой коробке упиралось в край. Табличные
+    знаки дают ту же ровность в обычном шрифте — он у́же.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-stats .hero-line-value")
+
+        value = page.locator("#hero-stats .hero-line-value").first
+        assert await value.evaluate(
+            "(o) => getComputedStyle(o).fontVariantNumeric"
+        ) == "tabular-nums"
+        # Семейство то же, что у текста вокруг: своей гарнитуры у цифр
+        # больше нет, и моноширинной в том числе
+        same = await page.evaluate(
+            "() => { const o = document.querySelector('#hero-stats .hero-line-value');"
+            "  return [getComputedStyle(o).fontFamily,"
+            "          getComputedStyle(document.body).fontFamily]; }"
+        )
+        assert same[0] == same[1], same
+
+        # И оно у́же прежнего: меряем ту же строку тем же кеглем в обоих
+        # шрифтах. Ровность столбца тут не проверить — `tabular-nums`
+        # опирается на таблицу признаков самого шрифта, а в этом
+        # браузере системный шрифт подменён запасным, у которого её
+        # может не быть вовсе. Объявление проверено выше, остальное —
+        # дело устройства
+        pair = await page.evaluate(
+            """() => {
+                const probe = document.createElement('span');
+                probe.style.cssText =
+                    'position:fixed;font-weight:700;font-size:12.5px;'
+                    + 'font-variant-numeric:tabular-nums';
+                probe.textContent = '15 (14 + 1) 1306';
+                document.body.appendChild(probe);
+                const now = probe.getBoundingClientRect().width;
+                probe.style.fontFamily = 'ui-monospace, "SF Mono", Menlo, monospace';
+                const was = probe.getBoundingClientRect().width;
+                probe.remove();
+                return [now, was];
+            }"""
+        )
+        assert pair[0] < pair[1], pair
+        await browser.close()
+
+
+async def test_the_rating_stands_under_the_level_and_over_the_moves(server):
+    """Рейтинг — не характеристика, и за кнопку раздела он не убран.
+
+    Место в клубе спрашивают так же часто, как уровень, поэтому строка
+    стоит сразу под уровнем и над приёмами, а не первой коробкой в
+    характеристиках: туда за ним пришлось бы заходить.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    # Приёмы в разметке всегда, но на экране — только когда они есть:
+    # без них блоку под рейтингом неоткуда взяться
+    card["abilities"] = abilities_state(
+        {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
+         "image": "", "note": "+15 урона.", "tier": 1, "cost": 3},
+        next_tier=3,
+    )
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-rating .hero-elo")
+        await page.wait_for_selector("#skills-box:not(.hidden)")
+
+        # Не внутри раздела: иначе он пропадал бы вместе с ним
+        assert await page.locator("#hero-stats #hero-rating").count() == 0
+
+        level = await page.locator("#progress").bounding_box()
+        rating = await page.locator("#hero-rating").bounding_box()
+        moves = await page.locator("#skills-box").bounding_box()
+        assert level["y"] + level["height"] <= rating["y"] + 1
+        assert rating["y"] + rating["height"] <= moves["y"] + 1
+        # Строкой во всю ширину — как и уровень над ней
+        assert abs(rating["width"] - level["width"]) < 2
+
+        # И остаётся на месте, когда раздел переключили на документы
+        await page.get_by_role("button", name="Документы").click()
+        await page.wait_for_selector("#hero-papers")
+        assert await page.locator("#hero-rating").is_visible()
+        await browser.close()
+
+
+@pytest.mark.parametrize("dark", [False, True])
+async def test_the_level_frame_is_the_same_box_as_the_rest(server, dark):
+    """Рамка уровня набрана тем же фоном и рамкой, что коробки раздела.
+
+    Плоская панель рядом с ними выглядела плотнее и читалась как блок
+    из другой вёрстки.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-stats .hero-duo .hero-box")
+        if dark:
+            await page.evaluate("() => document.body.classList.add('dark')")
+
+        async def look(where):
+            return await page.evaluate(
+                """(sel) => {
+                    const css = getComputedStyle(document.querySelector(sel));
+                    return [
+                        css.backgroundColor,
+                        css.backgroundImage,
+                        css.borderTopColor,
+                        css.borderTopWidth,
+                        css.borderTopLeftRadius,
+                    ];
+                }""",
+                where,
+            )
+
+        тема = "тёмная" if dark else "светлая"
+        assert await look("#progress") == await look(
+            "#hero-stats .hero-duo .hero-box"
+        ), тема
+        await browser.close()
+
+
+async def test_the_rating_row_wears_metal_only_for_a_prize_place(server):
+    """Призовое место — золотом и медалью, обычное — просто подписью.
+
+    Золото на этом экране одно, и поэтому оно и значит «призовое».
+    Золотая рамка вокруг четырнадцатого места обещала бы награду,
+    которой нет.
+    """
+    player = make_player()
+
+    async def open_with(pw, place):
+        card = build_card(player, TOKEN, viewer_id=player.user_id)
+        card["record"]["week_place"] = place
+        return await open_page(pw, server, card, build_shop(player), images=True)
+
+    async with async_playwright() as pw:
+        browser, page = await open_with(pw, 1)
+        await page.wait_for_selector("#hero-rating .hero-elo")
+        assert "prize" in (await page.locator("#hero-rating").get_attribute("class"))
+        # Медаль — та же, что в рейтинге недели, и из того же бакета
+        await page.wait_for_selector("#hero-rating .hero-medal")
+        from bot.game.art import REDESIGN
+
+        where = await page.locator("#hero-rating .hero-medal").get_attribute("src")
+        assert where == REDESIGN + "/rank_1.webp", where
+        await browser.close()
+
+        browser, page = await open_with(pw, 14)
+        await page.wait_for_selector("#hero-rating .hero-elo")
+        assert "prize" not in (
+            await page.locator("#hero-rating").get_attribute("class")
+        )
+        assert await page.locator("#hero-rating .hero-medal").count() == 0
+        assert await page.locator(".hero-place").inner_text() == "14 место"
+        await browser.close()
+
+
+async def test_the_rating_row_holds_its_place_through_an_action(server):
+    """Место не мигает от каждой покупки.
+
+    Оно приезжает только с самой карточкой, а в ответ на действие
+    сервер шлёт её же без места: считать недельный рейтинг по десятку
+    раз в минуту ради одного числа незачем. Страница место помнит.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["record"]["week_place"] = 2
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), images=True
+        )
+        await page.wait_for_selector("#hero-rating.prize")
+
+        # Пришла карточка без места — ровно такая, какой её шлёт
+        # любой ответ на действие
+        await page.evaluate(
+            "card => { delete card.record.week_place; render(card, true); }",
+            card,
+        )
+        assert "prize" in (await page.locator("#hero-rating").get_attribute("class"))
+        await browser.close()
+
+
+async def test_a_weaponless_fighter_is_told_so_in_words(server):
+    """Безоружному пишут «нет», а не оставляют пустую строку.
+
+    Пустая строка на месте оружия читается как «ещё не посчитали», а
+    не как «оружия нет».
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["combat"]["weapon_damage"] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-attack .hero-line")
+
+        # Урон берём из самой карточки, а не вписываем числом: он
+        # считается из характеристик и класса, и подогнанное руками
+        # число разошлось бы с ними на первой же правке баланса
+        hands = card["combat"]
+        rows = await page.locator("#hero-attack .hero-line").all_inner_texts()
+        assert rows == [
+            f"Урон\n{hands['damage_min']}–{hands['damage_max']}",
+            "Оружие\nнет",
+        ], rows
+        await browser.close()
+
+
+async def test_a_second_weapon_gets_its_own_line(server):
+    """Второе оружие — своей строкой, и только когда оно есть."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["combat"]["weapon_damage"] = [
+        {"title": "Нож", "icon": "🗡", "min": 6, "max": 14},
+        {"title": "Кастет", "icon": "👊", "min": 4, "max": 9},
+    ]
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-attack .hero-line")
+
+        names = await page.locator("#hero-attack .hero-line-name").all_inner_texts()
+        assert names == ["Урон", "Оружие", "Оружие 2"], names
+        await browser.close()
+
+
 async def test_the_hero_screen_reads_without_extra_icons(server):
     """Характеристики без значков, броня по строке на зону, шкала опыта."""
     player = make_player()
@@ -2529,7 +2940,7 @@ async def test_the_hero_screen_reads_without_extra_icons(server):
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
 
-        stats = await page.locator("#stats li .label").all_inner_texts()
+        stats = await page.locator("#stats .hero-line-name").all_inner_texts()
         assert stats == ["Сила", "Проворство", "Интуиция", "Выносливость"]
 
         # На месте прежних четырёх строк — шкала: ни «До уровня», ни
@@ -2540,14 +2951,27 @@ async def test_the_hero_screen_reads_without_extra_icons(server):
         assert "До уровня" not in progress
         assert await page.locator("#progress .xp").count() == 1
 
-        combat = await page.locator("#combat li .label").all_inner_texts()
-        assert "🩸 Крит" in combat  # крит помечен каплей крови
-        assert "🛡💥 Пробивание" in combat
-        # броня — по строке на зону, без значков и без общей строки «Броня»
-        head = page.locator("#combat li").filter(has_text="Голова").first
+        # Бой разложен по двум коробкам: чем бью — слева, чем закрыт —
+        # справа, проценты отдельно под ними
+        attack = await page.locator("#hero-attack .hero-line-name").all_inner_texts()
+        assert attack[0] == "Урон"
+        mods = await page.locator(
+            "#hero-mods-left .hero-line-name, #hero-mods-right .hero-line-name"
+        ).all_inner_texts()
+        assert "Крит" in mods and "Пробитие" in mods
+
+        # Броня — по строке на зону, без значков и без общей строки «Броня»
+        zones = await page.locator("#hero-guard .hero-line-name").all_inner_texts()
+        assert zones == ["Голова", "Корпус", "Живот", "Пояс", "Ноги"], zones
+        head = page.locator("#hero-guard .hero-line").filter(has_text="Голова").first
         low, high = CATALOGUE["moto_helmet"].armor_min, CATALOGUE["moto_helmet"].armor_max
         assert await head.inner_text() == f"Голова\n{low}–{high}"
-        assert "🛡 Броня" not in await page.locator("#combat").inner_text()
+        assert "🛡 Броня" not in await page.locator("#hero-stats").inner_text()
+
+        # Незакрытая зона — ноль, а не пропущенная строка: ноль отвечает
+        # на вопрос «чем я закрыт», а пропуск ответа не даёт
+        legs = page.locator("#hero-guard .hero-line").filter(has_text="Ноги").first
+        assert await legs.inner_text() == "Ноги\n0"
         await browser.close()
 
 
@@ -2575,17 +2999,21 @@ async def test_a_percentage_says_when_the_ceiling_cut_it(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-hero").click()
 
-        counter = page.locator("#combat li").filter(has_text="Контрудар").first
+        counter = page.locator(
+            "#hero-mods-right .hero-line"
+        ).filter(has_text="Контрудар").first
         # срезанный процент подписью не помечают — его красят золотом
-        assert await counter.inner_text() == f"🔄 Контрудар\n{ceiling}%"
-        assert await counter.locator(".value.capped").count() == 1
+        assert await counter.inner_text() == f"Контрудар\n{ceiling}%"
+        assert await counter.locator(".hero-line-value.capped").count() == 1
         assert f"но выше {ceiling}% не растёт" in (
             await counter.get_attribute("title")
         )
 
         # а уворот золотом не горит: его потолок выше всего собираемого
-        dodge = page.locator("#combat li").filter(has_text="Уворот").first
-        assert await dodge.locator(".value.capped").count() == 0
+        dodge = page.locator(
+            "#hero-mods-left .hero-line"
+        ).filter(has_text="Уворот").first
+        assert await dodge.locator(".hero-line-value.capped").count() == 0
         assert MAX_DODGE_TOTAL >= 1.0
         assert "потолков сейчас нет" in await dodge.get_attribute("title")
         await browser.close()
@@ -2606,7 +3034,9 @@ async def test_a_percentage_says_when_there_is_no_ceiling(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-hero").click()
 
-        dodge = page.locator("#combat li").filter(has_text="Уворот").first
+        dodge = page.locator(
+            "#hero-mods-left .hero-line"
+        ).filter(has_text="Уворот").first
 
         assert "потолок" not in await dodge.inner_text()
         assert "потолков сейчас нет" in await dodge.get_attribute("title")
@@ -2640,16 +3070,16 @@ async def test_the_card_catches_up_with_a_level_taken_in_a_fight(server):
         await page.wait_for_selector("#hero:not(.hidden)")
 
         level = await page.locator("#hero-level").inner_text()
-        assert await page.locator("#upgrade").is_hidden()
+        assert await page.locator("#hero-up").is_hidden()
 
         # ушли в чат, подрались, вернулись
         served[0] = after
         await open_screen(page, "shop")
         await page.locator("#tab-hero").click()
-        await page.wait_for_selector("#upgrade:not(.hidden)")
+        await page.wait_for_selector("#hero-up:not(.hidden)")
 
         assert await page.locator("#hero-level").inner_text() != level
-        assert "Свободных очков: 3" in await page.locator("#upgrade").inner_text()
+        assert await page.locator("#hero-up").inner_text() == "Улучшения (3)"
         await browser.close()
 
 
@@ -2822,8 +3252,8 @@ async def test_the_club_lists_everyone_and_opens_a_card(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
-        # Кнопка внизу открывает справочную, и открывается она сразу на
-        # рейтинге: списку бойцов больше не надо искать свой раздел
+        # Справочная открывается рейтингом, а список бойцов — рядом
+        await pick_desk(page, "players")
         await page.wait_for_selector(".fighter")
 
         assert await page.locator(".fighter").count() == 2
@@ -2833,6 +3263,32 @@ async def test_the_club_lists_everyone_and_opens_a_card(server):
         levels = await page.locator(".fighter-level").all_inner_texts()
         assert levels == ["[5]", "[7]"]
         assert await page.locator(".fighter.me .fighter-name").inner_text() == names[0]
+
+        # Уровень стоит вплотную к нику, а значок — сразу за уровнем:
+        # «Марла [7] ℹ️» читается слева направо одной мыслью
+        order = await page.locator(".fighter").nth(1).evaluate(
+            "o => [...o.children].map(one => one.className)"
+        )
+        assert order.index("fighter-level") == order.index("fighter-name") + 1
+        assert order.index("fighter-info") == order.index("fighter-level") + 1
+
+        # Порядка в разметке мало: имя, растянутое на всё свободное
+        # место, уводит уровень к самому рейтингу — порядок при этом
+        # прежний, а читается строка иначе. Меряем просвет между ними
+        # Меряем рамку имени против самого текста: `scrollWidth` тут
+        # бесполезен — он никогда не меньше рамки, и растянутую рамку
+        # им не поймать
+        room = await page.locator(".fighter").nth(1).locator(
+            ".fighter-name"
+        ).evaluate(
+            "o => { const cut = document.createRange();"
+            "       cut.selectNodeContents(o);"
+            "       return [o.clientWidth, cut.getBoundingClientRect().width]; }"
+        )
+        assert room[0] <= room[1] + 4, (
+            f"имя растянуто на {room[0]} при тексте в {room[1]}: "
+            "уровень уедет к рейтингу"
+        )
 
         await page.locator(".fighter").nth(1).locator(".fighter-info").click()
         await page.wait_for_selector(".sheet-doll")
@@ -2849,24 +3305,115 @@ async def test_the_club_lists_everyone_and_opens_a_card(server):
         assert face["x"] + face["width"] <= right["x"] + 0.5
 
         card_text = await page.locator("#sheet-list").inner_text()
+        # Та же раскладка, что на своём экране бойца: коробки, а не
+        # ведомость в сорок строк. Заголовки набраны прописными через
+        # `text-transform`, и браузер отдаёт их такими же
+        heads = await page.locator("#sheet-list .hero-sub").all_inner_texts()
+        assert [one.lower() for one in heads] == [
+            "характеристики", "бои", "атака", "защита", "модификаторы"
+        ], heads
         for line in ("Сила", "Проворство", "Интуиция", "Выносливость"):
             assert line in card_text
-        for line in ("Уровень", "Опыт", "Побед", "Поражений", "Ничьих",
-                     "Рейды", "Рейтинг"):
+        for line in ("Победы", "Поражения", "Ничьи", "Рейды"):
             assert line in card_text
+        # Уровень и опыт — шкалой, рейтинг — строкой во всю ширину
+        assert await page.locator("#sheet-list .xp-panel .xp-level").count() == 1
+        assert await page.locator("#sheet-list .hero-rating .hero-elo").count() == 1
         assert "Клуб на Вязов" in card_text
-        assert "День рождения персонажа" in card_text
+        assert "Место рождения" in card_text
         # чужой кошелёк в карточке не показываем
         assert "Кредиты" not in card_text
         await browser.close()
 
 
-async def test_a_fighter_row_has_one_way_in_and_it_is_the_card(server):
-    """В строке списка одна кнопка — значок ℹ️. Статистика живёт в карточке.
+async def test_the_card_of_a_stranger_is_laid_out_like_your_own(server):
+    """Всплывашка из списка клуба — те же блоки, что на своём экране.
 
-    Раньше кнопок было две, и они делили строку: значок вёл в карточку,
-    таблица — сразу в статистику. Выбирать между ними приходилось, ни
-    разу не увидев бойца, а список от этого был вдвое длиннее.
+    Чужого бойца смотрят с тем же вопросом, что и своего: кто передо
+    мной, чем он бьёт и чем закрыт. Ведомость в сорок строк, от которой
+    свой экран ушёл, во всплывашке оставалась — и ответ на один вопрос
+    выглядел двумя разными способами.
+    """
+    me = make_player()
+    rival = make_player()
+    rival.user_id = 43
+    rival.nickname = "Марла"
+    rival.level = 7
+    card = build_card(me, TOKEN, viewer_id=me.user_id)
+    rival_card = build_card(rival, TOKEN, viewer_id=me.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(me), club=club_of(me, rival)
+        )
+        await page.route(
+            "**/api/card?user_id=43",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(rival_card),
+            ),
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        # Запоминаем, из чего собран свой экран, — с ним и сверяемся
+        mine = await page.evaluate(
+            "() => [...document.querySelectorAll('#hero .hero-sub')]"
+            "        .map((o) => o.textContent)"
+        )
+
+        await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
+        await page.locator(".fighter").nth(1).locator(".fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
+
+        sheet = page.locator("#sheet-list")
+        theirs = await sheet.evaluate(
+            "(o) => [...o.querySelectorAll('.hero-sub')].map((one) => one.textContent)"
+        )
+        # Коробки те же и в том же порядке — кроме владения: очки
+        # раздают только свои, и в чужой карточке этим столбцам нечего
+        # делать. Берём их с экрана, а не списком: столбцов у владения
+        # два, и забыть один из них в проверке было бы слишком легко
+        own_only = await page.evaluate(
+            "() => [...document.querySelectorAll('#hero-mastery .hero-sub')]"
+            "        .map((o) => o.textContent)"
+        )
+        assert own_only == ["Владение оружием", "Навыки боя"], own_only
+        assert theirs == [one for one in mine if one not in own_only]
+        # Шкала опыта, строка рейтинга и подпись о рождении — тоже
+        assert await sheet.locator(".xp-panel .xp-level-number").inner_text() == "7"
+        assert await sheet.locator(".hero-rating .hero-elo").count() == 1
+        assert "Место рождения" in await sheet.locator(".hero-born").inner_text()
+
+        # Рейтинг стоит тем же рядом, что на своём экране: отступ снизу
+        # живёт у ряда, а не у коробки — голой коробкой рейтинг
+        # оставался без отступа вовсе, и характеристики липли к нему
+        assert await sheet.locator(".hero-rating-row > .hero-rating").count() == 1
+        gap = await page.evaluate(
+            "() => { const r = document.querySelector('#sheet-list .hero-rating');"
+            "  const d = document.querySelector('#sheet-list .hero-duo');"
+            "  return d.getBoundingClientRect().top"
+            "         - r.getBoundingClientRect().bottom; }"
+        )
+        assert gap >= 10, gap
+
+        # Место в недельном рейтинге знает только своя карточка: чужую
+        # отдают без него, и выдумывать его здесь нечего
+        assert await sheet.locator(".hero-rating .hero-place").count() == 0
+        await browser.close()
+
+
+async def test_a_fighter_row_has_one_way_in_and_it_is_the_card(server):
+    """В строке списка игроков одна кнопка — значок ℹ️, и он ведёт в карточку.
+
+    Кнопок на строке было две, и они её делили: значок вёл в карточку,
+    таблица — сразу в статистику. Выбирать приходилось, ни разу не
+    увидев бойца, а список от этого был вдвое длиннее.
+
+    Строка целиком кнопкой тут не становится: в отличие от рейтинга,
+    где смотрят места, в списке игроков строку читают — ник, уровень,
+    рейтинг, — и нажатие на неё целиком пришлось бы делить с чтением.
+    Вся строка нажимается в рейтинге недели, и это проверяет свой тест.
     """
     me = make_player()
     rival = make_player()
@@ -2880,12 +3427,18 @@ async def test_a_fighter_row_has_one_way_in_and_it_is_the_card(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
         await page.wait_for_selector(".fighter")
 
         row = page.locator(".fighter").first
+        assert await row.evaluate("o => o.tagName") == "DIV"
         assert await row.locator("button").count() == 1
         assert await row.locator(".fighter-info").inner_text() == "ℹ️"
         assert await page.locator(".fighter-stats").count() == 0
+
+        # И открывает карточку именно он
+        await row.locator(".fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
 
         # и строки стоят плотно: список читают, а не листают
         first = await page.locator(".fighter").nth(0).bounding_box()
@@ -2921,6 +3474,10 @@ async def test_a_fighter_card_shows_health_and_leads_to_the_stats(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
+        # В списке игроков в карточку ведёт значок, а не вся строка:
+        # строку тут читают, и нажатие на неё целиком делило бы её с
+        # чтением. Вся строка нажимается в рейтинге недели
         await page.locator(".fighter").nth(1).locator(".fighter-info").click()
         await page.wait_for_selector(".sheet-doll")
 
@@ -2945,8 +3502,18 @@ async def test_a_fighter_card_shows_health_and_leads_to_the_stats(server):
             "#sheet-list .sheet-place"
         ).inner_text()
 
+        # Кнопка — такая же коробка, как всё над ней: синяя плашка
+        # посреди них читалась как принесённая с другого экрана
+        go = page.get_by_role("button", name="📊 Статистика боёв")
+        assert "hero-box" in (await go.get_attribute("class"))
+        assert await page.locator("#sheet-list .btn").count() == 0
+        # и стоит она во всю ширину коробок, последней строкой
+        wide = await go.bounding_box()
+        boxes = await page.locator("#sheet-list .hero-box.hero-rating").bounding_box()
+        assert abs(wide["width"] - boxes["width"]) < 2
+
         # кнопка уводит в статистику именно этого бойца
-        await page.get_by_role("button", name="📊 Статистика боёв").click()
+        await go.click()
         assert await page.locator("#sheet.hidden").count() == 1
         await page.wait_for_selector("#club-stats:not(.hidden)")
         await browser.close()
@@ -3357,9 +3924,11 @@ async def test_the_bag_explains_what_the_weapon_does_in_your_hands(server):
         assert "👊 Урон: 7–15 (у воина 6–14)" in bag
 
         # а в боевых показателях стоит отдельная строка про оружие
-        hero = await page.locator("#combat").inner_text()
-        # у оружия одна характеристика — реальный урон в этих руках
-        assert "Световой меч🗡6–14" in hero.replace("\n", "")
+        hero = await page.locator("#hero-attack").inner_text()
+        # У оружия одна характеристика — реальный урон в этих руках.
+        # Название вещи ушло из строки: в коробке «Атака» на него нет
+        # ширины, а что надето — видно на кукле выше
+        assert "Оружие6–14" in hero.replace("\n", "")
         assert "7–15" not in hero  # своё число вещи живёт в рюкзаке
         await browser.close()
 
@@ -3386,8 +3955,15 @@ async def test_free_points_are_handed_out_right_on_the_hero_screen(server):
         await page.route("**/api/upgrade", upgrade)
         await page.wait_for_selector("#hero:not(.hidden)")
 
-        box = page.locator("#upgrade")
-        assert await box.is_visible()
+        # На экране от раздачи осталась зелёная кнопка со счётом очков,
+        # сама раздача — во всплывашке
+        opens = page.locator("#hero-up")
+        assert await opens.is_visible()
+        assert await opens.inner_text() == "Улучшения (3)"
+        await opens.click()
+
+        box = page.locator("#sheet-list")
+        await page.wait_for_selector("#sheet:not(.hidden)")
         assert "Свободных очков: 3 из 3" in await box.inner_text()
 
         # пока ничего не разложено, сохранять нечего
@@ -3430,10 +4006,189 @@ async def test_free_points_are_handed_out_right_on_the_hero_screen(server):
         await page.wait_for_timeout(250)
 
         assert sent == [{"strength": 1, "intuition": 1}]
+        # Сохранили — окно закрылось: карточка под ним уже другая
+        assert await page.locator("#sheet").is_hidden()
+        await browser.close()
+
+
+async def test_the_mastery_sheet_keeps_the_two_pools_apart(server):
+    """Владение и навыки боя раздают порознь: своя кнопка, своя всплывашка.
+
+    Это главное, что экран обязан показать: очко вида и очко навыка —
+    разные очки. Прежде оба пула стояли одним списком под одной
+    кнопкой, и два счёта складывались в одно число, по которому нельзя
+    было понять, чего именно свободно.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        sent = []
+
+        async def mastery(route):
+            draft = json.loads(route.request.post_data)
+            sent.append(draft)
+            await route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"card": card, "spent": draft}),
+            )
+
+        await page.route("**/api/mastery", mastery)
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        # Своя кнопка у каждого столбца, и на ней счёт только своего пула
+        families = page.locator("#mastery-up-family")
+        holds = page.locator("#mastery-up-hold")
+        assert await families.inner_text() == "Владение (5)"
+        assert await holds.inner_text() == "Навыки (5)"
+
+        # Что вложено, видно и без всплывашки — строками в столбцах, и
+        # вид с навыком стоят каждый в своём
+        shown = await page.locator("#mastery-families").inner_text()
+        assert "Мечи" in shown and "Щиты" not in shown
+        shown = await page.locator("#mastery-holds").inner_text()
+        assert "Щиты" in shown and "Мечи" not in shown
+
+        await families.click()
+        box = page.locator("#sheet-list")
+        await page.wait_for_selector("#sheet:not(.hidden)")
+        assert "Владение оружием" in await page.locator("#sheet-title").inner_text()
+        text = await box.inner_text()
+        assert "Свободных очков: 5 из 5" in text
+        # В окне только свой пул: навыки боя раздают из своего
+        assert "Мечи" in text and "Щиты" not in text
+
+        save = box.get_by_role("button", name="Сохранить")
+        assert await save.is_disabled(), "пока ничего не разложено"
+
+        plus = box.locator(".up-row .step:last-child")
+        assert await plus.count() == 4, "четыре вида оружия"
+        for _ in range(5):
+            await plus.nth(3).click()  # мечи
+        assert "Свободных очков: 0 из 5" in await box.inner_text()
+        assert await plus.nth(0).is_disabled(), "вид разложен весь"
+
+        asked = []
+
+        def agree(dialog):
+            asked.append(dialog.message)
+            asyncio.ensure_future(dialog.accept())
+
+        page.on("dialog", agree)
+        await save.click()
+        await page.wait_for_timeout(150)
+        assert asked and "+5 · Мечи" in asked[0]
+        await page.wait_for_timeout(250)
+
+        # Ушёл только свой пул: хваты в заявке не участвовали
+        assert sent == [{"slashing": 5}]
+        assert await page.locator("#sheet").is_hidden()
+
+        # Вторая кнопка открывает своё окно, и очки в нём свои
+        await holds.click()
+        await page.wait_for_selector("#sheet:not(.hidden)")
+        assert "Навыки боя" in await page.locator("#sheet-title").inner_text()
+        text = await box.inner_text()
+        assert "Свободных очков: 5 из 5" in text, "вид его не тронул"
+        assert "Щиты" in text and "Мечи" not in text
+        assert await box.locator(".up-row .step:last-child").count() == 3
+        await browser.close()
+
+
+async def test_the_mastery_columns_read_like_attack_and_guard(server):
+    """Владение стоит парой столбцов, тем же шрифтом и без значков.
+
+    Прежде это был один список на семь строк общим `row` — в узком
+    столбце он подпись с числом не разводил вовсе, а семь картинок
+    читались раньше слов, по которым тут и выбирают.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        heads = await page.locator("#hero-mastery .hero-sub").all_inner_texts()
+        assert [one.lower() for one in heads] == ["владение оружием", "навыки боя"]
+
+        # Строка та же, что в атаке с защитой, а не общая строка аппа
+        assert await page.locator("#hero-mastery .hero-line").count() == 7
+        assert await page.locator("#hero-mastery .row").count() == 0
+
+        # Значков направления в строке нет
+        shown = await page.locator("#hero-mastery").inner_text()
+        for mark in ("🔪", "🏏", "🔨", "⚔", "🗡", "🪓", "🛡"):
+            assert mark not in shown, mark
+
+        # Кнопки стоят под столбцами и на одной высоте: столбцы разной
+        # длины, и без этого одна висела бы выше другой
+        low = await page.locator("#mastery-up-family").bounding_box()
+        high = await page.locator("#mastery-up-hold").bounding_box()
+        assert abs(low["y"] - high["y"]) < 2, (low["y"], high["y"])
+        rows = await page.locator("#hero-mastery .hero-line").last.bounding_box()
+        assert low["y"] >= rows["y"], "кнопка под строками, а не над ними"
+        await browser.close()
+
+
+async def test_a_stranger_card_has_no_mastery_block(server):
+    """Чужое владение не раздают: блок есть только на своей карточке."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=999)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        assert await page.locator("#hero-mastery").is_hidden()
+        await browser.close()
+
+
+async def test_a_weapon_in_the_bag_says_what_holds_it_and_what_is_missing(server):
+    """Строка вещи говорит вид, хват и порог, а под кнопкой — чего не хватает.
+
+    Нехватка разобрана на части: уровень и характеристики — одной
+    строкой, вид и хват — другой. Они и добираются по-разному: первое
+    ростом, второе очками владения, и одно общее «нельзя» не сказало бы,
+    куда идти.
+    """
+    player = make_player()
+    player.mastery = {"piercing": 4}
+    player.gear = [
+        OwnedItem(item=CATALOGUE["greatsword"], id=7),
+        OwnedItem(item=CATALOGUE["knife"], id=8),
+    ]
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await page.locator("#tab-bag").click()
+        await page.wait_for_selector("#bag-list .thing")
+
+        heavy = page.locator("#bag-list .thing", has_text="Двуручный меч").first
+        text = await heavy.inner_text()
+        # Чем берут: вид, хват и порог владения
+        assert "Мечи, режущий урон · тяжёлое, обе руки · владение 8" in text, text
+        # Чего не хватает — порознь, и видно, что докупать
+        assert "Нужно подрасти: уровень 8, сила 20" in text, text
+        # Вид и навык названы порознь и теми же словами, что столбцы
+        # раздачи: игрок должен понять, какую кнопку ему открывать
+        assert "Нужно владение оружием: мечи 8" in text, text
+        assert "Нужны навыки боя: двуручное оружие 8" in text, text
+
+        # Вложенное закрывает строку владения: в ножах у бойца четыре очка
+        light = page.locator("#bag-list .thing", has_text="Нож").first
+        text = await light.inner_text()
+        assert "Ножи и кастеты, колющий урон · любая рука · владение 4" in text, text
+        assert "Нужно" not in text, text
         await browser.close()
 
 
 async def test_a_fighter_without_points_sees_no_panel(server):
+    """Раздавать нечего — и кнопки нет: она обещала бы несуществующее."""
     player = make_player()
     player.free_points = 0
     card = build_card(player, TOKEN, viewer_id=player.user_id)
@@ -3442,7 +4197,7 @@ async def test_a_fighter_without_points_sees_no_panel(server):
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
 
-        assert await page.locator("#upgrade").is_hidden()
+        assert await page.locator("#hero-up").is_hidden()
         await browser.close()
 
 
@@ -3473,6 +4228,7 @@ def ring_with_duel(chosen=None) -> dict:
             "yours_to_start": True,
             "finished": False,
             "summary": [],
+            "number": 2,
             "round": 1,
             "turn": 2,
             "turns_per_round": 3,
@@ -3547,6 +4303,18 @@ async def open_ring(pw, server, fights):
     return browser, page
 
 
+async def open_training(pw, server, fights):
+    """Открыть вкладку клуба на разделе «Тренировки».
+
+    Тренер и свои бойцы стоят своим разделом: живые заявки — это одно
+    дело, бой против города — другое.
+    """
+    browser, page = await open_ring(pw, server, fights)
+    await page.evaluate("pickClubSection('training')")
+    await page.wait_for_selector("#club-training:not(.hidden)")
+    return browser, page
+
+
 def a_rated(user_id, nick, level, rating, fclass="warrior"):
     """Боец с местом в рейтинге: прозвище, уровень и ELO."""
     one = make_player()
@@ -3589,16 +4357,19 @@ async def test_the_club_button_opens_the_information_desk(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
 
         assert (
             await page.locator("#club-title").inner_text()
             == "ℹ️ Информация о клубе"
         )
         chips = await page.locator("#club-sections .chip").all_inner_texts()
+        # Порядок задан редизайном: рейтинг первым, он же открывается
         assert chips == [
-            "Список игроков", "Рейтинг недели", "Статистика игрока"
+            DESK_TABS["ladder"], DESK_TABS["players"], DESK_TABS["stats"]
         ]
+        # Дальше смотрим список: счётчик записанных живёт над ним
+        await pick_desk(page, "players")
         # Ни панорамы, ни выхода на карту
         assert await page.locator("#club-interior").is_hidden()
         assert await page.locator("#club-back").is_hidden()
@@ -3628,6 +4399,7 @@ async def test_the_rating_row_shows_the_place_and_the_elo(server):
         browser, page = await open_page(pw, server, card, club=crowd)
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
         await page.wait_for_selector(".fighter")
 
         places = await page.locator(".fighter-place").all_inner_texts()
@@ -3682,6 +4454,7 @@ async def test_the_rating_turns_pages_of_fifty(server):
         await page.route("**/api/club*", give)
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
         await page.wait_for_selector("#club-pager:not(.hidden)")
 
         where = await page.locator("#club-where").inner_text()
@@ -3709,6 +4482,7 @@ async def test_a_club_of_one_page_has_no_arrows(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
         await page.wait_for_selector(".fighter")
 
         assert await page.locator("#club-pager").is_hidden()
@@ -3747,7 +4521,7 @@ async def test_the_stats_search_finds_a_fighter_and_opens_his_fights(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
         await page.get_by_role(
-            "button", name="Статистика игрока", exact=True
+            "button", name=DESK_TABS["stats"], exact=True
         ).click()
         await page.wait_for_selector("#club-stats:not(.hidden)")
 
@@ -3799,7 +4573,7 @@ async def test_one_letter_does_not_send_the_search_anywhere(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
         await page.get_by_role(
-            "button", name="Статистика игрока", exact=True
+            "button", name=DESK_TABS["stats"], exact=True
         ).click()
         await page.wait_for_selector("#club-stats:not(.hidden)")
 
@@ -3831,7 +4605,8 @@ async def test_the_fight_club_is_a_house_on_the_map_like_any_other(server):
 
         # Кнопка внизу ведёт в справочную — там и горит «Клуб»
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        await pick_desk(page, "players")
         assert "active" in await page.locator("#tab-club").get_attribute("class")
         assert "active" not in await page.locator("#tab-map").get_attribute("class")
 
@@ -3878,7 +4653,8 @@ async def test_the_club_building_keeps_the_view_from_inside(server):
 
         # Сперва справочная: там вида изнутри быть не должно
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        await pick_desk(page, "players")
         assert await page.locator("#club-interior").is_hidden()
 
         # Теперь само здание — и картинка на месте, без перерисовки карточки
@@ -3893,13 +4669,14 @@ async def test_the_club_building_keeps_the_view_from_inside(server):
 
         # И обратно в справочную — снова без интерьера
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        await pick_desk(page, "players")
         assert await page.locator("#club-interior").is_hidden()
         await browser.close()
 
 
 async def test_the_club_building_offers_fights_and_squads(server):
-    """В здании клуба два дела: бой один на один и бой отрядом.
+    """В здании клуба три дела: бой один на один, бой отрядом и тренировка.
 
     Рейтинг и статистика сюда не идут: это не дело, а справка, и за ней
     не ходят ногами через весь город.
@@ -3909,14 +4686,14 @@ async def test_the_club_building_offers_fights_and_squads(server):
 
         sections = await page.locator("#club-sections .chip").all_inner_texts()
         # рейда среди пузырей нет: в подвал спускаются из казино
-        assert sections == ["Бои", "Отряд"]
+        assert sections == ["Одиночные бои", "Групповые бои", "Тренировки"]
         assert await page.locator("#club-title").inner_text() == "🥊 Бойцовский клуб"
         assert await page.locator("#club-fights").is_visible()
         assert await page.locator("#club-players").is_hidden()
         # В здание пришли ногами — значит, есть куда вернуться
         assert await page.locator("#club-back").is_visible()
 
-        await page.get_by_role("button", name="Отряд", exact=True).click()
+        await page.get_by_role("button", name="Групповые бои", exact=True).click()
         # Смотрим на класс, а не на пиксели: пока состав не приехал,
         # раздел пуст, и «видимым» его не считает даже открытым
         await page.wait_for_selector("#club-battle:not(.hidden)", state="attached")
@@ -3939,9 +4716,10 @@ async def test_the_fight_panel_shows_the_board_and_two_columns_of_choices(server
     async with async_playwright() as pw:
         browser, page = await open_ring(pw, server, ring_with_duel())
 
-        assert "Раунд 1 из 6, удар 2 из 3" in await page.locator(
-            ".fight-round"
-        ).inner_text()
+        # Над сценой только номер размена: раунды и удары в них считает
+        # ветка, а на экране бой виден целиком
+        said = await page.locator(".fight-round").inner_text()
+        assert said == "🔔 Ход 2", said
         board = await page.locator(".fight-board").inner_text()
         for line in ("Растафарайчик", "VS.", "Марла", "40/100", "✅ Готов", "⏳ Думает"):
             assert line in board
@@ -4054,6 +4832,71 @@ async def test_the_turn_panel_fits_the_screen_without_wrapping(server):
                 )
                 assert cut == [], f"{where}: обрезались {cut}"
                 await browser.close()
+
+
+async def test_the_autofight_button_stands_in_the_strike_row(server):
+    """Автобой — знак рядом с «Вперёд!», на одном с ней уровне.
+
+    Автобой нажимает тот же ход, только за игрока, поэтому кнопка
+    стоит в строке удара, а не под ней. Знак говорит, что сделает
+    нажатие (▶ — «играй за меня», ⏹ — «стоп, дальше сам»), а строка
+    под рядом — что происходит сейчас: включённый автобой надо видеть,
+    а не угадывать по цвету. Число в строке приходит с сервера:
+    поменяется задержка там — поменяется и здесь.
+
+    И ещё одно: кнопка удара гаснет, пока ход не собран, а автобой не
+    гаснет никогда — ход он собирает сам, и погасший автобой нечем
+    было бы включить.
+    """
+    sent = []
+    state = ring_with_duel()
+    state["duel"]["auto"] = False
+    state["duel"]["auto_delay"] = 2
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            body = route.request.post_data_json
+            sent.append(body)
+            answer = json.loads(json.dumps(state))
+            if body.get("action") == "auto":
+                answer["duel"]["auto"] = True
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/fight", catch)
+
+        # Кнопка удара и автобой — одна строка и один уровень
+        go = page.locator("#turn-go")
+        auto = page.locator(".go-row .auto-btn")
+        assert await auto.count() == 1
+        here = await go.bounding_box()
+        there = await auto.bounding_box()
+        assert abs(here["y"] - there["y"]) <= 2, (here, there)
+        assert there["x"] >= here["x"] + here["width"] - 2, (here, there)
+        # Ход не собран: удар погас, автобой — нет
+        assert await go.is_disabled()
+        assert await auto.is_enabled()
+
+        # Выключенный: знак зовёт включить, строка обещает первый удар
+        # сразу
+        said = await page.locator(".auto-said").inner_text()
+        assert "этот ход сразу" in said and "2 сек" in said, said
+        assert await auto.inner_text() == "▶"
+        assert await page.get_by_role("button", name="Автобой").count() == 1
+
+        await auto.click()
+        await page.wait_for_selector(".go-row .auto-btn >> text=⏹")
+
+        assert sent == [{"action": "auto"}]
+        # Включённый: нажатие вернёт ход себе, строка говорит о задержке
+        said = await page.locator(".auto-said").inner_text()
+        assert "Игра бьёт за тебя" in said and "2 сек" in said, said
+        assert await page.get_by_role("button", name="Бить самому").count() == 1
+        await browser.close()
 
 
 async def test_the_turn_goes_to_the_judge_in_one_press(server):
@@ -4184,6 +5027,9 @@ async def test_the_damage_is_coloured_by_the_kind_of_strike(server):
         # ждёт: без этой строки проверка иногда читала пустой список
         await page.wait_for_selector(".fight-log .dmg")
         marks = page.locator(".fight-log .dmg")
+        # Лента идёт по порядку боя, поэтому первым стоит первый удар.
+        # Подсветка едет со своей строкой: удары и слова судьи
+        # связываются при разборе размена, а не по месту в ленте
         assert await marks.all_inner_texts() == ["−5", "−60"]
         assert await marks.nth(0).get_attribute("class") == "dmg"
         assert await marks.nth(1).get_attribute("class") == "dmg crit"
@@ -4901,12 +5747,12 @@ async def test_the_opener_sees_the_clock_and_the_early_start(server):
     async with async_playwright() as pw:
         browser, page = await open_raid(pw, server, mine)
 
-        clock = await page.locator(".raid-clock").inner_text()
+        clock = await page.locator(".lobby-clock").inner_text()
         assert clock.startswith("⏳ Выходим через 1:0")
 
         # секунда прошла — на экране это видно, без нового ответа сервера
         await page.wait_for_function(
-            "() => document.querySelector('.raid-clock')"
+            "() => document.querySelector('.lobby-clock')"
             ".textContent !== " + json.dumps(clock)
         )
 
@@ -4945,7 +5791,7 @@ async def test_a_lonely_gathering_has_nothing_to_start(server):
         browser, page = await open_raid(pw, server, alone)
 
         assert await page.locator("#raid-start-now").count() == 0
-        assert "Выходим через 9:5" in await page.locator(".raid-clock").inner_text()
+        assert "Выходим через 9:5" in await page.locator(".lobby-clock").inner_text()
         await browser.close()
 
 
@@ -5588,7 +6434,7 @@ async def open_stats(pw, server, history=None, fight_log=None):
     )
     await page.wait_for_selector("#hero:not(.hidden)")
     await page.locator("#tab-club").click()
-    await page.get_by_role("button", name="Статистика игрока", exact=True).click()
+    await page.get_by_role("button", name=DESK_TABS["stats"], exact=True).click()
     await page.wait_for_selector("#club-stats:not(.hidden)")
     # История приходит запросом: ждём, пока «Открываем...» сменится ответом
     await page.wait_for_function(
@@ -5616,6 +6462,87 @@ async def test_the_statistics_section_lists_fights_by_day(server):
         await browser.close()
 
 
+async def test_the_summary_counts_the_shares_itself(server):
+    """Под победами и поражениями — их доли, посчитанные из тех же чисел.
+
+    Полоса долей отсюда ушла: цветной столбик показывал то же самое,
+    но прочитать по нему «сколько процентов» было нельзя — только
+    «чего больше», а это и так видно по двум числам над ним.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_stats(pw, server, HISTORY)
+        await page.wait_for_selector("#stats-sum:not(.hidden)")
+
+        assert await page.locator(".tiles-bar").count() == 0, "полоса вернулась"
+
+        tiles = await page.evaluate(
+            "() => [...document.querySelectorAll('#stats-sum .tile')].map(o => ["
+            "  o.querySelector('.tile-label').textContent,"
+            "  o.querySelector('.tile-value').textContent])"
+        )
+        labels = [one[0] for one in tiles]
+        said = dict(tiles)
+        assert "% побед" in said and "% поражений" in said, tiles
+
+        # Доли не выдуманы: проверяем арифметикой по соседним плиткам.
+        # Первая плитка — счёт боёв, от неё и считают
+        people = int(tiles[0][1])
+        wins = int(said["побед"])
+        losses = int(said["поражений"])
+        assert said["% побед"] == str(round(wins / people * 100)) + "%"
+        assert said["% поражений"] == str(round(losses / people * 100)) + "%"
+
+        # И стоят они ровно под своими числами: в ряду три плитки
+        places = {}
+        for label in ("побед", "% побед", "поражений", "% поражений"):
+            box = await page.locator("#stats-sum .tile").nth(
+                labels.index(label)
+            ).bounding_box()
+            places[label] = (round(box["x"]), round(box["y"]))
+        assert places["побед"][0] == places["% побед"][0], places
+        assert places["поражений"][0] == places["% поражений"][0], places
+        assert places["% побед"][1] > places["побед"][1], places
+
+        # И на самом узком экране подписи целы: «% поражений» — самая
+        # длинная из них, и три столбца на 320 точках ей как раз впору
+        await page.set_viewport_size({"width": 320, "height": 780})
+        cut = await page.evaluate(
+            "() => [...document.querySelectorAll('#stats-sum .tile-label')]"
+            ".map(o => [o.textContent, o.scrollWidth, o.clientWidth])"
+        )
+        for name, want, got in cut:
+            assert want <= got + 1, f"«{name}» обрезано: {want} > {got}"
+        await browser.close()
+
+
+async def test_the_open_fight_goes_back_by_an_arrow_in_its_title(server):
+    """Назад из разбора — стрелкой в строке заголовка, не плашкой над ним.
+
+    Кнопка во всю ширину занимала первый экран и кричала громче того,
+    ради чего в бой и заходят. Стрелка без подписи, поэтому имя ей
+    задано словами: диктору «стрелка влево» не говорит ничего.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_stats(pw, server, HISTORY, FIGHT_LOG)
+        await page.locator(".fight-row").first.click()
+        await page.wait_for_selector(".log-line")
+
+        back = page.locator(".fight-back")
+        assert await back.get_attribute("aria-label") == "К списку боёв"
+
+        # Компактная, но не мелкая, и в одной строке с заголовком
+        arrow = await back.bounding_box()
+        said = await page.locator(".fight-head-text").bounding_box()
+        assert arrow["width"] <= 48, "стрелка шириной " + str(arrow["width"])
+        assert arrow["width"] >= 32, "в неё не попасть: " + str(arrow["width"])
+        middle = abs(
+            (arrow["y"] + arrow["height"] / 2) - (said["y"] + said["height"] / 2)
+        )
+        assert middle <= 4, (arrow, said)
+        assert arrow["x"] < said["x"], "стрелка не перед заголовком"
+        await browser.close()
+
+
 async def test_a_fight_opens_into_the_words_of_the_judge(server):
     """Тап по бою проваливает в разбор — теми же словами, что были в ветке."""
     async with async_playwright() as pw:
@@ -5629,8 +6556,9 @@ async def test_a_fight_opens_into_the_words_of_the_judge(server):
         assert "вязнет в блоке" in log
         assert "Раунд 1" not in log
 
-        # и обратно к списку
-        await page.get_by_role("button", name="← К списку боёв").click()
+        # и обратно к списку — стрелкой в строке заголовка. Широкой
+        # кнопки над разбором больше нет, но имя у стрелки есть
+        await page.get_by_role("button", name="К списку боёв").click()
         await page.wait_for_selector(".fight-row")
         assert await page.locator(".fight-row").count() == 4
         await browser.close()
@@ -5700,7 +6628,7 @@ async def open_squad(pw, server, battle=None):
     # Отряд собирают в здании клуба, а не под кнопкой внизу: кнопка
     # ведёт в справочную, где рейтинг и статистика
     await page.evaluate("openClub()")
-    await page.get_by_role("button", name="Отряд", exact=True).click()
+    await page.get_by_role("button", name="Групповые бои", exact=True).click()
     await page.wait_for_selector("#club-battle:not(.hidden)", state="attached")
     # Раздел открывается сразу, а содержимое приезжает ответом сервера.
     # Без этого ожидания проверка читала пустой `#battle-body` — не
@@ -5709,15 +6637,270 @@ async def open_squad(pw, server, battle=None):
     return browser, page
 
 
+def a_lineup(**over) -> dict:
+    """Ответ клуба: идёт сбор состава, и в нём свой боец отряда."""
+    lobby = {
+        "id": 7, "kind": "team", "kind_title": "Командный бой", "emoji": "🤝",
+        "mode": {"code": "armed", "title": "бой с оружием", "emoji": "⚔️"},
+        "size": 2, "capacity": 4, "total": 2,
+        "min_level": 3, "max_level": 7,
+        "wait": 300, "wait_text": "5 мин", "seconds_left": 125,
+        "mine": True, "joined": True, "in_app": True,
+        "teams": [
+            {
+                "team": 0, "title": "🔴 Красные", "free": 0,
+                "members": [
+                    {
+                        "user_id": 42, "name": "Тайлер", "level": 5,
+                        "emoji": "⚔️", "fclass": "Воин",
+                        "squad": [
+                            {"user_id": -101, "name": "Громила", "level": 4,
+                             "emoji": "🛡", "fclass": "Танк", "owner_id": 42},
+                        ],
+                    }
+                ],
+            },
+            {
+                "team": 1, "title": "🔵 Синие", "free": 1,
+                "members": [
+                    {"user_id": 43, "name": "Марла", "level": 4,
+                     "emoji": "🗡", "fclass": "Ассасин", "squad": []},
+                ],
+            },
+        ],
+    }
+    lobby.update(over)
+    # Свой сбор приезжает полем `lobby`, чужие — списком `lobbies`:
+    # кнопки «В команду» стоят только под чужим, в своём их нет
+    if lobby["mine"] or lobby["joined"]:
+        return {**EMPTY_BATTLE, "lobby": lobby}
+    return {**EMPTY_BATTLE, "lobbies": [lobby]}
+
+
+async def test_the_lineup_counts_down_to_the_gong(server):
+    """Часы до гонга тикают сами и тянут за собой полосу.
+
+    Ждать вслепую нечестно: срок назначает созвавший, и по часам
+    решают, успеешь ли. Считает их сама страница — от того мига, когда
+    сбор впервые увидели, — поэтому секунда на экране это секунда, а не
+    «раз в два опроса».
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_squad(pw, server, a_lineup())
+
+        clock = page.locator("#battle-body .lobby-clock")
+        said = await clock.inner_text()
+        assert "До начала" in said and "2:0" in said, said
+        # Полоса под часами показывает тот же остаток
+        width = await page.locator("#battle-body .lobby-fill").evaluate(
+            "one => one.style.width"
+        )
+        assert width.endswith("%") and 35 < float(width[:-1]) < 50, width
+
+        # Секунда прошла — на экране это видно без нового ответа сервера
+        await page.wait_for_function(
+            "() => document.querySelector('#battle-body .lobby-clock')"
+            ".textContent !== " + json.dumps(said)
+        )
+        await browser.close()
+
+
+async def test_the_lineup_stands_in_two_coloured_columns(server):
+    """Стороны — два столбца, и в каждом свои строки и своя кнопка.
+
+    Сплошной строкой стороны читались одна за другой, и выбирать
+    приходилось по надписи кнопки. Боец отряда стоит строкой под
+    хозяином: в бою он дерётся наравне с человеком и место на стороне
+    занимает своё.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_squad(
+            pw, server, a_lineup(mine=False, joined=False)
+        )
+
+        sides = page.locator("#battle-body .lineup-side")
+        assert await sides.count() == 2
+        assert await page.locator(".lineup-side.red").count() == 1
+        assert await page.locator(".lineup-side.blue").count() == 1
+
+        red = page.locator(".lineup-side.red")
+        rows = await red.locator(".lineup-row .lineup-name").all_inner_texts()
+        assert rows == ["⚔️ Тайлер [5]", "🛡 Громила [4]"], rows
+        # Карточка открывается у каждого — и у человека, и у бойца
+        assert await red.locator(".lineup-row .fighter-info").count() == 2
+        assert "Красные · 2/2" in await red.locator(".lineup-head").inner_text()
+
+        # Кнопка под списком, и на полной стороне она погашена
+        assert await red.get_by_role("button", name="В команду").is_disabled()
+        blue = page.locator(".lineup-side.blue")
+        assert await blue.get_by_role("button", name="В команду").is_enabled()
+        await browser.close()
+
+
+async def test_the_fight_buttons_wear_the_club_colours(server):
+    """Кнопки боевого пути — в одном виде, включая выход на ринг.
+
+    Голубой с фиолетовым — цвет самого дела: по нему кнопка читается до
+    надписи. Прежде половина пути была ровной заливкой акцентом, и
+    «В команду» выглядела служебной кнопкой.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_squad(
+            pw, server, a_lineup(mine=False, joined=False)
+        )
+
+        join = page.locator(".lineup-side.blue .btn").first
+        assert "neon" in (await join.get_attribute("class"))
+
+        # И на идущем бою: «Вперёд!» того же вида
+        await page.evaluate("(data) => renderBattle(data)", battle_with_round())
+        go = page.get_by_role("button", name="Вперёд!")
+        assert "neon" in (await go.get_attribute("class"))
+        await browser.close()
+
+
+async def test_the_group_log_reads_from_the_top_down(server):
+    """Лента группового боя идёт сверху вниз, как в дуэли.
+
+    Прежде размены шли от нового к старому, а строки внутри размена — в
+    прямом порядке, и лента читалась то вниз, то вверх.
+    """
+    def turn(number, who):
+        return {
+            "number": number, "round": number, "turn": number, "finished": False,
+            "winner_id": None, "hp_after": {"42": 70, "43": 20},
+            "lines": [who + ": удар", who + ": ответ"],
+            "strikes": [],
+        }
+
+    battle = battle_with_round({"log": [turn(1, "первый"), turn(2, "второй")]})
+    async with async_playwright() as pw:
+        browser, page = await open_squad(pw, server, battle)
+        await page.wait_for_selector("#battle-body .fight-log")
+
+        said = await page.locator(
+            "#battle-body .fight-log .log-line"
+        ).all_text_contents()
+
+        assert said == [
+            "первый: удар", "первый: ответ",
+            "второй: удар", "второй: ответ",
+        ], said
+        await browser.close()
+
+
 async def test_the_squad_section_offers_both_kinds_of_group_fight(server):
-    """Оба боя стоят первой строкой формы: выбрать можно любой."""
+    """Оба боя стоят первой строкой формы: выбрать можно любой.
+
+    Сама форма до нажатия свёрнута: собирают свой бой реже, чем влезают
+    в чужой, и пять вопросов не должны занимать экран, пока их никто не
+    задавал.
+    """
     async with async_playwright() as pw:
         browser, page = await open_squad(pw, server)
+
+        assert "Собери состав" in await page.locator("#battle-note").inner_text()
+        # Сперва одна кнопка, и формы на экране нет вовсе
+        assert await page.locator("#battle-body .fight-form").count() == 0
+        body = await page.locator("#battle-body").inner_text()
+        assert "Королевская битва" not in body
+        await page.get_by_role("button", name="Создать бой").click()
 
         body = await page.locator("#battle-body").inner_text()
         assert "Командный бой" in body and "Королевская битва" in body
         assert "Собрать состав" in body
-        assert "Собери состав" in await page.locator("#battle-note").inner_text()
+        await browser.close()
+
+
+async def test_a_squad_fighter_really_stands_in_the_column(server):
+    """Боец отряда виден в столбце, а не только посчитан в местах.
+
+    Строка звалась `npc`, а это имя в аппе уже занято нарисованным
+    барменом — и тот `position: absolute`. Строка подхватывала его
+    правила и уезжала из столбца совсем: сторона показывала «2/3» при
+    одном имени в списке, и бойца будто не было.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_squad(pw, server, a_lineup())
+
+        # Ищем по имени, а не по классу: класс и был тем, что сломалось,
+        # и проверка на него одна прошла бы мимо следующего такого же
+        # совпадения имён
+        row = page.locator("#battle-body .lineup-row", has_text="Громила")
+        assert await row.count() == 1
+        assert await row.is_visible(), "строка на экране, а не уехала из него"
+
+        # Стоит она внутри своего столбца, а не поверх карточки
+        col = await page.locator("#battle-body .lineup-side").first.bounding_box()
+        box = await row.bounding_box()
+        assert col["x"] <= box["x"] and box["x"] < col["x"] + col["width"]
+        assert col["y"] <= box["y"] and box["y"] < col["y"] + col["height"]
+        # И занимает своё место в потоке: `absolute` его из него вынимал
+        assert await row.evaluate("(o) => getComputedStyle(o).position") == "static"
+        await browser.close()
+
+
+async def test_the_owner_benches_and_takes_back_his_own_fighter(server):
+    """Свой столбец хозяин переигрывает, пока гонга нет.
+
+    Снимок состава делался раз и навсегда, на записи, и передумать было
+    нельзя — только выйти целиком и записаться заново, потеряв место.
+    Место бойца — его место, и освобождает он его у себя же. Чужого
+    бойца не трогает никто.
+    """
+    body = a_lineup()
+    body["lobby"]["bench"] = [
+        {"user_id": -102, "name": "Клещ", "level": 3, "emoji": "🗡",
+         "fclass": "Ассасин", "owner_id": 42},
+    ]
+    sent = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_squad(pw, server, body)
+
+        async def battle(route):
+            if route.request.method == "POST":
+                sent.append(json.loads(route.request.post_data))
+            await route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(body)
+            )
+
+        await page.route("**/api/battle", battle)
+        await page.evaluate("stopWatchingBattle()")
+
+        # Взятый — с крестиком, оставленный дома — с плюсом и тише
+        taken = page.locator("#battle-body .lineup-row.hired:not(.benched)")
+        benched = page.locator("#battle-body .lineup-row.hired.benched")
+        assert "Громила" in await taken.inner_text()
+        assert "Клещ" in await benched.inner_text()
+        # Плюс погашен: сторона в фикстуре занята целиком
+        assert await benched.locator(".lineup-hand").is_disabled()
+
+        await taken.locator(".lineup-hand").click()
+        await page.wait_for_timeout(200)
+        assert sent == [{"action": "bench", "npc": -101}], sent
+
+        # У чужого бойца кнопки нет вовсе: распоряжаются только своим
+        theirs = page.locator("#battle-body .lineup-side").nth(1)
+        assert await theirs.locator(".lineup-hand").count() == 0
+        await browser.close()
+
+
+async def test_what_already_waits_stands_above_the_create_button(server):
+    """Чужие сборы — над кнопкой «Создать бой», а не под формой.
+
+    Влезть в готовый состав быстрее, чем собрать свой, и то, что уже
+    ждёт гонга, не должно лежать под формой на пять вопросов.
+    """
+    theirs = a_lineup(mine=False, joined=False)
+    async with async_playwright() as pw:
+        browser, page = await open_squad(pw, server, theirs)
+
+        lobby = await page.locator("#battle-body .fight-card").bounding_box()
+        create = await page.get_by_role(
+            "button", name="Создать бой"
+        ).bounding_box()
+        assert lobby["y"] + lobby["height"] <= create["y"] + 1
         await browser.close()
 
 
@@ -5980,8 +7163,8 @@ async def test_raids_are_counted_apart_from_fights_with_people(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-hero").click()
 
-        rows = page.locator("#record li")
-        assert await rows.filter(has_text="Побед").first.inner_text() == "Побед\n4"
+        rows = page.locator("#record .hero-line")
+        assert await rows.filter(has_text="Победы").first.inner_text() == "Победы\n4"
         assert await rows.filter(has_text="Рейды").first.inner_text() == "Рейды\n4 / 10"
         await browser.close()
 
@@ -6401,14 +7584,14 @@ async def test_a_broken_stat_is_red_and_may_go_below_zero(server):
         browser, page = await open_page(pw, server, hurt_card(player), build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
 
-        row = page.locator("#stats li").filter(has_text="Проворство").first
+        row = page.locator("#stats .hero-line").filter(has_text="Проворство").first
         said = await row.inner_text()
         assert "-5" in said and "(-20)" in said
 
         painted = await row.locator(".hurt").evaluate(
             "node => getComputedStyle(node).color"
         )
-        whole = await page.locator("#stats li").filter(
+        whole = await page.locator("#stats .hero-line").filter(
             has_text="Выносливость"
         ).first.evaluate("node => getComputedStyle(node).color")
         assert painted != whole, "просевшая характеристика не отличается цветом"
@@ -6838,6 +8021,10 @@ async def test_the_info_card_says_where_the_fighter_is_walking(server):
         )
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
+        await pick_desk(page, "players")
+        # В списке игроков в карточку ведёт значок, а не вся строка:
+        # строку тут читают, и нажатие на неё целиком делило бы её с
+        # чтением. Вся строка нажимается в рейтинге недели
         await page.locator(".fighter").nth(1).locator(".fighter-info").click()
         await page.wait_for_selector(".sheet-doll")
 
@@ -7419,7 +8606,7 @@ async def test_the_master_burns_and_leaves_a_star(server):
 
 
 async def test_the_bag_shows_what_the_master_added(server):
-    """В рюкзаке рядом с итогом стоит прибавка мастера: «12–16 (+5)».
+    """В рюкзаке рядом с итогом стоит прибавка мастера: «10–14 (+5)».
 
     Число в строке уже посчитано с модификацией, и без подписи заточенную
     биту не отличить от той, что такой и продавалась.
@@ -7441,7 +8628,7 @@ async def test_the_bag_shows_what_the_master_added(server):
         said = await damage.inner_text()
         # сначала итог, потом прибавка мастера, и только потом — что из
         # этого выйдет в руках класса: три числа, и каждое о своём
-        assert said == "👊 Урон: " + bat.real.describe_damage() + " (+5) (у воина 11–14)"
+        assert said == "👊 Урон: " + bat.real.describe_damage() + " (+5) (у воина 9–13)"
         assert await damage.locator(".gain-plus").inner_text() == " (+5)"
         await browser.close()
 
@@ -7509,7 +8696,7 @@ async def test_the_club_keeps_all_its_sections_away_from_the_ring(server):
         await page.wait_for_selector("#club:not(.hidden)")
 
         chips = await page.locator("#club-sections .chip").all_inner_texts()
-        assert chips == ["Бои", "Отряд"]
+        assert chips == ["Одиночные бои", "Групповые бои", "Тренировки"]
         # и стоят они по центру экрана, а не прижаты к левому краю
         box = await page.locator("#club-sections").bounding_box()
         first = await page.locator("#club-sections .chip").first.bounding_box()
@@ -7696,6 +8883,40 @@ async def test_the_energy_bar_shows_what_it_counts(server):
         await browser.close()
 
 
+# Ступени приёмов: по одной на каждую из них, с первого уровня и
+# всегда все четыре. Невзятую занимает заглушка с нарисованной на ней
+# ступенью, поэтому адрес у неё считается от ступени, а не от кода:
+# кода у невыученного приёма ещё нет
+ABILITY_LADDER = (1, 3, 6, 10)
+
+
+def abilities_state(*known, choice=None, next_tier=0, ladder=ABILITY_LADDER):
+    """Приёмы так, как их присылает сервер: ряд ступеней и что взято.
+
+    Собирается одной функцией, а не руками в каждом тесте: ряд ступеней
+    и список выученного обязаны сходиться между собой, и разошлись бы
+    они молча — на экране просто стало бы меньше плиток.
+    """
+    by_tier = {one["tier"]: one for one in known}
+    return {
+        "known": list(known),
+        "tiers": [
+            {
+                "tier": tier,
+                "known": by_tier.get(tier),
+                "image": (
+                    "https://example.test/items/ability_placeholder_"
+                    + str(tier) + ".webp"
+                ),
+            }
+            for tier in ladder
+        ],
+        "slots": 4,
+        "choice": choice,
+        "next_tier": next_tier,
+    }
+
+
 async def test_the_tricks_live_on_the_character_screen(server):
     """Приёмы — про бойца, а не про поклажу: их место в персонаже.
 
@@ -7704,13 +8925,11 @@ async def test_the_tricks_live_on_the_character_screen(server):
     """
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
-    card["abilities"] = {
-        "known": [
-            {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
-             "image": "", "note": "+15 урона.", "tier": 1, "cost": 3},
-        ],
-        "slots": 4, "choice": None, "next_tier": 3,
-    }
+    card["abilities"] = abilities_state(
+        {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
+         "image": "", "note": "+15 урона.", "tier": 1, "cost": 3},
+        next_tier=3,
+    )
     async with async_playwright() as pw:
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
@@ -7725,22 +8944,83 @@ async def test_the_tricks_live_on_the_character_screen(server):
 async def test_the_card_lists_what_the_fighter_knows(server):
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
-    card["abilities"] = {
-        "known": [
-            {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
-             "image": "https://example.test/items/strong_hit.jpeg",
-             "note": "+15 урона.", "tier": 1, "cost": 3},
-        ],
-        "slots": 4, "choice": None, "next_tier": 3,
-    }
+    card["abilities"] = abilities_state(
+        {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
+         "image": "https://example.test/items/strong_hit.jpeg",
+         "note": "+15 урона.", "tier": 1, "cost": 3},
+        next_tier=3,
+    )
     async with async_playwright() as pw:
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
 
         box = page.locator("#skills-box")
-        assert await box.locator(".skill").count() == 1
+        # Плиток всегда четыре, выучен из них один: ряд показывает не
+        # только что взято, но и сколько ещё будет
+        assert await box.locator(".skill").count() == 4
+        assert await box.locator(".skill.on").count() == 1
+        assert await box.locator(".skill.off").count() == 3
         assert "1 из 4" in await page.locator("#skills-count").inner_text()
-        assert "на 3 уровне" in await page.locator("#skills-note").inner_text()
+        # Про ближайшую ступень словами не пишем: её номер нарисован на
+        # самой заглушке, и подпись повторяла бы картинку
+        said = await page.locator("#skills-note").inner_text()
+        assert said.strip() == "", said
+        await browser.close()
+
+
+async def test_an_unlearned_tier_stands_in_the_row_as_a_locked_option(server):
+    """Невзятая ступень стоит в ряду заглушкой и не нажимается.
+
+    Прежде в ряду было ровно столько плиток, сколько приёмов выучено,
+    и на первом уровне он состоял из одной. Сколько их будет всего и
+    когда — приходилось держать в голове; подпись под рядом называла
+    только ближайшую ступень.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["abilities"] = abilities_state(
+        {"code": "strong_hit", "title": "Сильный удар", "icon": "👊",
+         "image": "https://example.test/items/strong_hit.jpeg",
+         "note": "+15 урона.", "tier": 1, "cost": 3},
+        next_tier=3,
+    )
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), images=True
+        )
+        await page.wait_for_selector(".skill")
+
+        tiles = page.locator("#skills-list .skill")
+        assert await tiles.count() == 4
+
+        # Выученный — как выбранная кнопка раздела, и он нажимается
+        first = tiles.first
+        assert "on" in (await first.get_attribute("class"))
+        assert not await first.is_disabled()
+
+        # Остальные три — как невыбранная, и нажатия не принимают
+        for number in (1, 2, 3):
+            step = tiles.nth(number)
+            assert "off" in (await step.get_attribute("class")), number
+            assert await step.is_disabled(), number
+            # Диктору номер ступени говорят словами: на картинке он
+            # нарисован, а картинка ему ничего не говорит
+            said = await step.get_attribute("aria-label")
+            assert said and "ещё не выучен" in said, said
+
+        # И у каждой заглушки своя картинка — та, на которой её номер
+        where = await page.locator("#skills-list .skill.off img").evaluate_all(
+            "list => list.map(one => one.getAttribute('src'))"
+        )
+        assert len(where) == 3, where
+        assert where == sorted(set(where), key=where.index), "картинка повторилась"
+        for step, address in zip((3, 6, 10), where):
+            assert address.endswith(f"ability_placeholder_{step}.webp"), address
+
+        # Нажатие на заглушку ничего не открывает
+        await tiles.nth(1).click(force=True)
+        assert await page.locator("#sheet-veil").is_hidden()
         await browser.close()
 
 
@@ -7748,9 +9028,9 @@ async def test_the_fork_is_impossible_to_miss(server):
     """Дорос до ступени — развилка стоит в карточке и предупреждает."""
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
-    card["abilities"] = {
-        "known": [], "slots": 4, "next_tier": 6,
-        "choice": {
+    card["abilities"] = abilities_state(
+        next_tier=6,
+        choice={
             "tier": 3,
             "options": [
                 {"code": "power_hit", "title": "Мощный удар", "icon": "👊",
@@ -7764,7 +9044,7 @@ async def test_the_fork_is_impossible_to_miss(server):
                  "note": "Крит без проверки.", "cost": 6, "own": False},
             ],
         },
-    }
+    )
     async with async_playwright() as pw:
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero:not(.hidden)")
@@ -8545,21 +9825,85 @@ async def test_the_chosen_section_is_the_only_lit_button(server):
         await browser.close()
 
 
-async def test_a_waiting_reward_puts_a_dot_on_its_button(server):
+async def test_a_waiting_reward_lights_up_the_icon_by_the_rating(server):
+    """Есть что забрать — значок с подарком, забрали — потухший.
+
+    Состояний два, и решает их сервер: картинок две, и выбирать между
+    ними на стороне страницы нечем — про входы в клуб она не знает.
+    """
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
     card["daily"] = daily_state(days=2, waiting=True, fresh=False)
 
     async with async_playwright() as pw:
         browser, page = await open_page(pw, server, card, build_shop(player))
-        await page.wait_for_selector("#hero-daily")
+        await page.wait_for_selector("#hero-daily:not(.hidden)")
 
-        assert await page.locator("#hero-daily .hero-act-mark.dot").count() == 1
+        gate = page.locator("#hero-daily")
+        assert "taken" not in await gate.get_attribute("class")
+        src = await page.locator("#hero-daily-pic").get_attribute("src")
+        assert src.endswith("/daily_rewards/daily_reward_claim.webp"), src
         await browser.close()
 
 
-async def test_without_a_calendar_the_row_holds_only_three_buttons(server):
-    """Кнопка без содержимого — обещание, которого не будет."""
+async def test_a_taken_reward_dims_the_icon_but_keeps_it_in_place(server):
+    """Забранная награда значок не убирает: иначе ряд прыгал бы."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["daily"] = daily_state(days=2, waiting=False, fresh=False)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-daily:not(.hidden)")
+
+        gate = page.locator("#hero-daily")
+        assert await gate.is_visible()
+        assert "taken" in await gate.get_attribute("class")
+        src = await page.locator("#hero-daily-pic").get_attribute("src")
+        assert src.endswith("/daily_rewards/daily_reward_claimed.webp"), src
+        await browser.close()
+
+
+async def test_the_rating_keeps_four_fifths_of_the_row(server):
+    """Рейтинг занимает ряд, значок — пятую его часть.
+
+    Доли считает flex от остатка после зазора, и проверяем мы их на
+    настоящей ширине экрана, а не в коде стилей: ряд должен держать
+    пропорцию, а не отдельно взятое правило.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["daily"] = daily_state(days=2, waiting=True, fresh=False)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-daily:not(.hidden)")
+
+        rating = await page.locator("#hero-rating").bounding_box()
+        gate = await page.locator("#hero-daily").bounding_box()
+        share = gate["width"] / (rating["width"] + gate["width"])
+        assert 0.17 < share < 0.23, share
+        # И стоят они в одной строке, а не друг под другом
+        assert abs(rating["y"] - gate["y"]) < 2, (rating, gate)
+        await browser.close()
+
+
+async def test_another_fighter_card_has_no_reward_icon(server):
+    """Чужие входы в клуб — не наше дело, и забрать за соседа нечего."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id + 1)
+    card["daily"] = daily_state(days=2, waiting=True, fresh=False)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        assert await page.locator("#hero-daily").is_hidden()
+        await browser.close()
+
+
+async def test_without_a_calendar_the_icon_is_not_shown_at_all(server):
+    """Значок без содержимого — обещание, которого не будет."""
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
     card.pop("daily", None)
@@ -8568,17 +9912,14 @@ async def test_without_a_calendar_the_row_holds_only_three_buttons(server):
         browser, page = await open_page(pw, server, card, build_shop(player))
         await page.wait_for_selector("#hero-tabs .hero-act")
 
-        assert await page.locator("#hero-tabs .hero-act").count() == 3
-        assert await page.locator("#hero-daily").count() == 0
-        # Три встают в один ряд: складывать нечего
-        assert "folded" not in await page.locator("#hero-tabs").get_attribute(
-            "class"
-        )
+        assert await page.locator("#hero-daily").is_hidden()
+        # А разделы стоят все четыре: они от календаря не зависят
+        assert await page.locator("#hero-tabs .hero-act").count() == 4
         await browser.close()
 
 
-async def test_the_hero_tab_opens_the_calendar_on_demand(server):
-    """Кнопка «Награды» открывает окно, когда игрок сам захочет."""
+async def test_the_reward_icon_opens_the_calendar_on_demand(server):
+    """Значок открывает окно, когда игрок сам захочет."""
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
     # окно само не всплывает: день засчитан, забирать нечего
@@ -8591,12 +9932,725 @@ async def test_the_hero_tab_opens_the_calendar_on_demand(server):
 
         gate = page.locator("#hero-daily")
         assert await gate.is_visible()
-        assert "Награды" in await gate.inner_text()
+        # Среди разделов его больше нет: он не раздел, а окно
+        said = await page.locator("#hero-tabs .hero-act").all_inner_texts()
+        assert not any("Награды" in one for one in said), said
 
         await gate.click()
 
         await page.wait_for_selector("#daily-veil:not(.hidden)")
         assert await page.locator("#daily-ladder .gift").count() == 30
+        await browser.close()
+
+
+async def test_the_word_stands_in_until_the_icon_arrives(server):
+    """Картинка не приехала — на кнопке слово, и вход на месте.
+
+    За значком лежит настоящая награда, и терять вход в календарь
+    из-за бакета, который не ответил, нельзя. То же правило, что у
+    медали призёра: не приехала — остаётся подпись.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["daily"] = daily_state(days=2, waiting=False, fresh=False)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        # Бакета в тестах нет, картинка не доедет — значит, слово
+        await page.wait_for_selector("#hero-daily:not(.hidden)")
+        assert "Награды" in await page.locator("#hero-daily").inner_text()
+
+        await page.locator("#hero-daily").click()
+        await page.wait_for_selector("#daily-veil:not(.hidden)")
+        await browser.close()
+
+
+def squad_state(rows: int = 2) -> dict:
+    """Отряд так, как его отдаёт сервер."""
+    people = [
+        {
+            "id": -100 - number,
+            "name": ["Марко Отмычка", "Дэн Кирпич", "Тео Сквозняк"][number],
+            "level": 3 + number,
+            "stars": 1 + number,
+            "face": f"https://example.invalid/npc_male_0{number + 1}.png",
+            "fclass": ["warrior", "tank", "assassin"][number],
+            "class_title": ["Воин", "Танк", "Ассасин"][number],
+            "class_emoji": ["⚔️", "🛡️", "🗡️"][number],
+            "hp": 80,
+            "max_hp": 100,
+            "state": "hospital" if number == 1 else "free",
+            "state_text": "В больнице" if number == 1 else "Свободен",
+            "spot": "",
+            "in_party": False,
+        }
+        for number in range(rows)
+    ]
+    return {"rows": people, "limit": 6, "note": "" if people else SQUAD_EMPTY}
+
+
+async def test_the_squad_lists_its_fighters_with_class_and_stars(server):
+    """Боец строкой: лицо, имя с уровнем, класс и где он сейчас."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=squad_state(3)
+        )
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+
+        assert await page.locator("#squad-count").inner_text() == "3 из 6"
+        said = await page.locator(".squad-row .squad-name").all_inner_texts()
+        assert said == ["Марко Отмычка [3]", "Дэн Кирпич [4]", "Тео Сквозняк [5]"]
+        # Звёздность рядом значков, а не числом: три звезды — ⭐⭐⭐
+        stars = await page.locator(".squad-row .squad-stars").all_inner_texts()
+        assert stars == ["⭐", "⭐⭐", "⭐⭐⭐"]
+        # Лежачего видно по самой строке, а не по подписи в ней
+        hurt = page.locator(".squad-row.hurt")
+        assert await hurt.count() == 1
+        assert "В больнице" in await hurt.inner_text()
+        await browser.close()
+
+
+async def test_the_stars_are_drawn_one_by_one_and_never_empty(server):
+    """Звёздность — ряд значков по числу звёзд, без пустых.
+
+    Значка пустой звезды в наборе нет, и рисовать её чем-то похожим
+    значило бы выдумать знак, которого игрок больше нигде не встретит.
+    Поэтому у пятизвёздного пять штук, а у однозвёздного одна — и
+    звёздность читается по длине ряда.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    rows = squad_state(3)
+    rows["rows"][0]["stars"] = 5
+    rows["rows"][1]["stars"] = 1
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=rows
+        )
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+
+        stars = await page.locator(".squad-row .squad-stars").all_inner_texts()
+        assert stars[0] == "⭐⭐⭐⭐⭐" and stars[1] == "⭐"
+        # Ни одного числа рядом со звёздами
+        assert not any(ch.isdigit() for ch in "".join(stars)), stars
+
+        # Длинное имя уступает звёздам место, а не наоборот: ряд целый
+        long = page.locator(".squad-row").first
+        cut = await long.locator(".squad-stars").evaluate(
+            "node => node.scrollWidth > node.clientWidth + 1"
+        )
+        assert not cut, "ряд звёзд обрезан"
+        await browser.close()
+
+
+async def test_a_fighter_without_a_face_keeps_his_class_mark(server):
+    """Картинка не приехала — остаётся значок класса, а не пустая рамка."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=squad_state(1)
+        )
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+        # Адреса из стенда не отвечают: картинка упадёт сама
+        await page.wait_for_selector(".squad-face.emoji")
+        assert await page.locator(".squad-face.emoji").inner_text() == "⚔️"
+        await browser.close()
+
+
+async def test_the_fighter_card_offers_to_take_him_to_a_fight(server):
+    """Кнопка выбора спутника стоит в карточке бойца, пока он свободен.
+
+    «Инвентарь бойца» и «Уволить» стоят всегда: одеть бойца и уволить
+    его можно и с точки, и из больницы. А выбор спутника — только у
+    свободного: занятый никуда не идёт, и предлагать ему бой значило бы
+    обещать отказ после нажатия.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        async def labels(state: str, in_party: bool) -> list[str]:
+            return await page.evaluate(
+                """([state, inParty]) => {
+                    const row = fighterActions({
+                        user_id: -100, name: "Громила",
+                        state: state, in_party: inParty,
+                    });
+                    return [...row.querySelectorAll("button")]
+                        .map((one) => one.textContent.trim());
+                }""",
+                [state, in_party],
+            )
+
+        GEAR = "Инвентарь бойца"
+        assert await labels("free", False) == ["Взять в бой", GEAR, "Уволить"]
+        # Взятого предлагают оставить дома — той же кнопкой
+        assert await labels("free", True) == ["Оставить дома", GEAR, "Уволить"]
+        # Занятому выбирать нечего: он на точке или в больнице
+        assert await labels("hospital", False) == [
+            "Забрать из больницы", GEAR, "Уволить"
+        ]
+        assert await labels("spot", False) == [GEAR, "Уволить"]
+        await browser.close()
+
+
+async def test_the_squad_list_marks_who_goes_to_a_fight(server):
+    """Кто идёт в бой — видно из списка, а не только из карточки."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    state = squad_state(rows=2)
+    state["rows"][0]["in_party"] = True
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=state
+        )
+        await page.wait_for_selector("#hero-tabs .hero-act")
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+
+        said = await page.locator(".squad-said").all_inner_texts()
+        assert "Идёт в бой" in said[0], said
+        assert "Свободен" in said[1] or "В больнице" in said[1], said
+        # И сколько их всего — в счётчике отряда, чтобы не считать строки
+        count = await page.locator("#squad-count").inner_text()
+        assert "в бой идут 1" in count, count
+        await browser.close()
+
+
+def hire_state(credits: int = 1_200, squad: int = 1, rolls: int = 6) -> dict:
+    """Витрина найма так, как её отдаёт школа."""
+    return {
+        "cards": [
+            {
+                "slot": number,
+                "name": ["Марко Отмычка", "Дэн Кирпич", "Тео Сквозняк"][number],
+                "stars": [1, 4, 2][number],
+                "price": [300, 450, 350][number],
+                "face": f"https://example.invalid/{number}.png",
+                "fclass": ["warrior", "tank", "assassin"][number],
+                "class_title": ["Воин", "Танк", "Ассасин"][number],
+                "class_emoji": ["⚔️", "🛡️", "🗡️"][number],
+                "taken": number == 2,
+            }
+            for number in range(3)
+        ],
+        "squad": squad,
+        "limit": 6,
+        "rolls_left": rolls,
+        "roll_price": 100,
+        "credits": credits,
+        "note": "Все кандидаты приходят первого уровня.",
+    }
+
+
+EMPTY_DOJO = {
+    "known": [], "deeds": [], "shelf": [], "ready": [], "started": None,
+    "costs": [], "slots": 4, "note": "", "said": "",
+}
+
+
+async def open_hire(pw, server, hire=None, credits=1_200):
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    browser, page = await open_page(
+        pw, server, card, build_shop(player),
+        dojo=EMPTY_DOJO, hire=hire or hire_state(credits=credits),
+    )
+    await page.evaluate("() => { showTab('dojo'); loadDojo(); }")
+    await page.wait_for_selector("#dojo-tabs .chip")
+    await page.locator("#dojo-tabs .chip", has_text="Найм бойцов").click()
+    await page.wait_for_selector(".recruit")
+    return browser, page
+
+
+async def test_the_school_shows_three_candidates_with_stars_and_prices(server):
+    """Трое на неделю: лицо, класс, звёзды и цена по звёздам."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server)
+
+        names = await page.locator(".recruit-name").all_inner_texts()
+        assert names == ["Марко Отмычка", "Дэн Кирпич", "Тео Сквозняк"]
+        said = await page.locator(".recruit-said").first.inner_text()
+        assert "Воин" in said and said.endswith("⭐")
+        # У четырёхзвёздного ряд длиннее — по нему звёздность и читают
+        four = await page.locator(".recruit-said").nth(1).inner_text()
+        assert four.endswith("⭐⭐⭐⭐")
+        prices = await page.locator(".recruit .btn").all_inner_texts()
+        assert [one.strip() for one in prices[:2]] == [
+            "300 💰 нанять", "450 💰 нанять"
+        ]
+        await browser.close()
+
+
+async def test_the_school_wears_the_fight_club_look(server):
+    """Школа переключается дорожкой и жмётся кнопками клуба.
+
+    Переключатель разделов в городе один — сегментированная дорожка;
+    россыпь пузырьков рядом с ней читалась бы как другой орган
+    управления, хотя делает ровно то же.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server)
+
+        tabs = await page.locator("#dojo-tabs").get_attribute("class")
+        assert "segments" in tabs, tabs
+        said = await page.locator("#dojo-tabs .chip").all_inner_texts()
+        assert [one.strip() for one in said] == [
+            "Ваши приёмы", "Обучение", "Найм бойцов", "Трансферы",
+        ]
+        # Выбран ровно один раздел
+        assert await page.locator("#dojo-tabs .chip.on").count() == 1
+
+        # Кнопка найма — в стиле клуба, а не обычная
+        hire = page.locator(".recruit .btn").first
+        assert "neon" in await hire.get_attribute("class")
+        # И надпись на ней не обрезана: ширину держит сама кнопка
+        cut = await hire.evaluate(
+            "node => node.scrollWidth > node.clientWidth + 1"
+        )
+        assert not cut, "надпись на кнопке найма обрезана"
+        await browser.close()
+
+
+async def test_a_hired_candidate_stays_on_the_shelf_but_dimmed(server):
+    """Купленного не убирают, а гасят: видно, кого уже взяли."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server)
+
+        taken = page.locator(".recruit.taken")
+        assert await taken.count() == 1
+        assert "Уже в твоём отряде" in await taken.inner_text()
+        # И кнопки на нём нет: нанимать второй раз нечего
+        assert await taken.locator(".btn").count() == 0
+        await browser.close()
+
+
+async def test_an_empty_purse_leaves_the_hire_buttons_dead(server):
+    """Денег нет — кнопка не нажимается, но цена на ней видна."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server, credits=100)
+
+        buttons = page.locator(".recruit .btn")
+        assert await buttons.count() == 2
+        for number in range(2):
+            assert await buttons.nth(number).is_disabled()
+        await browser.close()
+
+
+async def test_a_full_squad_closes_the_hire_buttons(server):
+    """Шесть в отряде — нанимать некуда, и это видно до нажатия."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(
+            pw, server, hire=hire_state(credits=10_000, squad=6)
+        )
+
+        assert "отряд 6 из 6" in await page.locator(".shelf-head").inner_text()
+        buttons = page.locator(".recruit .btn")
+        for number in range(await buttons.count()):
+            assert await buttons.nth(number).is_disabled()
+        await browser.close()
+
+
+async def test_the_reroll_says_its_price_and_what_is_left(server):
+    """Пересмотр — вторичной кнопкой с ценой и остатком под ней."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server)
+
+        foot = page.locator(".shelf-foot")
+        assert "Посмотреть других · 100 💰" in await foot.inner_text()
+        assert "Пересмотров на этой неделе: 6" in await foot.inner_text()
+        await browser.close()
+
+
+async def test_the_last_reroll_closes_the_button_until_monday(server):
+    """Восемь пересмотров позади — кнопка говорит, что всё."""
+    async with async_playwright() as pw:
+        browser, page = await open_hire(
+            pw, server, hire=hire_state(credits=10_000, rolls=0)
+        )
+
+        foot = page.locator(".shelf-foot .btn")
+        assert "Пересмотры кончились" in await foot.inner_text()
+        assert await foot.is_disabled()
+        await browser.close()
+
+
+# ---------- трансферы: четвёртая вкладка школы ----------
+#
+# На рынке три полки, и путаница между ними дороже любой вёрстки: своё
+# предложение, принятое как чужое, уводит бойца не туда. Поэтому
+# проверки тут в основном про то, кто где нарисован и какая кнопка под
+# какой строкой.
+
+
+def lot_face(npc_id: int, name: str, level: int = 4, stars: int = 3) -> dict:
+    """Боец строкой рынка — так, как его отдаёт школа."""
+    return {
+        "id": npc_id,
+        "name": name,
+        "level": level,
+        "stars": stars,
+        "face": f"https://example.invalid/{npc_id}.png",
+        "class_title": "Танк",
+        "class_emoji": "🛡️",
+    }
+
+
+def transfers_state(**kwargs) -> dict:
+    """Рынок так, как его отдаёт школа."""
+    body = {
+        "lots": [],
+        "mine": [],
+        "offers": [],
+        "free": [],
+        "squad": 1,
+        "limit": 6,
+        "credits": 5_000,
+        "min_price": 100,
+        "max_price": 1_000_000,
+        "note": "Боец уходит без вещей.",
+    }
+    body.update(kwargs)
+    return body
+
+
+async def open_transfers(pw, server, transfers=None):
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    browser, page = await open_page(
+        pw, server, card, build_shop(player),
+        dojo=EMPTY_DOJO, hire=hire_state(), transfers=transfers or transfers_state(),
+    )
+    await page.evaluate("() => { showTab('dojo'); loadDojo(); }")
+    await page.wait_for_selector("#dojo-tabs .chip")
+    await page.locator("#dojo-tabs .chip", has_text="Трансферы").click()
+    await page.wait_for_selector("#dojo-body .shelf")
+    return browser, page
+
+
+async def test_the_school_has_a_transfer_tab_next_to_the_shelf(server):
+    """Трансферы — четвёртая дорожка школы, рядом с наймом."""
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(pw, server)
+
+        said = await page.locator("#dojo-tabs .chip").all_inner_texts()
+        assert [one.strip() for one in said] == [
+            "Ваши приёмы", "Обучение", "Найм бойцов", "Трансферы",
+        ], said
+        heads = await page.locator("#dojo-body .shelf-head").all_inner_texts()
+        assert "Выставить своего бойца" in heads[0]
+        await browser.close()
+
+
+async def test_an_empty_market_says_so_instead_of_showing_nothing(server):
+    """Никого не продают — об этом пишут словами."""
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(pw, server)
+
+        body = await page.locator("#dojo-body").inner_text()
+        assert "Сейчас никого не продают" in body, body
+        # И выставлять некого: свободных бойцов нет
+        assert "Свободных бойцов нет" in body, body
+        await browser.close()
+
+
+async def test_a_lot_shows_its_fighter_its_owner_and_its_price(server):
+    """Чужой лот: лицо, класс, уровень, звёзды, хозяин и цена на кнопке."""
+    lot = dict(lot_face(-101, "Громила"), price=700, owner="Марла",
+               owner_id=43, can_buy=True, why="")
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot])
+        )
+
+        said = await page.locator(".recruit-said").first.inner_text()
+        assert "Танк" in said and "4 ур." in said and said.endswith("⭐⭐⭐")
+        body = await page.locator(".recruit").first.inner_text()
+        assert "Хозяин: Марла" in body, body
+        buy = page.locator(".recruit .btn", has_text="купить").first
+        assert "700 💰 купить" in await buy.inner_text()
+        await browser.close()
+
+
+async def test_a_lot_out_of_reach_says_why_on_a_dead_button(server):
+    """Нельзя — кнопка погашена, а причина написана рядом."""
+    lot = dict(lot_face(-101, "Громила", level=9), price=700, owner="Марла",
+               owner_id=43, can_buy=False, why="Он 9 уровня, а ты 4.")
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot])
+        )
+
+        buy = page.locator(".recruit .btn", has_text="купить").first
+        assert await buy.is_disabled()
+        # Причина — строкой под кнопкой: подсказку на погасшей кнопке
+        # не нажать, и объяснение осталось бы ненайденным
+        body = await page.locator(".recruit").first.inner_text()
+        assert "Он 9 уровня, а ты 4." in body, body
+        await browser.close()
+
+
+async def test_my_lot_stands_apart_with_its_offers_under_it(server):
+    """Свой лот — своя полка, и предложения приписаны под ним."""
+    mine = dict(lot_face(-101, "Громила"), price=700, owner="Тайлер",
+                owner_id=42, bids=[
+                    {"id": 7, "buyer": "Марла",
+                     "give": lot_face(-202, "Тихий", level=3, stars=2),
+                     "extra": 150},
+                ])
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(mine=[mine])
+        )
+
+        heads = await page.locator("#dojo-body .shelf-head").all_inner_texts()
+        assert "Мои лоты" in heads[1]
+        bid = page.locator(".recruit.bid")
+        said = await bid.inner_text()
+        assert "Марла" in said and "Тихий" in said and "150 💰" in said, said
+        buttons = await bid.locator(".btn").all_inner_texts()
+        assert [one.strip() for one in buttons] == ["Принять", "Отклонить"]
+        await browser.close()
+
+
+async def test_a_money_only_offer_reads_as_money(server):
+    """Без бойца в обмене пишут только сумму, а не пустое место."""
+    mine = dict(lot_face(-101, "Громила"), price=700, owner="Тайлер",
+                owner_id=42, bids=[
+                    {"id": 7, "buyer": "Марла", "give": None, "extra": 900},
+                ])
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(mine=[mine])
+        )
+
+        said = await page.locator(".recruit.bid .recruit-said").inner_text()
+        assert said.strip() == "900 💰", said
+        await browser.close()
+
+
+async def test_my_own_offers_can_be_taken_back(server):
+    """Своё предложение видно и отзывается одной кнопкой."""
+    offer = {
+        "id": 7,
+        "lot": lot_face(-101, "Громила"),
+        "give": lot_face(-202, "Тихий"),
+        "extra": 150,
+    }
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(offers=[offer])
+        )
+
+        heads = await page.locator("#dojo-body .shelf-head").all_inner_texts()
+        assert "Мои предложения" in heads[1]
+        body = await page.locator("#dojo-body").inner_text()
+        assert "Предложено: Тихий и 150 💰" in body, body
+        assert await page.locator(".btn", has_text="Отозвать").count() == 1
+        await browser.close()
+
+
+async def test_listing_a_fighter_needs_a_name_and_a_price(server):
+    """Кнопка «Выставить» оживает, когда выбран боец и назначена цена."""
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(free=[lot_face(-101, "Громила")])
+        )
+
+        put = page.locator(".btn", has_text="Выставить на рынок")
+        assert await put.is_disabled()
+        await page.locator("#market-who .chip", has_text="Громила").click()
+        assert await put.is_disabled()  # бойца выбрали, цены нет
+        await page.fill("#market-price", "700")
+        await page.dispatch_event("#market-price", "input")
+        assert not await put.is_disabled()
+        await browser.close()
+
+
+async def test_listing_sends_the_fighter_and_the_price(server):
+    """Нажатие доносит до школы, кого выставили и за сколько."""
+    heard = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(free=[lot_face(-101, "Громила")])
+        )
+        async def catch(route):
+            if route.request.method == "POST":
+                heard.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(transfers_state(said="Готово")),
+            )
+
+        await page.route("**/api/transfers", catch)
+
+        await page.locator("#market-who .chip", has_text="Громила").click()
+        await page.fill("#market-price", "700")
+        await page.dispatch_event("#market-price", "input")
+        await page.locator(".btn", has_text="Выставить на рынок").click()
+        await page.wait_for_function("() => document.querySelector('#dojo-note')"
+                                     ".textContent.includes('Готово')")
+
+        assert heard[0] == {"action": "put_up", "npc": -101, "price": 700}
+        await browser.close()
+
+
+async def test_the_swap_form_opens_under_the_lot_it_belongs_to(server):
+    """Форма обмена раскрывается под своим лотом и прячется обратно."""
+    lot = dict(lot_face(-101, "Громила"), price=700, owner="Марла",
+               owner_id=43, can_buy=True, why="")
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot], free=[lot_face(-202, "Тихий")])
+        )
+
+        assert await page.locator("#market-swap").count() == 0
+        await page.locator(".btn", has_text="Предложить обмен").click()
+        await page.wait_for_selector("#market-swap")
+        chips = await page.locator("#market-swap .chip").all_inner_texts()
+        assert [one.strip() for one in chips] == ["Только деньги", "Тихий · 4 ур."]
+        # Та же кнопка закрывает её: открытая форма — это выбор, а не шаг
+        await page.locator(".btn", has_text="Не менять").click()
+        await page.wait_for_selector("#market-swap", state="detached")
+        await browser.close()
+
+
+async def test_an_empty_swap_cannot_be_sent(server):
+    """Ни бойца, ни денег — предложение не отправляют."""
+    lot = dict(lot_face(-101, "Громила"), price=700, owner="Марла",
+               owner_id=43, can_buy=True, why="")
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot], free=[lot_face(-202, "Тихий")])
+        )
+        await page.locator(".btn", has_text="Предложить обмен").click()
+        await page.wait_for_selector("#market-swap")
+
+        send = page.locator(".btn", has_text="Отправить предложение")
+        assert await send.is_disabled()
+        await page.fill("#market-extra", "150")
+        await page.dispatch_event("#market-extra", "input")
+        assert not await send.is_disabled()
+        await browser.close()
+
+
+async def test_a_swap_sends_the_lot_the_fighter_and_the_extra(server):
+    """В школу уходят три числа: чей лот, кого отдаём и сколько сверху."""
+    heard = []
+    lot = dict(lot_face(-101, "Громила"), price=700, owner="Марла",
+               owner_id=43, can_buy=True, why="")
+
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot], free=[lot_face(-202, "Тихий")])
+        )
+        await page.locator(".btn", has_text="Предложить обмен").click()
+        await page.wait_for_selector("#market-swap")
+        async def catch(route):
+            if route.request.method == "POST":
+                heard.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(transfers_state(said="Отправлено")),
+            )
+
+        await page.route("**/api/transfers", catch)
+
+        await page.locator("#market-swap .chip", has_text="Тихий").click()
+        await page.fill("#market-extra", "150")
+        await page.dispatch_event("#market-extra", "input")
+        await page.locator(".btn", has_text="Отправить предложение").click()
+        await page.wait_for_function("() => document.querySelector('#dojo-note')"
+                                     ".textContent.includes('Отправлено')")
+
+        assert heard[0] == {
+            "action": "offer", "npc": -101, "give": -202, "extra": 150,
+        }
+        # И форма закрылась: предложение уже отправлено
+        assert await page.locator("#market-swap").count() == 0
+        await browser.close()
+
+
+async def test_a_market_refusal_comes_back_as_words(server):
+    """Отказ школы показывают всплывашкой, а не молчанием."""
+    lot = dict(lot_face(-101, "Громила"), price=700, owner="Марла",
+               owner_id=43, can_buy=True, why="")
+    async with async_playwright() as pw:
+        browser, page = await open_transfers(
+            pw, server, transfers_state(lots=[lot])
+        )
+        async def catch(route):
+            if route.request.method == "POST":
+                await route.fulfill(
+                    status=409, content_type="application/json",
+                    body=json.dumps({"error": "Этого бойца уже забрали."}),
+                )
+                return
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(transfers_state(lots=[lot])),
+            )
+
+        await page.route("**/api/transfers", catch)
+        said = []
+        await page.expose_function("heard", lambda text: said.append(text))
+        await page.evaluate(
+            "() => { window.popup = (title, text) => { window.heardSaid = true;"
+            " heard(text); }; }"
+        )
+
+        await page.locator(".btn", has_text="купить").click()
+        # Отказ не только говорят: рынок перечитывают — вдруг бойца
+        # действительно забрали, и полка уже другая
+        await page.wait_for_function(
+            "() => window.heardSaid === true", timeout=5_000
+        )
+        assert said == ["Этого бойца уже забрали."], said
+        await browser.close()
+
+
+async def test_the_squad_section_says_it_is_empty(server):
+    """«Отряды» — четвёртый раздел, и пока в нём никого."""
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero-tabs .hero-act")
+
+        said = await page.locator("#hero-tabs .hero-act").all_inner_texts()
+        assert [one.strip() for one in said] == [
+            "Характеристики", "Квесты", "Документы", "Отряды",
+        ], said
+
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector("#hero-squad:not(.hidden)")
+        # Состав приезжает своим запросом, а раздел показывают сразу:
+        # ждём не раздел, а ответ — иначе проверка читает пустую
+        # записку в тот миг, пока отряд ещё едет
+        await page.wait_for_function(
+            "() => (document.getElementById('squad-note') || {}).textContent",
+            timeout=5_000,
+        )
+        body = await page.locator("#hero-squad").inner_text()
+        assert "пока нет бойцов" in body, body
+        # И горит только он: раздел, а не окно
+        lit = await page.locator("#hero-tabs .hero-act.on").all_inner_texts()
+        assert len(lit) == 1 and "Отряды" in lit[0]
         await browser.close()
 
 
@@ -9316,16 +11370,17 @@ async def open_hero(pw, server, card=None):
     return browser, page
 
 
-async def test_the_character_screen_has_three_sections_and_starts_on_stats(server):
+async def test_the_character_screen_has_four_sections_and_starts_on_stats(server):
     async with async_playwright() as pw:
         browser, page = await open_hero(pw, server)
 
         tabs = await page.locator("#hero-tabs .hero-act").all_inner_texts()
-        assert tabs == ["Характеристики", "Квесты", "Документы"]
-        # Параметры открыты, квесты и документы свёрнуты
+        assert tabs == ["Характеристики", "Квесты", "Документы", "Отряды"]
+        # Параметры открыты, остальные три свёрнуты
         assert await page.locator("#hero-stats").is_visible()
         assert await page.locator("#hero-quests").is_hidden()
         assert await page.locator("#hero-papers").is_hidden()
+        assert await page.locator("#hero-squad").is_hidden()
         await browser.close()
 
 
@@ -9358,7 +11413,7 @@ async def test_the_buttons_are_bare_words(server):
 
         said = await page.locator("#hero-tabs .hero-act").all_inner_texts()
 
-        assert said == ["Характеристики", "Квесты", "Документы", "Награды"]
+        assert said == ["Характеристики", "Квесты", "Документы", "Отряды"]
         # Двух документов на кнопке не видно: она про раздел, а не про счёт
         assert not any(ch.isdigit() for ch in "".join(said))
         await browser.close()
@@ -10324,8 +12379,12 @@ async def test_the_wallet_bar_stands_over_the_counter_with_both_purses(server):
         await open_screen(page, "shop")
         await page.wait_for_selector(".wallet")
 
-        picks = await page.locator(".wallet-pick-title").all_inner_texts()
-        assert picks == ["💰 Наличные", "💳 Карта"]
+        # Значок стоит слева во всю высоту кнопки, название — справа:
+        # живут они теперь в разных углах
+        picks = await page.locator(".wallet-pick-name").all_inner_texts()
+        assert picks == ["Наличные", "Карта"], picks
+        signs = await page.locator(".wallet .wallet-sign").all_inner_texts()
+        assert signs == ["💰", "💳"], signs
         money = await page.locator(".wallet-pick-money").all_inner_texts()
         assert money == ["1\u00a0200 💰", "3\u00a0000 💰"]
         # Выбранный горит, и на карте написано, сколько она снимает
@@ -10639,6 +12698,39 @@ async def test_there_is_no_work_button_where_you_do_not_work(server):
         await page.wait_for_selector("#gym:not(.hidden)")
 
         assert await page.locator(".work-entry").count() == 0
+        await browser.close()
+
+
+async def test_the_work_button_never_hangs_over_the_information_desk(server):
+    """Баг: боец читал рейтинг, а над ним висела кнопка его смены.
+
+    Кнопка «Работа» встаёт в шапку того дома, где боец стоит, и
+    означает «ты на своём рабочем месте». Справочная — не дом: в неё не
+    приходят ногами, её открывает кнопка внизу. Шапку она, однако,
+    делит со зданием клуба, и кнопка доставалась обеим.
+    """
+    player = make_player("fight_club")
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["work"] = {"here": True, "on_shift": False, "code": "trainer"}
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player),
+            ladder=ladder_state(), club=a_rating(),
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        # Справочная — кнопки нет
+        await page.locator("#tab-club").click()
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        assert await page.locator("#club .work-entry").count() == 0
+
+        # Здание клуба на карте — та же шапка, и кнопка на месте
+        await page.evaluate("openClub()")
+        await page.wait_for_selector("#club-fights:not(.hidden)")
+        entry = page.locator("#club .work-entry")
+        assert await entry.count() == 1
+        assert await entry.inner_text() == "💼 Работа"
         await browser.close()
 
 
@@ -11042,9 +13134,9 @@ async def test_the_set_line_stands_under_the_weapon_and_turns_green(server):
         assert "Вышибала" in text and "120%" in text and "135%" in text
         assert "strong" in (await line.get_attribute("class"))
         # И числа в карточке — те, с которыми оружие работает на бойце:
-        # 19–23 из лавки на четырёх вещах превращаются в 23–28
+        # 14–16 из лавки на четырёх вещах превращаются в 17–19
         gains = await page.locator("#sheet .thing-gain").inner_text()
-        assert "23–28" in gains and "19–23" not in gains
+        assert "17–19" in gains and "14–16" not in gains
         await page.locator("#sheet-close").click()
 
         # А кинжал чужого набора лежит в рюкзаке один — строка серая
@@ -12110,6 +14202,75 @@ async def test_the_house_shows_who_is_here_and_who_can_be_robbed(server, db):
         await browser.close()
 
 
+async def test_the_house_opens_a_card_for_everyone_who_stands_in_it(server, db):
+    """Значок ℹ️ стоит у каждой строки дома — и у соседа, и у городового.
+
+    Кто перед тобой — первый вопрос и к тому, кого собираешься взять за
+    карман, и к тому, кто пришёл за тобой. Прежде карточку открывал
+    только список клуба, а в доме её не было вовсе: там человека
+    узнавали по нику и уровню.
+    """
+    from bot.game.patrol import officer_id, where_now
+    from bot.patrol_service import officer_card
+    from bot.robbery_service import RobberyService
+    from bot.webapp.crowd import build_crowd
+    from tests.test_robbery import NOW, make_player as a_man
+
+    here = where_now(0, NOW)
+    me = a_man(42, "Тайлер", where=here)
+    me.seen_at = NOW
+    await db.save_player(me)
+    one = a_man(50, "Прохожий", where=here)
+    one.seen_at = NOW
+    await db.save_player(one)
+
+    service = RobberyService(db)
+    try:
+        board = await build_crowd(db, me, service, NOW)
+    finally:
+        await service.close()
+
+    async with async_playwright() as pw:
+        browser, page = await open_crowd(pw, server, me, board)
+
+        # Строк три: двое городовых и прохожий, и значок у каждой
+        rows = page.locator("#crowd .neighbour")
+        assert await rows.count() == 3
+        assert await rows.locator(".fighter-info").count() == 3
+
+        # И строка у них одна на всех: портрета нет ни у городового, ни
+        # у соседа. Лицо городового делило список надвое по тому, кто
+        # чей, а не по тому, что с человеком в этом доме можно сделать.
+        # Ищем не `img`: не приехавший портрет подменялся значком, и по
+        # одной картинке проверка прошла бы и с лицом в строке
+        assert await rows.locator(".neighbour-face").count() == 0
+        assert not any(
+            "picture" in one for one in board["crowd"]
+        ), "лицо ушло из ответа, а не пряталось стилем"
+        # И раскладка общая: своя стояла под лицо слева
+        shapes = await page.evaluate(
+            "() => [...document.querySelectorAll('#crowd .neighbour')]"
+            "        .map((o) => getComputedStyle(o).display)"
+        )
+        assert len(set(shapes)) == 1, shapes
+
+        async def card_of(route):
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(officer_card(officer_id(0, 0), me.level, TOKEN)),
+            )
+
+        await page.route("**/api/card*", card_of)
+        await page.locator("#crowd .neighbour.patrol .fighter-info").first.click()
+        await page.wait_for_selector(".sheet-doll")
+
+        assert "Патрульный Пит Валдес" in await page.locator(
+            "#sheet-title"
+        ).inner_text()
+        assert "патруль" in await page.locator("#sheet-note").inner_text()
+        await browser.close()
+
+
 async def test_the_robbery_panel_shows_both_sides_and_the_log(server, db):
     """Панель драки: доска как в групповом бою, журнал судьи и кнопки."""
     don, _, live = await house_states(db)
@@ -12287,7 +14448,7 @@ async def test_the_battle_form_asks_four_questions(server, db):
     player = make_player("fight_club")
     player.level = 7
     await db.save_player(player)
-    body = build_battle(player, None)
+    body = await build_battle(db, player, None)
     card = build_card(player, TOKEN, viewer_id=player.user_id)
 
     sent = []
@@ -12302,6 +14463,8 @@ async def test_the_battle_form_asks_four_questions(server, db):
         await page.wait_for_selector("#hero:not(.hidden)")
         await open_screen(page, "club")
         await page.evaluate("pickClubSection('battle')")
+        # Форма живёт под кнопкой «Создать бой» — сперва открываем её
+        await page.get_by_role("button", name="Создать бой").click()
         await page.wait_for_selector("#battle-body .form-row")
         await page.evaluate("stopWatchingBattle()")
 
@@ -12929,7 +15092,10 @@ async def test_the_prison_counts_the_term_and_lists_the_inmates(server, db):
         rows = page.locator("#prison .neighbour")
         assert await rows.count() == 2
         names = await rows.locator(".neighbour-name").all_inner_texts()
-        assert "Марла · ты" in names and "Тайлер" in names
+        # Уровень стоит в строке, а за ним значок карточки: сидящий —
+        # такой же боец, и смотрят его так же, как в клубе и в доме
+        assert "Марла [10] · ты" in names and "Тайлер [10]" in names
+        assert await rows.locator(".fighter-info").count() == 2
         # Своя строка обведена: себя в списке ищут первым делом
         assert await page.locator("#prison .neighbour.me").count() == 1
         said = await page.locator("#prison-body").inner_text()
@@ -13080,24 +15246,21 @@ async def test_the_war_map_shows_the_spots_and_the_call_to_arms(server, db):
         await browser.close()
 
 
-async def test_the_hire_counter_fits_its_cards_on_a_narrow_phone(server, db):
-    """Прилавок найма: кнопка по ширине карточки, лицо целиком.
+async def test_the_guard_list_fits_a_narrow_phone(server, db):
+    """Охрана точки: лицо целиком, кнопка в рамке, экран не едет вбок.
 
-    Общий `min-width` у кнопок рассчитан на строку во весь экран, а на
-    прилавке их три в ряд — и цена вылезала за свою рамку. Лицо же
-    нарисовано в полный рост, и квадратная рамка срезала ему голову и
-    ноги. Мерим на узком экране: на широком обе беды прячутся.
+    Лицо бойца нарисовано в полный рост, и квадратная рамка срезала бы
+    ему голову и ноги. Мерим на узком экране: на широком такие беды
+    прячутся.
     """
-    from bot.hire_service import hire
     from bot.webapp.turf import build_war
-    from tests.test_turf import NOW
     from tests.test_police import cop
+    from tests.test_turf import NOW, a_guard
 
     officer = await cop(db, 71, "Ragnar", where="pawnshop")
-    officer.credits = 50_000
     await db.save_player(officer)
     await db.take_turf("pawnshop", "service", "police", NOW - 3 * 24 * 3600)
-    await hire(db, await db.get_player(71), "patrol_5", now=NOW)
+    await a_guard(db, 71, "", level=5, name="Патрульный")
     officer = await db.get_player(71)
     board = await build_war(db, officer, None, NOW)
 
@@ -13111,31 +15274,40 @@ async def test_the_hire_counter_fits_its_cards_on_a_narrow_phone(server, db):
         await page.set_viewport_size({"width": 360, "height": 900})
         await page.wait_for_selector("#hero:not(.hidden)")
         await open_screen(page, "turf")
-        await page.wait_for_selector("#turf-hire .hire-card")
+        await page.wait_for_selector("#turf-hire .neighbour")
         await page.evaluate("stopTurfPoll()")
 
         measured = await page.evaluate("""() => {
-            const cards = [...document.querySelectorAll("#turf-hire .hire-card")];
+            const rows = [...document.querySelectorAll("#turf-hire .neighbour")];
             return {
-                spill: cards.map((card) => Math.round(
-                    card.querySelector(".btn").getBoundingClientRect().right
-                    - card.getBoundingClientRect().right
-                )),
-                faces: cards.map((card) => {
-                    const face = card.querySelector(".hire-face");
+                spill: rows.map((row) => {
+                    const btn = row.querySelector(".btn");
+                    if (!btn) return 0;
+                    return Math.round(
+                        btn.getBoundingClientRect().right
+                        - row.getBoundingClientRect().right
+                    );
+                }),
+                faces: rows.map((row) => {
+                    const face = row.querySelector(".npc-face");
+                    if (!face) return null;
                     const box = face.getBoundingClientRect();
                     return [Math.round(box.width), Math.round(box.height),
-                            face.naturalWidth, face.naturalHeight];
-                }),
+                            getComputedStyle(face).objectPosition];
+                }).filter(Boolean),
                 scroll: document.documentElement.scrollWidth
                     - document.documentElement.clientWidth,
             };
         }""")
-        assert len(measured["spill"]) == 3
+        assert measured["spill"], "строка бойца должна быть"
         assert all(one <= 0 for one in measured["spill"]), "кнопка в своей рамке"
-        for width, height, own_width, own_height in measured["faces"]:
-            # Пропорция та же, что у файла: значит, ничего не срезано
-            assert abs(height / width - own_height / own_width) < 0.05
+        for width, height, position in measured["faces"]:
+            # Кружок в строку — квадрат, и это нормально. А вот режется
+            # он по верху: портрет нарисован в полный рост, и квадрат
+            # по центру показывал бы туловище вместо лица
+            assert width == height, (width, height)
+            # Браузер отдаёт «50% 0%» — это и есть верх
+            assert position.split()[1] in ("top", "0%"), position
         assert measured["scroll"] == 0, "и экран вбок не уезжает"
         await browser.close()
 
@@ -13147,22 +15319,15 @@ async def test_the_spot_panel_says_why_the_deed_is_off(server, db):
     говорит словом. Неверная причина хуже, чем никакой: с ней уходят с
     готовым, но ложным ответом.
     """
-    from bot.hire_service import hire, post
     from bot.turf_war import TurfWar
     from bot.webapp.turf import build_war
-    from tests.test_turf import NOW, family, stand
+    from tests.test_turf import NOW, a_guard, family, stand
     from tests.test_police import cop
 
     don, squad, clan = await family(db)
-    boss = await db.get_player(don.user_id)
-    boss.credits = 20_000
-    await db.save_player(boss)
     await db.take_turf("bar", "clan", str(clan.id), NOW - 3 * 24 * 3600)
     await stand(db, [don.user_id], "bar")
-    await hire(db, await db.get_player(don.user_id), "merc_7", now=NOW)
-    mine = (await db.hirelings_of(don.user_id))[0]
-    await post(db, await db.get_player(don.user_id), int(mine["id"]), "bar",
-               now=NOW)
+    await a_guard(db, don.user_id, "bar", level=7, name="Головорез")
 
     officer = await cop(db, 94, "Ragnar", where="bar")
     rival, rivals, _ = await family(
@@ -13297,26 +15462,26 @@ async def test_the_finished_siege_shows_its_outcome_and_its_log(server, db):
         await browser.close()
 
 
-async def test_the_turf_screen_hires_and_posts_the_guard(server, db):
-    """Наём на карте войны: счёт, резерв, прилавок и охрана точки."""
+async def test_the_turf_screen_posts_a_fighter_on_the_spot(server, db):
+    """Охрана точки: кто её держит, кто свободен и кого сюда поставить.
+
+    Прилавка наёмников больше нет: охрану не покупают, на точку ставят
+    своего бойца из школы. Поэтому здесь отряд, а не товар.
+    """
     from bot.game.health import now_ts
-    from bot.hire_service import hire, post
+    from bot.squad_service import post as post_guard
     from bot.webapp.turf import build_war
     from tests.test_robbery import family, stand
+    from tests.test_turf import a_guard
 
     moment = now_ts()
     don, squad, clan = await family(db)
     await stand(db, squad, "bar")
     await db.take_turf("bar", "clan", str(clan.id), moment - 5 * 3600)
+    standing = await a_guard(db, don.user_id, "", level=9, name="Громила")
+    await a_guard(db, don.user_id, "", level=7, name="Резерв")
     boss = await db.get_player(don.user_id)
-    boss.credits = 20_000
-    await db.save_player(boss)
-    boss = await db.get_player(don.user_id)
-    await hire(db, boss, "merc_9", now=moment)
-    await hire(db, await db.get_player(don.user_id), "merc_7", now=moment)
-    mine = await db.hirelings_of(don.user_id)
-    await post(db, await db.get_player(don.user_id), int(mine[0]["id"]),
-               "bar", now=moment)
+    await post_guard(db, boss, standing.user_id, "bar", moment)
     boss = await db.get_player(don.user_id)
     board = await build_war(db, boss, None, moment)
 
@@ -13324,7 +15489,7 @@ async def test_the_turf_screen_hires_and_posts_the_guard(server, db):
         browser, page = await open_war(pw, server, boss, board, images=True)
 
         heads = await page.locator("#turf-body .shelf-head").all_inner_texts()
-        assert "Наёмники" in heads
+        assert "Охрана точки" in heads
 
         # Точка под ногами стоит первой полкой: кто на ней стоит и от
         # кого — это и есть ответ на «ставить ли ещё одного»
@@ -13334,24 +15499,16 @@ async def test_the_turf_screen_hires_and_posts_the_guard(server, db):
         assert "от Дон-1" in said, "видно, чей это человек"
 
         panel = page.locator("#turf-hire")
-        assert "На руках 2 из 5" in await panel.inner_text()
         rows = await panel.locator(".neighbour").all_inner_texts()
         assert len(rows) == 2
-        assert "на точке" in rows[0] and "в резерве" in rows[1]
+        assert "здесь" in rows[0] and "свободен" in rows[1]
+        # Звёздность рядом значков, и в этой строке тоже
+        assert "⭐" in rows[0]
         # Своего второго на ту же точку не ставят, и так и сказано
         assert "уже стоит человек" in await panel.inner_text()
 
-        # Прилавок: три карточки с лицами и ценами
-        cards = panel.locator(".hire-card")
-        assert await cards.count() == 3
-        assert await cards.locator(".hire-face").count() == 3
-        prices = await cards.locator(".btn").all_inner_texts()
-        assert "300" in prices[0] and "1\u00a0200" in prices[2]
-        # И лица едут из папки нанятых, а не откуда попало
-        first = await cards.locator(".hire-face").first.get_attribute("src")
-        assert "/avatars/npc/" in first
-
-        # В резерве лицо тоже стоит, рядом с именем
+        # У стоящего — «снять», у свободного кнопки нет: место занято
+        assert "Снять с точки" in rows[0]
         assert await panel.locator(".neighbour .npc-face").count() == 2
 
         # Строка точки считает выставленных, а не городскую охрану
@@ -13368,25 +15525,22 @@ async def test_the_turf_screen_hires_and_posts_the_guard(server, db):
 
 
 async def test_the_won_spot_offers_the_guard_right_away(server, db):
-    """Взял точку — прилавок охраны под итогом, а не где-то потом.
+    """Взял точку — список охраны под итогом, а не где-то потом.
 
     Итог тут поддельный нарочно: чем кончился настоящий штурм, решает
     бросок, а предмет проверки — что победитель видит, куда ставить
     человека, не выходя с экрана.
     """
     from bot.game.health import now_ts
-    from bot.hire_service import hire
     from bot.webapp.turf import build_war
     from tests.test_robbery import family, stand
+    from tests.test_turf import a_guard
 
     moment = now_ts()
     don, squad, clan = await family(db)
     await stand(db, squad, "bar")
     await db.take_turf("bar", "clan", str(clan.id), moment)
-    boss = await db.get_player(don.user_id)
-    boss.credits = 20_000
-    await db.save_player(boss)
-    await hire(db, await db.get_player(don.user_id), "merc_7", now=moment)
+    await a_guard(db, don.user_id, "", level=7, name="Головорез")
     boss = await db.get_player(don.user_id)
     body = await build_war(db, boss, None, moment)
     body["result"] = {
@@ -13410,10 +15564,10 @@ async def test_the_won_spot_offers_the_guard_right_away(server, db):
 
         shelf = page.locator("#turf-hire")
         assert await shelf.count() == 1
-        assert "Бар за вами" in await shelf.locator(".hire-call").inner_text()
-        assert "из резерва" in await shelf.locator(".hire-call").inner_text()
+        said = await shelf.locator(".hire-call").inner_text()
+        assert "Бар за вами" in said and "без охраны точка не платит" in said
         buttons = await shelf.locator(".neighbour .btn").all_inner_texts()
-        assert buttons == ["Выставить здесь"]
+        assert buttons == ["Поставить здесь"]
         await browser.close()
 
 
@@ -14047,8 +16201,8 @@ async def test_the_club_list_wears_the_marks_of_the_family(server):
         browser, page = await open_page(pw, server, card, club=club)
         await page.wait_for_selector("#hero:not(.hidden)")
         await page.locator("#tab-club").click()
-        # Кнопка внизу открывает справочную, и открывается она сразу на
-        # рейтинге: списку бойцов больше не надо искать свой раздел
+        # Справочная открывается рейтингом, а список бойцов — рядом
+        await pick_desk(page, "players")
         await page.wait_for_selector(".fighter")
 
         mine = page.locator(".fighter", has_text="Растафарайчик")
@@ -14124,14 +16278,21 @@ async def test_the_barman_offers_the_first_quest_and_the_fighter_answers(server)
         )
         # Знакомство идёт перед первым заданием, и ровно один раз
         text = await talk.locator(".talk-text").inner_text()
-        assert "Новое лицо" in text and "клуба" in text
+        # Знакомство и следом предложение: берём слова у самого
+        # бармена, а не переписываем сюда
+        from bot.content.bartender import HELLO, TALKS
+
+        assert text.startswith(HELLO)
+        assert TALKS["ring"].offer in text
         # Награда перечисляется по частям: за бой платят опытом, а
         # доплату за победу обещают отдельно
         prize = await talk.locator(".talk-prize").inner_text()
         assert "+50 опыта" in prize and "+10 💰 за победу" in prize
         # Ответы одни на все двадцать заданий: это служебные кнопки
+        from bot.content.bartender import LATER, TAKE
+
         assert await talk.locator(".talk-replies .btn").all_inner_texts() == [
-            "Беру задание", "Позже"
+            TAKE, LATER
         ]
 
         # «Берусь» уходит на сервер кодом задания
@@ -14173,17 +16334,22 @@ async def test_the_taken_quest_waits_on_the_counter(server):
         assert heads == ["Бармен «Последней капли»", "Сейчас на руках"]
         task = page.locator("#tavern-body .quest")
         assert await task.locator(".quest-mark").inner_text() == "🕓"
+        from bot.game.quests import get_quest
+
         assert await task.locator(".quest-title").inner_text() == (
-            "За что платят звёздами"
+            get_quest("pro").title
         )
 
         # «Подойти к стойке» раскрывает разговор, и бармен напоминает о деле
         await page.locator(".btn", has_text="Подойти к стойке").click()
         await page.wait_for_selector("#tavern-body .talk")
         hint = await page.locator(".talk-text").inner_text()
-        # Сперва «пока не всё», потом чем именно: напоминание без этой
-        # строки читалось бы как новое задание
-        assert "Пока не всё" in hint
+        # Сперва «рано», потом чем именно: напоминание без этой
+        # строки читалось бы как новое задание. Слова берём у самого
+        # бармена, а не переписываем сюда
+        from bot.content.bartender import NOT_YET
+
+        assert hint.startswith(NOT_YET)
         assert "элитном магазине" in hint
         assert await page.locator(".talk-replies .btn").all_inner_texts() == [
             "Отойти"
@@ -14247,9 +16413,13 @@ async def test_the_finished_quest_is_handed_over_at_the_counter(server):
 
         assert await page.locator("#tavern-npc-mark").inner_text() == "✅"
         # Разговор раскрыт сам: бармену есть что сказать
-        assert "дело сделано" in await page.locator(".talk-text").inner_text()
+        from bot.content.bartender import READY
+
+        assert await page.locator(".talk-text").inner_text() == READY
+        from bot.content.bartender import BYE, HAND
+
         assert await page.locator(".talk-replies .btn").all_inner_texts() == [
-            "Сдать задание", "Отойти"
+            HAND, BYE
         ]
         # И в карточке дела стоит отметка «готово — к бармену»
         assert "готово — к бармену" in await page.locator(
@@ -15614,8 +17784,8 @@ async def test_the_court_shows_the_docket_to_the_robe_and_the_ladder_to_all(
 # ---------- школа боевых искусств ----------
 
 
-async def test_the_school_has_two_tabs_and_opens_on_your_tricks(server, db):
-    """Вкладок две: свои приёмы и обучение. Первой стоит своё."""
+async def test_the_school_has_four_tabs_and_opens_on_your_tricks(server, db):
+    """Вкладок три: свои приёмы, обучение и найм. Первой стоит своё."""
     from bot.webapp.dojo import build_dojo
     from tests.test_dojo_school import student
 
@@ -15631,7 +17801,7 @@ async def test_the_school_has_two_tabs_and_opens_on_your_tricks(server, db):
         await page.wait_for_selector("#dojo-body .shelf")
 
         assert await page.locator("#dojo-tabs .chip").all_inner_texts() == [
-            "Ваши приёмы", "Обучение",
+            "Ваши приёмы", "Обучение", "Найм бойцов", "Трансферы",
         ]
         assert await page.locator("#dojo-tabs .chip.on").inner_text() == (
             "Ваши приёмы"
@@ -15973,9 +18143,17 @@ async def test_the_raid_house_keeps_the_raid_button_in_the_header(server):
         assert await page.locator("#club .raid-entry").count() == 0
         assert await page.locator("#bag .screen-head").count() == 0
 
-        # Вернулись в клуб — и кнопка снова в шапке, и снова горит
+        # Кнопка внизу ведёт в справочную, а справочная — не дом:
+        # кнопок дома у неё нет и шапки тоже. Искать рейд над чужим
+        # рейтингом никто не станет, а невидимая кнопка в спрятанной
+        # шапке хуже, чем её отсутствие
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        assert await page.locator("#club .raid-entry").count() == 0
+
+        # Вернулись в казино ногами — и кнопка снова в шапке, и горит
+        await page.evaluate("openRaidHouse('casino')")
+        await page.wait_for_selector("#club-raid:not(.hidden)")
         assert "on" in (
             await page.locator(".raid-entry").get_attribute("class")
         )
@@ -17619,8 +19797,8 @@ async def test_the_carousel_stands_above_the_tables(server, db):
         await browser.close()
 
 
-async def test_the_belt_runs_and_the_roll_costs_two_fifty(server, db):
-    """Лента едет, в рамке только она, ролл стоит 250."""
+async def test_the_belt_runs_and_the_roll_costs_four_hundred(server, db):
+    """Лента едет, в рамке только она, ролл стоит 400."""
     from bot.game.carousel import prizes
 
     card = build_card(make_player("casino"), TOKEN, viewer_id=42)
@@ -17655,7 +19833,7 @@ async def test_the_belt_runs_and_the_roll_costs_two_fifty(server, db):
         assert tall <= 24, f"рамка выше ленты на {tall} точек"
 
         said = await page.locator(".casino-actions").inner_text()
-        assert "Ролл за 250" in said
+        assert "Ролл за 400" in said
         await browser.close()
 
 
@@ -17831,7 +20009,7 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
             belt.children[half].offsetLeft - belt.children[0].offsetLeft;
           const step =
             belt.children[1].offsetLeft - belt.children[0].offsetLeft;
-          const far = wide * CASINO_BELT_ROUNDS;
+          const far = wide * CASINO_BELT_PATH / half;
           // Сколько предметов осталось пройти, когда до остановки
           // остаётся столько-то секунд
           const left = (tail) =>
@@ -17842,14 +20020,366 @@ async def test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end(server, db):
           };
         }""", SPIN_SECONDS)
 
-        # За последние две с половиной секунды — пять-семь предметов
-        assert 5 <= drum["tail25"] <= 7, drum
+        # За последние две с половиной секунды — горсть предметов. Это
+        # и держит путь, заданный предметами, а не копиями товара: пока
+        # он считался копиями, барабан из девятнадцати призов подползал
+        # к метке втрое быстрее барабана из тридцати трёх, и хвост
+        # таял вместе со списком призов
+        assert 5 <= drum["tail25"] <= 8, drum
         # И к концу всё медленнее: последняя секунда — пара предметов
         assert drum["tail15"] < drum["tail25"], drum
         assert drum["tail1"] <= 2, drum
         # А начинается всё рывком: за первую секунду лента сматывает
         # больше двух полных копий товара — в полосу
         assert drum["rush"] > 2, drum
+        await browser.close()
+
+
+async def test_the_sheet_hands_the_notes_back_without_the_clipboard(server):
+    """Заметки забираются с листа, даже когда буфер обмена закрыт.
+
+    Лист — рабочее место владельца: заметки он пишет там, а потом
+    отдаёт их мне текстом. В телеграмном браузере `navigator.clipboard`
+    обычно недоступен, и на отказе лист сваливал весь текст в поле
+    общей записки — то есть затирал написанное там. Теперь на отказе
+    открывается панель «все заметки одним текстом»: выделить и
+    скопировать руками можно всегда, а записка остаётся запиской.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Буфер обмена закрыт, как в мини-аппе
+        await page.evaluate(
+            """() => { navigator.clipboard.writeText =
+                 () => Promise.reject(new Error("нет буфера")); }"""
+        )
+        await page.locator("#general").fill("фон у всего арсенала светлее")
+        await page.locator(".card textarea").first.fill("кадр ближе")
+        await page.wait_for_timeout(700)
+
+        # Счётчик наверху считает заметки, не листая лист
+        assert "2 моих заметок" in await page.locator("#tally").inner_text()
+
+        await page.get_by_role("button", name="Скопировать пометки").click()
+        await page.wait_for_timeout(200)
+        out = await page.locator("#notes-text").input_value()
+        assert "фон у всего арсенала светлее" in out, out
+        assert "кадр ближе" in out, out
+        # И записка осталась запиской, а не копией всего списка
+        assert await page.locator("#general").input_value() == (
+            "фон у всего арсенала светлее"
+        )
+
+        # Та же панель открывается и кнопкой, без отказа буфера
+        await page.locator("#notes-out").evaluate("box => box.hidden = true")
+        await page.get_by_role("button", name="Показать заметки").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator("#notes-out").is_visible()
+        assert "выдели и скопируй" in await page.locator("#general-state").inner_text()
+        await browser.close()
+
+
+async def test_the_sheet_drops_a_tweak_that_is_already_in_the_game(server):
+    """Правка, перенесённая в игру, снимается с листа сама.
+
+    Правки живут в браузере владельца и переживают выкат. Пока их не
+    снимать, лист после переноса показывает «было 2 → стало 10» там,
+    где в каталоге уже стоит 10: владелец открывает свежую страницу и
+    видит на ней свои старые пометки, будто ничего не уехало. Так и
+    вышло после перекладки лестницы.
+
+    Поэтому лист сверяет каждую сохранённую правку с каталогом этого
+    выката: совпала — снимается, не совпала — остаётся ждать переноса.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Две правки: одна уже в игре (бита бьёт 5–9), вторая ещё нет
+        await page.evaluate(
+            """() => localStorage.setItem("arsenal-tweaks", JSON.stringify({
+              bat: { damage_min: 5 },
+              cleaver: { damage_min: 7 },
+            }))"""
+        )
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        said = await page.locator("#tally").inner_text()
+        assert "1 чисел поменяно" in said, said
+        state = await page.locator("#general-state").inner_text()
+        assert "уже в игре" in state, state
+        # Осталась ровно та, что ждёт переноса
+        out = await page.evaluate("() => window.arsenalTweaks()")
+        assert "cleaver" in out and "bat" not in out, out
+        await browser.close()
+
+
+async def test_the_sheet_says_which_counter_a_thing_came_from(server):
+    """Прилавок виден на карточке, и по нему же идёт отбор.
+
+    На листе рядом лежат вещи пяти прилавков: лавка клуба, фанатская
+    полка, кибернетика, награда и форма должности. По числам их не
+    различить — фанатская бита и клубная кувалда одинаково стоят
+    кредиты, — а править их приходится порознь: числа лавки считает
+    стол ступеней, числа всех прочих назначает владелец.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Прилавок написан у каждой вещи, и у клубной тоже
+        club = page.locator(".card", has=page.get_by_text("Бита", exact=True))
+        assert "лавка клуба" in await club.inner_text()
+
+        # Отбор оставляет один прилавок. С базы падает шестнадцать
+        # клинков, — но пять владелец снял с игры, и по умолчанию их
+        # не показывают: отборы складываются, а не спорят
+        await page.select_option("#counter", "добыча: база")
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 11
+        said = await page.locator("#list").inner_text()
+        assert "лавка клуба" not in said, said
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 16
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+
+        await page.select_option("#counter", "добыча: фанаты")
+        await page.wait_for_timeout(150)
+        names = await page.locator(".card .name").all_inner_texts()
+        assert "Фанатский топор" in names, names
+        assert "Бита" not in names, names
+
+        # «Любой прилавок» возвращает весь лист
+        await page.select_option("#counter", "")
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card").count() == 105
+
+        tally = await page.locator("#tally").inner_text()
+        assert "в лавке клуба" in tally, tally
+        await browser.close()
+
+
+async def test_the_sheet_lets_the_owner_change_any_number(server):
+    """Числа правятся на листе, помнят прежние и уезжают списком.
+
+    Лист для сверки стал и местом правки: владелец меняет любое число у
+    любой вещи, лист подсвечивает поменянное и показывает, что стояло в
+    каталоге. На игру это не влияет — правки живут в браузере, и
+    переносят их в код по выгруженному списку.
+
+    Проверяется весь путь: поле меняется, прежнее число видно, правка
+    переживает перезагрузку, счётчик её считает, выгрузка называет поле
+    так, как оно зовётся в каталоге, а сброс всё убирает.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Урон секиры героя: в каталоге 18–27
+        field = page.locator("#edit-set_hero_weapon-damage_min")
+        await field.scroll_into_view_if_needed()
+        assert await field.input_value() == "18"
+        await field.fill("30")
+        await page.wait_for_timeout(700)
+
+        cell = page.locator("#edit-set_hero_weapon-damage_min").locator("..")
+        assert "moved" in (await cell.get_attribute("class") or ""), "правка не видна"
+        assert "было 18" in await cell.inner_text()
+        assert "1 чисел поменяно" in await page.locator("#tally").inner_text()
+
+        # Перезагрузка её не теряет: правки лежат в браузере
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+        assert await page.locator("#edit-set_hero_weapon-damage_min").input_value() == "30"
+
+        # Выгрузка называет поле по-каталожному
+        out = await page.evaluate("() => window.arsenalTweaks()")
+        assert "set_hero_weapon" in out and "damage_min: 18 → 30" in out, out
+
+        # Возврат к прежнему числу правкой не считается
+        await page.locator("#edit-set_hero_weapon-damage_min").fill("18")
+        await page.wait_for_timeout(700)
+        assert "поменяно" not in await page.locator("#tally").inner_text()
+        assert "Правок пока нет" in await page.evaluate("() => window.arsenalTweaks()")
+        await browser.close()
+
+
+async def test_the_sheet_moves_a_thing_to_its_new_level_at_once(server):
+    """Уровень меняется на месте: значок, отбор и порядок идут за полем.
+
+    Настройка уровней тем и живёт: поменял число — и видно, с чем вещь
+    встала рядом. Если бы значок в шапке показывал каталожный уровень, а
+    поле новый, лист врал бы прямо на себе.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Отбор по уровню: тесак стоит на четвёртом (кортик владелец
+        # перенёс на первый, и для этой проверки он больше не годится)
+        await page.select_option("#level", "4")
+        await page.wait_for_timeout(150)
+        shown = await page.locator(".card .name").all_inner_texts()
+        assert "Тесак" in shown, shown
+        assert all("ур." not in one for one in shown)
+
+        # Переносим его на пятый — и он уходит из отбора четвёртого
+        field = page.locator("#edit-cleaver-level_required")
+        await field.fill("5")
+        await field.dispatch_event("change")
+        await page.wait_for_timeout(250)
+        assert "Тесак" not in await page.locator(".card .name").all_inner_texts()
+
+        await page.select_option("#level", "5")
+        await page.wait_for_timeout(150)
+        card = page.locator(".card", has=page.get_by_text("Тесак", exact=True))
+        assert await card.count() == 1
+        assert "5 ур." in await card.inner_text()
+        assert "level_required: 4 → 5" in await page.evaluate(
+            "() => window.arsenalTweaks()"
+        )
+        await browser.close()
+
+
+async def test_the_sheet_changes_whom_a_weapon_is_meant_for(server):
+    """Кому вещь предназначена — тоже правка, галочками по классам.
+
+    Это та же настройка, что и числа: класс у вещи решает, кому её
+    советуют и кого ею одевают, и менять его на листе надо так же
+    просто. Выгрузка называет классы кодами, как в каталоге.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/arsenal")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Бита предложена одному танку
+        tank = page.locator("#whom-bat-tank")
+        await tank.scroll_into_view_if_needed()
+        assert await tank.is_checked()
+        assert not await page.locator("#whom-bat-warrior").is_checked()
+
+        # Добавляем воина — и строка под карточкой говорит об этом сразу
+        await page.locator("#whom-bat-warrior").check()
+        await page.wait_for_timeout(250)
+        card = page.locator(".card", has=page.locator("#whom-bat-tank"))
+        assert "Воин" in await card.locator(".whose").inner_text()
+        out = await page.evaluate("() => window.arsenalTweaks()")
+        assert "for_classes: tank → warrior, tank" in out, out
+
+        # Снятая галочка возвращает всё как было, и правка уходит
+        await page.locator("#whom-bat-warrior").uncheck()
+        await page.wait_for_timeout(250)
+        assert "Правок пока нет" in await page.evaluate("() => window.arsenalTweaks()")
+        await browser.close()
+
+
+async def test_the_ladder_page_draws_the_steps_and_their_holes(server):
+    """Лестница ступеней: стол на двенадцать строк, вещи по ступеням, дыры.
+
+    Страница отвечает на вопрос, которого не видно по сверочному листу:
+    сошлись ли числа со столом и не осталось ли ступени, на которой
+    классу нечего купить. Поэтому проверяется ровно это — стол на месте,
+    вещи стоят на своих ступенях, пустая ступень говорит, что пуста, а
+    дыра по виду называется словами.
+
+    Картинки режем маршрутом, как и всюду: страница обязана стоять и
+    без бакета.
+    """
+    from bot.content.ladder import STEPS
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 1180, "height": 1400})
+        await page.route(IMAGES, lambda route: route.abort())
+        await page.goto(str(server.make_url("/steps")), wait_until="domcontentloaded")
+        await page.wait_for_selector(".card")
+
+        # Стол: строка на ступень, и в строке её числа
+        rows = await page.locator("#board tbody tr").all_inner_texts()
+        assert len(rows) == len(STEPS), rows
+        assert "3.5" in rows[0] and "80" in rows[0], rows[0]
+        assert "наборная" in rows[2], rows[2]
+
+        # Ступени идут по порядку, и у каждой свои числа в шапке
+        heads = await page.locator(".step > header h2").all_inner_texts()
+        # Заголовки набраны прописными в вёрстке: сверяем в нижнем
+        # регистре — проверяется порядок, а не начертание
+        assert heads[0].lower().startswith("ступень 1 ·"), heads[0]
+        assert "вне стола" in heads[-1].lower(), heads[-1]
+        first = await page.locator("#step-1 .numbers").inner_text()
+        assert "3.5" in first and "5.2" in first, first
+
+        # Пустая ступень говорит, что пуста, а дыра зовётся по виду
+        twelfth = await page.locator("#step-12").inner_text()
+        assert "Вещей на ступени нет вовсе" in twelfth, twelfth
+        assert "Дубины и молоты — пусто" in twelfth, twelfth
+        # Снятое с прилавка по умолчанию скрыто, как и на сверочном листе
+        assert await page.locator(".card.gone").count() == 0
+        await page.get_by_role("button", name="Снятые").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator(".card.gone").count() > 0
+
+        # Кнопка оставляет только ступени с дырами — их две, и обе
+        # выше лавки: с первой по десятую владелец дыры закрыл
+        await page.get_by_role("button", name="Только с дырами").click()
+        await page.wait_for_timeout(150)
+        left = await page.locator("#steps .step").count()
+        assert left == 2, left
+        await page.get_by_role("button", name="Только с дырами").click()
+        await page.wait_for_timeout(150)
+        assert await page.locator("#steps .step").count() == len(STEPS)
+
+        # Вещь вне стола несёт причину и расхождение со ступенью
+        shocker = page.locator(
+            "#apart-section .card", has=page.get_by_text("Электрошокер", exact=True)
+        )
+        said = await shocker.inner_text()
+        assert "награда" in said and "от ступени" in said, said
+        assert "far" in (await shocker.get_attribute("class") or ""), said
+
+        # И по ширине телефона страница не разъезжается
+        await page.set_viewport_size({"width": 390, "height": 900})
+        await page.wait_for_timeout(120)
+        slack = await page.evaluate(
+            "() => document.documentElement.scrollWidth - window.innerWidth"
+        )
+        assert slack <= 1, slack
         await browser.close()
 
 
@@ -18014,7 +20544,7 @@ async def test_the_spinning_drum_hides_the_prize(server, db):
         # то минус. Сколько она проходит под конец, считает
         # `test_the_drum_crawls_past_half_a_dozen_prizes_at_the_end`
         assert await page.evaluate("() => !!casinoBeltSpin"), "барабан стоит"
-        assert not await page.get_by_text("Ролл за 250").is_enabled()
+        assert not await page.get_by_text("Ролл за 400").is_enabled()
         await browser.close()
 
 
@@ -18641,6 +21171,211 @@ async def test_the_reward_window_never_doubles_on_redraws(server):
 # ---------- кошельки над рюкзаком ----------
 
 
+@pytest.mark.parametrize(
+    "card_at,pro,premium,said,sign",
+    [
+        (0, False, False, "Счёт в банке", "bank_account"),
+        (1, False, False, "Карта", "card_basic"),
+        (1, True, False, "Карта Pro", "card_pro"),
+        (1, False, True, "Карта Premium", "card_premium"),
+        # Держать обе подписки разом можно, и тогда работает старшая
+        (1, True, True, "Карта Premium", "card_premium"),
+    ],
+)
+async def test_the_bank_wallet_wears_the_face_it_earned(
+    server, card_at, pro, premium, said, sign
+):
+    """Пока карта не выпущена — счёт, после — карта своей ступени.
+
+    Счёт и карта — разные вещи, и подписаны они по-разному нарочно: со
+    счёта в городе не платят, за этим и идут в банк за картой. Плашка,
+    зовущая счёт картой, обещала бы оплату, которой нет.
+    """
+    moment = now_ts()
+    player = make_player()
+    player.credits = 430
+    player.account_balance = 1_200
+    player.account_number = "VB-1"
+    player.card_at = card_at
+    if pro:
+        player.pro_until = moment + 86_400
+    if premium:
+        player.premium_until = moment + 86_400
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, images=True)
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "bag")
+
+        head = page.locator("#wallets .wallet-tile").first.locator(
+            ".wallet-tile-name"
+        )
+        assert await head.inner_text() == said
+
+        # И значок тот, что заказан под это лицо
+        await page.wait_for_selector("#wallets .wallet-tile .wallet-pic")
+        where = await page.locator(
+            "#wallets .wallet-tile .wallet-pic"
+        ).first.get_attribute("src")
+        assert where.endswith("/ui/economy/" + sign + ".webp"), where
+        await browser.close()
+
+
+async def test_the_wallet_plates_hold_their_words_on_a_narrow_phone(server):
+    """На 320 имя кошелька целое, а сумма с монетой не рвётся надвое.
+
+    Значок занимает левую треть плашки, и на узком экране он отъедал у
+    надписей ровно столько, чтобы «Счёт в банке» стало «Счёт в ба…», а
+    кнопка пополнения уехала под сумму.
+    """
+    player = make_player()
+    player.credits = 580
+    player.account_balance = 60
+    player.account_number = "VB-1"
+    player.card_at = 0  # «Счёт в банке» — самое длинное имя кошелька
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(player, TOKEN, viewer_id=player.user_id),
+            images=True,
+        )
+        await page.set_viewport_size({"width": 320, "height": 780})
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "bag")
+        await page.wait_for_selector("#wallets .wallet-tile")
+
+        cut = await page.evaluate(
+            "() => [...document.querySelectorAll('#wallets .wallet-tile-name')]"
+            ".map(o => { const room = document.createRange();"
+            "  room.selectNodeContents(o);"
+            "  return [o.textContent,"
+            "          room.getBoundingClientRect().width, o.clientWidth]; })"
+        )
+        assert len(cut) == 2, cut
+        for name, want, got in cut:
+            assert want <= got + 1, f"«{name}» обрезано: {want} > {got}"
+
+        # Сумма и плюс остаются в одной строке: высота строки суммы не
+        # больше её же кегля с запасом на начертание
+        rows = await page.evaluate(
+            "() => [...document.querySelectorAll('#wallets .wallet-tile-sum')]"
+            ".map(o => o.getBoundingClientRect().height)"
+        )
+        assert max(rows) <= 30, f"сумма разъехалась на две строки: {rows}"
+        await browser.close()
+
+
+async def test_a_wallet_without_its_picture_keeps_its_emoji(server):
+    """Значок не приехал — в плашке остаётся смайл, и деньги читаются.
+
+    Плашка с деньгами обязана работать и тогда, когда до бакета не
+    достучаться: подменяем смайл картинкой только после успешной
+    загрузки, иначе на месте суммы висела бы битая картинка.
+    """
+    player = make_player()
+    player.credits = 430
+    player.account_balance = 1_200
+    player.account_number = "VB-1"
+    player.card_at = 1
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, images=True, broken="**/ui/economy/*.webp"
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "bag")
+        await page.wait_for_selector("#wallets .wallet-tile")
+
+        assert await page.locator("#wallets .wallet-pic").count() == 0
+        signs = await page.locator("#wallets .wallet-sign").all_inner_texts()
+        assert signs == ["💳", "💰"], signs
+        sums = await page.locator("#wallets .wallet-tile-sum span").all_inner_texts()
+        assert [one.replace("\u00a0", " ") for one in sums] == ["1 200 💰", "430 💰"]
+        await browser.close()
+
+
+async def test_the_pay_buttons_fit_the_longest_wallet_on_a_narrow_phone(server):
+    """«Карта Premium» со скидкой влезает в кнопку даже на 320.
+
+    Кнопок оплаты две в ряд, места в каждой вчетверо меньше экрана, и
+    скидка прежде лежала в углу поверх названия: «Карта Premium»
+    читалась как «Карта Prem−20%». Теперь она стоит рядом с суммой —
+    она и есть про цену.
+    """
+    moment = now_ts()
+    player = make_player()
+    player.credits = 580
+    player.account_balance = 1_200
+    player.account_number = "VB-1"
+    player.card_at = 1
+    player.premium_until = moment + 86_400  # самая длинная подпись
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(player, TOKEN, viewer_id=player.user_id),
+            build_shop(player), images=True,
+        )
+        await page.set_viewport_size({"width": 320, "height": 780})
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "shop")
+        await page.wait_for_selector(".wallet")
+
+        cut = await page.evaluate(
+            "() => [...document.querySelectorAll("
+            "  '.wallet-pick-name, .wallet-pick-line')]"
+            ".map(o => { const room = document.createRange();"
+            "  room.selectNodeContents(o);"
+            "  return [o.textContent.trim(),"
+            "          room.getBoundingClientRect().width, o.clientWidth]; })"
+        )
+        for said, want, got in cut:
+            assert want <= got + 1, f"«{said}» обрезано: {want} > {got}"
+
+        # Скидка стоит в строке суммы, а не поверх названия
+        off = page.locator(".wallet-pick-off")
+        assert await off.inner_text() == "−20%"
+        line = await page.locator(".wallet-pick-line").nth(1).bounding_box()
+        mark = await off.bounding_box()
+        assert mark["y"] >= line["y"] - 1, (mark, line)
+        name = await page.locator(".wallet-pick-name").nth(1).bounding_box()
+        assert mark["y"] >= name["y"] + name["height"] - 1, "скидка над названием"
+        await browser.close()
+
+
+async def test_a_bank_account_cannot_pay_for_anything(server):
+    """Со счёта в городе не платят: кнопка показана, но не нажимается.
+
+    Прятать её нельзя — по ней и видно, чего не хватает и зачем идти в
+    банк. Спрятанная кнопка не объясняет ничего.
+    """
+    player = make_player()
+    player.credits = 430
+    player.account_balance = 1_200
+    player.account_number = "VB-1"
+    player.card_at = 0  # счёт открыт, карта не выпущена
+    shop = build_shop(player)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(player, TOKEN, viewer_id=player.user_id), shop
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "shop")
+        await page.wait_for_selector(".wallet")
+
+        bank = page.locator(".wallet-pick").nth(1)
+        assert await bank.locator(".wallet-pick-name").inner_text() == "Счёт в банке"
+        assert "off" in (await bank.get_attribute("class"))
+
+        # Нажали — выбор не поменялся: платить со счёта нельзя
+        await bank.click(force=True)
+        await page.wait_for_timeout(150)
+        assert "on" not in (await bank.get_attribute("class"))
+        await browser.close()
+
+
 async def test_the_wallets_stand_above_the_backpack(server):
     """Счёт и наличные в один ряд над рюкзаком, а не среди показателей.
 
@@ -18659,8 +21394,12 @@ async def test_the_wallets_stand_above_the_backpack(server):
         await page.wait_for_selector("#hero:not(.hidden)")
         await open_screen(page, "bag")
 
-        heads = await page.locator("#wallets .wallet-tile-head").all_inner_texts()
-        assert heads == ["💳 Карта", "💰 Наличные"]
+        # Значок стоит слева во всю высоту плашки, название — справа,
+        # и живут они теперь в разных углах
+        heads = await page.locator("#wallets .wallet-tile-name").all_inner_texts()
+        assert heads == ["Карта", "Наличные"], heads
+        signs = await page.locator("#wallets .wallet-sign").all_inner_texts()
+        assert signs == ["💳", "💰"], signs
         sums = await page.locator("#wallets .wallet-tile-sum span").all_inner_texts()
         assert [one.replace(" ", " ") for one in sums] == [
             "1 200 💰", "430 💰"
@@ -18732,21 +21471,17 @@ async def test_without_an_account_only_the_cash_tile_stands(server):
 def a_fighter_with_tricks():
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
-    card["abilities"] = {
-        "slots": 4,
-        "known": [
-            {"code": "a", "title": "Двойка", "icon": "🥊", "image": "",
-             "cost": 3, "tier": 2, "note": "Два удара подряд в одну зону."},
-            {"code": "b", "title": "Подсечка", "icon": "🦵", "image": "",
-             "cost": 4, "tier": 4, "note": "Сбивает соперника с ног."},
-            {"code": "c", "title": "Захват", "icon": "🤼", "image": "",
-             "cost": 5, "tier": 6, "note": "Держит соперника ход."},
-            {"code": "d", "title": "Контратака", "icon": "↩️", "image": "",
-             "cost": 6, "tier": 8, "note": "Отвечает на пропущенный удар."},
-        ],
-        "choice": None,
-        "next_tier": 12,
-    }
+    card["abilities"] = abilities_state(
+        {"code": "a", "title": "Двойка", "icon": "🥊", "image": "",
+         "cost": 3, "tier": 2, "note": "Два удара подряд в одну зону."},
+        {"code": "b", "title": "Подсечка", "icon": "🦵", "image": "",
+         "cost": 4, "tier": 4, "note": "Сбивает соперника с ног."},
+        {"code": "c", "title": "Захват", "icon": "🤼", "image": "",
+         "cost": 5, "tier": 6, "note": "Держит соперника ход."},
+        {"code": "d", "title": "Контратака", "icon": "↩️", "image": "",
+         "cost": 6, "tier": 8, "note": "Отвечает на пропущенный удар."},
+        next_tier=12, ladder=(2, 4, 6, 8),
+    )
     return card
 
 
@@ -18784,21 +21519,17 @@ def a_fighter_with_long_tricks():
     """
     player = make_player()
     card = build_card(player, TOKEN, viewer_id=player.user_id)
-    card["abilities"] = {
-        "slots": 4,
-        "known": [
-            {"code": "a", "title": "Сокрушительный удар", "icon": "👊",
-             "image": "", "cost": 3, "tier": 2, "note": "Бьёт."},
-            {"code": "b", "title": "Критический удар", "icon": "👊",
-             "image": "", "cost": 4, "tier": 4, "note": "Бьёт."},
-            {"code": "c", "title": "Восстановление", "icon": "💚",
-             "image": "", "cost": 5, "tier": 6, "note": "Лечит."},
-            {"code": "d", "title": "Воля к победе", "icon": "🔥",
-             "image": "", "cost": 6, "tier": 8, "note": "Держит."},
-        ],
-        "choice": None,
-        "next_tier": 12,
-    }
+    card["abilities"] = abilities_state(
+        {"code": "a", "title": "Сокрушительный удар", "icon": "👊",
+         "image": "", "cost": 3, "tier": 2, "note": "Бьёт."},
+        {"code": "b", "title": "Критический удар", "icon": "👊",
+         "image": "", "cost": 4, "tier": 4, "note": "Бьёт."},
+        {"code": "c", "title": "Восстановление", "icon": "💚",
+         "image": "", "cost": 5, "tier": 6, "note": "Лечит."},
+        {"code": "d", "title": "Воля к победе", "icon": "🔥",
+         "image": "", "cost": 6, "tier": 8, "note": "Держит."},
+        next_tier=12, ladder=(2, 4, 6, 8),
+    )
     return card
 
 
@@ -18994,11 +21725,12 @@ async def open_desk(pw, server, section="players", **kwargs):
     )
     await page.wait_for_selector("#hero:not(.hidden)")
     await page.locator("#tab-club").click()
-    await page.wait_for_selector("#club-players:not(.hidden)")
-    if section != "players":
-        await page.locator(f"#club-sections .chip").get_by_text(
-            {"ladder": "Рейтинг недели", "stats": "Статистика игрока"}[section],
-            exact=True,
+    # Открывается справочная на рейтинге недели, что бы ни просили
+    # дальше: остальное — переключением
+    await page.wait_for_selector("#club-ladder:not(.hidden)")
+    if section != "ladder":
+        await page.locator("#club-sections .chip").get_by_text(
+            DESK_TABS[section], exact=True
         ).click()
         await page.wait_for_selector(f"#club-{section}:not(.hidden)")
     return browser, page
@@ -19050,7 +21782,8 @@ async def test_choosing_a_level_asks_the_server_from_the_first_page(server):
         browser, page = await open_page(pw, server, card)
         await page.route("**/api/club*", give)
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        await pick_desk(page, "players")
         await page.wait_for_function("clubData !== null")
 
         await page.select_option("#club-level", "7")
@@ -19210,11 +21943,9 @@ async def test_a_broken_weekly_rating_offers_to_try_again(server):
     async with async_playwright() as pw:
         browser, page = await open_page(pw, server, card)
         await page.route("**/api/ladder*", give)
+        # Справочная открывается рейтингом — первый же запрос и
+        # срывается, переключать для этого ничего не нужно
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
-        await page.locator("#club-sections .chip").get_by_text(
-            "Рейтинг недели", exact=True
-        ).click()
         await page.wait_for_selector("#ladder-oops:not(.hidden)")
 
         assert "не открылся" in await page.locator("#ladder-oops-note").inner_text()
@@ -19330,9 +22061,10 @@ async def test_the_weekly_rating_turns_pages_of_fifty(server):
         browser, page = await open_page(pw, server, card)
         await page.route("**/api/ladder*", give)
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        await pick_desk(page, "players")
         await page.locator("#club-sections .chip").get_by_text(
-            "Рейтинг недели", exact=True
+            DESK_TABS["ladder"], exact=True
         ).click()
         await page.wait_for_function("ladderData !== null")
 
@@ -19373,15 +22105,14 @@ async def test_reopening_the_tab_asks_the_server_again(server):
         browser, page = await open_page(pw, server, card)
         await page.route("**/api/ladder*", give)
         await page.locator("#tab-club").click()
-        await page.wait_for_selector("#club-players:not(.hidden)")
-        chips = page.locator("#club-sections .chip")
-        await chips.get_by_text("Рейтинг недели", exact=True).click()
+        # Справочная открывается рейтингом: первый запрос уходит сам
         await page.wait_for_function("ladderData !== null")
         assert len(asked) == 1
+        chips = page.locator("#club-sections .chip")
 
-        await chips.get_by_text("Список игроков", exact=True).click()
+        await chips.get_by_text(DESK_TABS["players"], exact=True).click()
         await page.wait_for_selector("#club-players:not(.hidden)")
-        await chips.get_by_text("Рейтинг недели", exact=True).click()
+        await chips.get_by_text(DESK_TABS["ladder"], exact=True).click()
         await page.wait_for_function("ladderData && ladderData.mine.fights === 2")
         assert len(asked) == 2
         await browser.close()
@@ -19418,7 +22149,9 @@ async def test_the_barman_sends_a_short_fighter_to_grow(server):
         await page.locator(".btn", has_text="Подойти к стойке").click()
         await page.wait_for_selector("#tavern-body .talk")
         said = await page.locator(".talk-text").inner_text()
-        assert "Достигни уровня 2" in said
+        from bot.content.bartender import grow_up
+
+        assert said == grow_up(2)
         await browser.close()
 
 
@@ -19466,4 +22199,1803 @@ async def test_opening_a_move_card_tells_the_server(server, db):
         assert len(seen) == 1, seen
         assert seen[0]["catalog"] == "dojo"
         assert seen[0]["code"], "код приёма не доехал"
+        await browser.close()
+
+
+# ---------- сцена кулачного боя ----------
+
+
+def ring_with_scene(mode="fist"):
+    """Ринг, у бойцов которого есть папка образов — значит, будет сцена.
+
+    В `ring_with_duel` её нарочно нет: там проверяют табло, и включать
+    им сцену значило бы переписать два десятка чужих проверок. Здесь
+    поле есть, и панель показывает сцену.
+    """
+    fights = ring_with_duel()
+    fights["duel"]["mode"] = {"code": mode, "title": "бой", "emoji": "🥊"}
+    lines = ("warrior", "assassin")
+    for fighter, line in zip(fights["duel"]["fighters"], lines):
+        fighter["class_code"] = line
+        fighter["art_line"] = line
+    return fights
+
+
+async def open_scene(pw, server, fights, atlases=True):
+    """Ринг со сценой. Атласы подменяем: до бакета из тестов не дотянуться."""
+    asked: list[str] = []
+
+    browser, page = await open_page(
+        pw, server, build_card(make_player(), TOKEN, viewer_id=42), fights=fights
+    )
+
+    async def serve(route):
+        asked.append(route.request.url)
+        if atlases:
+            await route.fulfill(status=200, content_type="image/png", body=PIXEL)
+        else:
+            # Так выглядит непришедшая картинка: сцена обязана отдать
+            # панель назад, а не остаться пустым прямоугольником
+            await route.abort()
+
+    await page.route("**/combat/**", serve)
+    await page.wait_for_selector("#hero:not(.hidden)")
+    await page.evaluate("openClub()")
+    await page.wait_for_selector("#club:not(.hidden)")
+    await page.wait_for_function("() => fightsData !== null")
+    return browser, page, asked
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_fist_duel_is_shown_as_a_scene_with_a_preloader(server):
+    """Кулачный бой идёт сценой, и перед ней человек видит прогресс."""
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, ring_with_scene())
+
+        await page.wait_for_selector(".fight-scene canvas.fight-canvas")
+        # Прелоадер есть и уходит сам, когда критический путь приехал
+        await page.wait_for_selector(".fight-veil")
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        # Табло уступило место сцене, а не встало рядом
+        assert await page.locator(".fight-board").count() == 0
+        # Полотно размечено по фону, а не нулевое
+        size = await page.evaluate(
+            "() => { const c = document.querySelector('.fight-canvas');"
+            " return [c.width, c.height]; }"
+        )
+        assert size[0] > 0 and size[1] > 0, size
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_scene_takes_only_the_two_fighters_graphics(server):
+    """Грузятся образы участников и фон — не все четыре класса."""
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, ring_with_scene())
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        base = await page.evaluate("() => document.body.dataset.combat")
+        assert base, "страница не знает, откуда брать графику"
+        for url in asked:
+            assert url.startswith(base), f"адрес не от базы: {url}"
+        # Образы бойцов этого боя — да, остальных классов — нет
+        assert any("/warrior/" in url for url in asked), asked
+        assert any("/assassin/" in url for url in asked), asked
+        for stranger in ("/trickster/", "/tank/"):
+            assert not any(stranger in url for url in asked), stranger
+        assert any("background" in url for url in asked), asked
+        # Увороты догружаются после открытия сцены, а не до
+        assert any("dodge" in url for url in asked), asked
+
+        # Каждый адрес подписан отпечатком своего манифеста. Атласы
+        # лежат в бакете по неизменным путям и уже дважды менялись на
+        # месте: без подписи вебвью отдаёт старую картинку, а разбирают
+        # её по новым координатам — боец едет кусками
+        for url in asked:
+            assert re.search(r"\.webp\?v=\w+$", url), f"без подписи: {url}"
+        marks = {re.search(r"v=(\w+)$", url).group(1) for url in asked}
+        assert len(marks) >= 3, (
+            f"у фона и у каждого бойца своя подпись, а не одна на всех: {marks}"
+        )
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_board_comes_back_when_the_graphics_do_not(server):
+    """Не приехала графика — человек видит табло, а не пустую сцену."""
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(
+            pw, server, ring_with_scene(), atlases=False
+        )
+        await page.wait_for_selector(".fight-board", timeout=10000)
+
+        board = await page.locator(".fight-board").inner_text()
+        assert "Растафарайчик" in board and "Марла" in board
+        assert await page.locator(".fight-canvas").count() == 0
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_other_weapons_keep_the_board_until_they_are_drawn(server):
+    """Сцена пока только для кулаков: у ножа и биты своих атласов нет."""
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(
+            pw, server, ring_with_scene(mode="knife")
+        )
+        await page.wait_for_selector(".fight-board")
+
+        assert await page.locator(".fight-canvas").count() == 0
+        assert not asked, f"графику боя качать было незачем: {asked}"
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_very_first_exchange_is_played_and_not_swallowed(server):
+    """Первый удар боя — живой, и показать его обязаны.
+
+    Сцена открывается по гонгу, когда журнал ещё пуст, и первый размен
+    приходит уже ПОСЛЕ неё. Пока «сколько уже случилось» считалось при
+    первом же ходе с событиями, этот ход и попадал в «уже случившееся»:
+    его досматривали мгновенно, и первый удар боя не был виден никогда.
+    """
+    opening = ring_with_scene()
+    opening["duel"]["log"] = []  # гонг прозвучал, бить ещё не успели
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, opening)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+        assert await page.evaluate("() => fightShow.skip") == 0, (
+            "до первого удара досматривать нечего"
+        )
+
+        # Первый размен приезжает обычным опросом
+        first = ring_with_scene()
+        await page.route("**/api/fights*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(first)
+        ))
+        await page.evaluate("() => loadFights()")
+        await page.wait_for_timeout(200)
+
+        assert not await page.evaluate("() => fightShow.stage.done()"), (
+            "размену есть что показать, а не доиграно мгновенно"
+        )
+        # И здоровье ещё не снято: удар впереди, а не позади
+        before = first["duel"]["fighters"][1]["hp"]
+        assert await page.evaluate("() => fightShow.stage.hp('right')") == before
+
+        # А когда размен доиграет — снято, и ровно по серверу
+        await page.wait_for_function(
+            "() => fightShow.stage.done()", timeout=10000
+        )
+        told = first["duel"]["log"][-1]["hp_after"]
+        rival = str(first["duel"]["fighters"][1]["user_id"])
+        assert await page.evaluate("() => fightShow.stage.hp('right')") == (
+            told[rival]
+        )
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_answering_blow_does_not_land_before_it_is_shown(server):
+    """Урон от ответного удара не выскакивает вперёд своей анимации.
+
+    В ходу два удара: первый бьёт, второй отвечает. Опрос приносит
+    здоровье ПОСЛЕ всего хода, с обоими ударами сразу. Пока сверка с
+    опросом шла раньше подкладывания хода, раскадровке в тот миг было
+    нечего доигрывать — она число принимала, и урон от ответа появлялся
+    до того, как тот начался, а потом показывался второй раз, уже
+    своей анимацией.
+    """
+    opening = ring_with_scene()
+    opening["duel"]["log"] = []
+    # До размена оба целы
+    opening["duel"]["fighters"][0]["hp"] = 100
+    opening["duel"]["fighters"][1]["hp"] = 95
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, opening)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        after = ring_with_scene()  # тот же ход: 42 бьёт, 43 отвечает критом
+        await page.route("**/api/fights*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(after)
+        ))
+        await page.evaluate("() => loadFights()")
+        await page.wait_for_timeout(200)
+
+        # Ответ ещё впереди: здоровье бьющего не тронуто
+        assert await page.evaluate("() => fightShow.stage.hp('left')") == 100, (
+            "урон от ответа показан раньше самого ответа"
+        )
+        # И числа над ним нет — иначе оно же всплывёт второй раз
+        assert await page.evaluate("() => fightShow.stage.damage('left')") is None
+
+        await page.wait_for_function(
+            "() => fightShow.stage.done()", timeout=10000
+        )
+        told = after["duel"]["log"][-1]["hp_after"]
+        mine = str(after["duel"]["fighters"][0]["user_id"])
+        assert await page.evaluate("() => fightShow.stage.hp('left')") == (
+            told[mine]
+        ), "а когда ответ доиграл — снято, и по серверу"
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_healing_lifts_the_bar_in_the_scene(server):
+    """Лечение случается мимо ударов — и сцена обязана его показать.
+
+    Игрок жмёт приём на трёх очках здоровья. Удара при этом нет, и
+    сцена, считающая полосу только по разменам, не двинула бы её вовсе:
+    ровно это и случилось в бою. Здоровье из опроса — источник истины.
+    """
+    fights = ring_with_scene()
+    fights["duel"]["fighters"][0]["hp"] = 3
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, fights)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+        # Ждём, пока раскадровка доиграет разменом из журнала: до этого
+        # она числам опроса верить не должна
+        await page.wait_for_function(
+            "() => fightShow && fightShow.stage && fightShow.stage.done()",
+            timeout=10000,
+        )
+
+        before = await page.evaluate("() => fightShow.stage.hp('left')")
+
+        # Лечение приходит обычным опросом, как в игре: сервер отдаёт
+        # уже подлатанного бойца. Зовём sync не мы, а сама карточка —
+        # иначе проверка доказывала бы только то, что метод существует
+        healed = ring_with_scene()
+        healed["duel"]["fighters"][0]["hp"] = before + 22
+        await page.route("**/api/fights*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(healed)
+        ))
+        await page.evaluate("() => loadFights()")
+        await page.wait_for_timeout(300)
+
+        after = await page.evaluate("() => fightShow.stage.hp('left')")
+        shown = await page.evaluate("() => fightShow.stage.damage('left')")
+
+        assert after == before + 22, (before, after)
+        assert shown and shown["healing"], shown
+        assert shown["damage"] == 22, shown
+
+        await browser.close()
+
+
+# ---------- стенд сцены боя ----------
+
+
+async def open_bench(pw, srv):
+    """Стенд в браузере с подменёнными атласами."""
+    browser = await pw.chromium.launch(
+        executable_path=CHROMIUM, args=["--no-proxy-server"]
+    )
+    page = await browser.new_page(viewport={"width": 430, "height": 1000})
+    broke = []
+    page.on("pageerror", lambda error: broke.append(str(error)))
+    asked = []
+
+    async def serve(route):
+        asked.append(route.request.url)
+        await route.fulfill(status=200, content_type="image/png", body=PIXEL)
+
+    await page.route("**/combat/**", serve)
+    await page.add_init_script(
+        "window.Telegram = { WebApp: { initData: " + repr(make_init_data())
+        + ", ready() {}, expand() {}, colorScheme: 'dark',"
+        " onEvent() {} } };"
+    )
+    await page.goto(f"{srv.make_url('/scene')}")
+    await page.wait_for_function(
+        "() => document.querySelectorAll('#left-class option').length >= 4",
+        timeout=10000,
+    )
+    return browser, page, asked, broke
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_every_ready_made_exchange_plays(server):
+    """Готовые размены — для тех, кто движка не знает.
+
+    Тестировщику не обязательно понимать, что у движка семь исходов и
+    пять зон: он жмёт «Контрудар» и смотрит, похоже ли это на
+    контрудар. Значит каждая кнопка обязана доиграть до конца, а не
+    только заполнить форму.
+    """
+    async with async_playwright() as pw:
+        browser, page, asked, broke = await open_bench(pw, server)
+
+        names = await page.locator("#ready .bench-ready").all_inner_texts()
+        assert len(names) >= 8, names
+        for want in ("Удар", "Крит", "Блок", "Уворот", "Контрудар", "Нокаут"):
+            assert want in names, (want, names)
+
+        for name in names:
+            # Сбрасываем раскадровку сами: иначе ожидание срабатывает на
+            # предыдущем сценарии, который ещё стоит, и проверка
+            # поздравляет себя с чужой работой
+            await page.evaluate("() => { bench.stage = null; }")
+            await page.click(f"#ready .bench-ready:text-is('{name}')")
+            await page.wait_for_function(
+                "() => bench.stage && bench.stage.length() > 0", timeout=10000
+            )
+            length = await page.evaluate("() => bench.stage.length()")
+            assert length > 0, name
+            # Форма показывает, из чего собран размен: кнопка не
+            # чёрный ящик
+            rows = await page.locator(".bench-strike").count()
+            assert rows >= 1, name
+
+        assert not broke, broke
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_knockout_scenario_puts_a_fighter_down(server):
+    """«Нокаут» обязан валить: иначе кнопка врёт своим названием."""
+    async with async_playwright() as pw:
+        browser, page, asked, broke = await open_bench(pw, server)
+        await page.evaluate("() => { bench.stage = null; }")
+        await page.click("#ready .bench-ready:text-is('Нокаут')")
+        await page.wait_for_function(
+            "() => bench.stage && bench.stage.over()", timeout=10000
+        )
+        poses = await page.evaluate(
+            """() => {
+              const seen = new Set();
+              for (let ms = 0; ms < bench.stage.length() + 500; ms += 20) {
+                bench.stage.at(ms);
+                seen.add(bench.stage.look('right', 6).row);
+              }
+              return [...seen];
+            }"""
+        )
+        assert "ko" in poses, poses
+        assert await page.evaluate("() => bench.stage.hp('right')") == 0
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_bench_plays_a_staged_exchange(server):
+    """Стенд гоняет настоящий конвейер, а не свою копию сцены.
+
+    Ход приходит от сервера, собранный движком; разбирает его тот же
+    адаптер, рисует та же раскадровка. Поэтому увиденное на стенде —
+    это ровно то, что увидит игрок, и ради этого стенд и заводился.
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            executable_path=CHROMIUM, args=["--no-proxy-server"]
+        )
+        page = await browser.new_page(viewport={"width": 420, "height": 900})
+        said = []
+        page.on("pageerror", lambda error: said.append(str(error)))
+
+        asked = []
+
+        async def serve(route):
+            asked.append(route.request.url)
+            await route.fulfill(
+                status=200, content_type="image/png", body=PIXEL
+            )
+
+        await page.route("**/combat/**", serve)
+        # Настоящая подпись: стенд ходит на сервер той же дверью, что
+        # и карточка, и без неё его отказ был бы честным
+        signed = make_init_data()
+        await page.add_init_script(
+            'window.Telegram = { WebApp: { initData: ' + repr(signed)
+            + ', ready() {}, expand() {},'
+            ' HapticFeedback: { impactOccurred() {} } } };'
+        )
+        await page.goto(f"{server.make_url('/scene')}")
+
+        # Справочники приехали от движка, а не выписаны в странице
+        await page.wait_for_function(
+            "() => document.querySelectorAll('#left-class option').length >= 4",
+            timeout=10000,
+        )
+        # Ручной сбор свёрнут: он нужен не всем, и развёрнутым занимал
+        # бы экран целиком, пряча сцену
+        assert not await page.locator(".bench-hand").get_attribute("open")
+        await page.click(".bench-hand > summary")
+
+        zones = await page.locator(".bench-strike").first.locator(
+            ".bench-zone option"
+        ).count()
+        assert zones == 5, zones
+
+        # Задаём размен: слева бьют в голову, справа уходят в уворот
+        rows = page.locator(".bench-strike")
+        # Исход выбираем первым: у «не бил» зоны нет вовсе, и поле
+        # заперто — порядок тут не придирка, а правило формы
+        # Уворачивается защищающийся, поэтому «справа уходит» задаётся
+        # ударом слева с исходом «уворот»
+        await rows.nth(0).locator(".bench-outcome").select_option("hit")
+        await rows.nth(0).locator(".bench-who").select_option("left")
+        await rows.nth(0).locator(".bench-zone").select_option("head")
+        await rows.nth(1).locator(".bench-outcome").select_option("dodge")
+        await rows.nth(1).locator(".bench-who").select_option("left")
+        await rows.nth(1).locator(".bench-zone").select_option("belly")
+
+        await page.click("#play")
+        await page.wait_for_selector(".fight-veil.gone", timeout=15000)
+        await page.wait_for_function(
+            "() => bench.stage && bench.stage.length() > 0", timeout=10000
+        )
+
+        # Графика поехала, и адреса подписаны отпечатком манифеста
+        assert asked, "атласы не запрашивались"
+        assert all(re.search(r"\.webp\?v=\w+$", url) for url in asked), asked
+
+        # Уворот доехал до раскадровки. Ищем позу по всей ленте, а не
+        # в наугад взятый миг: когда именно она выпадет — дело таймингов
+        # манифеста, и зашивать их в проверку значит сторожить не то
+        poses = await page.evaluate(
+            """() => {
+              const seen = new Set();
+              for (let ms = 0; ms < bench.stage.length() + 500; ms += 20) {
+                bench.stage.at(ms);
+                seen.add(bench.stage.look('right', 6).set);
+              }
+              return [...seen];
+            }"""
+        )
+        assert "dodge" in poses, poses
+        # И удар по нему тоже отыгран
+        assert "hit" in poses, poses
+
+        # И судья сказал про ЭТОТ ход, а не отделался заглушкой:
+        # в строках должны быть имена бойцов стенда
+        lines = await page.locator(".bench-line").all_inner_texts()
+        assert lines, "строк судьи нет вовсе"
+        assert not any("промолчал" in text for text in lines), lines
+        assert any("Слева" in text or "Справа" in text for text in lines), lines
+
+        assert not said, said
+        await browser.close()
+
+
+# ---------- редизайн: нижняя панель и справочная ----------
+
+
+async def open_desk_at(pw, server, width, **kwargs):
+    """Справочная на заданной ширине экрана.
+
+    Ширину меняем после открытия: общий `open_page` ставит своё окно,
+    а заводить рядом второй способ поднимать страницу значит иметь две
+    немного разные страницы и однажды проверять не ту.
+    """
+    browser, page = await open_page(
+        pw, server, build_card(make_player(), TOKEN, viewer_id=42), **kwargs
+    )
+    await page.set_viewport_size({"width": width, "height": 780})
+    await page.wait_for_selector("#hero:not(.hidden)")
+    await page.locator("#tab-club").click()
+    await page.wait_for_selector("#club-ladder:not(.hidden)")
+    return browser, page
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_bottom_bar_keeps_its_tabs_and_marks_the_open_one(server):
+    """Панель осталась собой: те же вкладки, тот же порядок.
+
+    Редизайн был про вид, и проверка следит именно за этим: переименуй
+    кто-нибудь вкладку или переставь местами — переходы в приложении
+    перестанут вести туда, куда вели.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        ids = await page.evaluate(
+            "() => [...document.querySelectorAll('#bar .bar-tab')].map(o => o.id)"
+        )
+        assert ids == ["tab-club", "tab-map", "tab-bag", "tab-hero"], ids
+        labels = await page.locator("#bar .bar-label").all_inner_texts()
+        assert labels == ["Клуб", "Карта", "Инвентарь", "Персонаж"], labels
+
+        # Открытая вкладка помечена не только подсветкой: диктор её не
+        # видит, и ему нужно слово
+        assert await page.locator("#tab-hero").get_attribute("aria-current") == "page"
+        assert await page.locator("#tab-club").get_attribute("aria-current") is None
+        await page.locator("#tab-club").click()
+        assert await page.locator("#tab-club").get_attribute("aria-current") == "page"
+        assert await page.locator("#tab-hero").get_attribute("aria-current") is None
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_every_tab_is_big_enough_for_a_finger(server):
+    """Сорок четыре на сорок четыре — и нажимается вся ячейка."""
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        for tab in ("club", "map", "bag", "hero"):
+            box = await page.locator("#tab-" + tab).bounding_box()
+            assert box["height"] >= 44, (tab, box)
+            assert box["width"] >= 44, (tab, box)
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_bar_never_covers_the_last_line_of_a_screen(server):
+    """Нижний отступ страницы не меньше настоящей высоты панели.
+
+    Высоту меряет сам код и кладёт в `--bar-h`: подобранное руками
+    число однажды разойдётся с панелью — подпись станет крупнее, —
+    и последняя строка списка уедет под неё.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        high = await page.evaluate(
+            "() => document.getElementById('bar').getBoundingClientRect().height"
+        )
+        under = await page.evaluate(
+            "() => parseFloat(getComputedStyle(document.body).paddingBottom)"
+        )
+        assert high > 0, "панель не показалась"
+        assert under >= high, f"панель {high} накроет контент: отступ {under}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 375, 430])
+async def test_the_desk_fits_the_narrowest_phone(server, width):
+    """Три вкладки в одну строку, без переноса и бокового скролла."""
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, width, ladder=ladder_state(), club=a_rating()
+        )
+        chips = page.locator("#club-sections .chip")
+        assert await chips.count() == 3
+
+        # Одна строка: верхние края всех трёх совпадают
+        tops = []
+        for number in range(3):
+            box = await chips.nth(number).bounding_box()
+            tops.append(round(box["y"]))
+        assert len(set(tops)) == 1, f"вкладки перенеслись: {tops}"
+
+        # И вся страница не шире экрана
+        wide = await page.evaluate(
+            "() => document.documentElement.scrollWidth"
+        )
+        assert wide <= width, f"боковой скролл: {wide} при {width}"
+
+        # Названия целые: «Рейтинг нед…» — это не уместившаяся вкладка,
+        # а обрезанная. Многоточие прячет разницу между «влезло» и
+        # «не влезло», и на глаз в прогоне её не видно
+        cut = await page.evaluate(
+            "() => [...document.querySelectorAll('#club-sections .chip')]"
+            ".map(o => [o.textContent, o.scrollWidth, o.clientWidth])"
+        )
+        for name, want, got in cut:
+            assert want <= got + 1, f"«{name}» обрезано при {width}: {want} > {got}"
+        await browser.close()
+
+
+# Насколько надпись отличается от того, что под ней: отношение
+# яркостей по WCAG. Считаем в браузере, потому что фон у выбранного
+# раздела свой не всегда — прозрачную плашку видно насквозь, и
+# настоящая подложка лежит выше по дереву
+DESK_INK = """
+() => {
+  function rgb(text) { return text.match(/[\\d.]+/g).map(Number).slice(0, 3); }
+  function lum(colour) {
+    const parts = colour.map(v => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+  }
+  function behind(node) {
+    for (let box = node; box; box = box.parentElement) {
+      const back = getComputedStyle(box).backgroundColor;
+      const parts = back.match(/[\\d.]+/g);
+      if (parts && (parts.length < 4 || Number(parts[3]) > 0.5)) return rgb(back);
+    }
+    return [255, 255, 255];
+  }
+  const chip = document.querySelector(SELECTOR);
+  const ink = lum(rgb(getComputedStyle(chip).color));
+  const back = lum(behind(chip));
+  const hi = Math.max(ink, back);
+  const lo = Math.min(ink, back);
+  return (hi + 0.05) / (lo + 0.05);
+}
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dark", [False, True])
+async def test_the_open_section_stays_readable_in_both_themes(server, dark):
+    """Выбранный раздел читается и на тёмной теме, и на светлой.
+
+    Выбранная вкладка красится отдельно от остальных пузырей, и
+    общий `.chip.on` подсовывает ей белый текст под свою заливку.
+    Заливку дорожка у него забирает — и на светлой теме надпись
+    становится белой на белом: раздел открыт, а подписи не видно.
+    Порог 4.5 — требование WCAG к обычному тексту.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42),
+            ladder=ladder_state(), club=a_rating(),
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        if dark:
+            await page.evaluate("() => document.body.classList.add('dark')")
+        await page.locator("#tab-club").click()
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        тема = "тёмная" if dark else "светлая"
+        for section in ("ladder", "players", "stats"):
+            if section != "ladder":
+                await pick_desk(page, section)
+            ratio = await page.evaluate(
+                DESK_INK.replace("SELECTOR", "'#club-sections .chip.on'")
+            )
+            assert ratio >= 4.5, f"{тема}, {section}: контраст {ratio:.2f}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 375, 430])
+async def test_the_bottom_bar_fits_every_phone(server, width):
+    """Четыре вкладки в строку, подписи целые, значки не обрезаны."""
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.set_viewport_size({"width": width, "height": 780})
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        tops = []
+        for tab in ("club", "map", "bag", "hero"):
+            box = await page.locator("#tab-" + tab).bounding_box()
+            tops.append(round(box["y"]))
+        assert len(set(tops)) == 1, f"панель перенеслась при {width}: {tops}"
+
+        # Подпись целиком и в одну строку. Меряем двумя способами
+        # сразу: подписи стоят `nowrap` с многоточием, и не влезшая
+        # ложится не второй строкой, а обрезком с «…» — ширина это
+        # ловит, а число строк ловит перенос, если `nowrap` однажды
+        # снимут
+        rows = await page.evaluate(
+            "() => [...document.querySelectorAll('#bar .bar-label')].map(o => {"
+            "  const cut = document.createRange();"
+            "  cut.selectNodeContents(o);"
+            "  return [o.textContent, cut.getClientRects().length,"
+            "          o.scrollWidth, o.clientWidth];"
+            "})"
+        )
+        for name, lines, want, got in rows:
+            assert lines == 1, f"«{name}» в две строки при {width}"
+            assert want <= got + 1, f"«{name}» обрезана при {width}: {want} > {got}"
+
+        # Значок виден целиком: своего размера и внутри своей ячейки
+        for tab in ("club", "map", "bag", "hero"):
+            cell = await page.locator("#tab-" + tab).bounding_box()
+            sign = await page.locator(f"#tab-{tab} .bar-icon").bounding_box()
+            assert sign["width"] >= 20 and sign["height"] >= 20, (tab, sign)
+            assert sign["x"] >= cell["x"] - 0.5, (tab, sign, cell)
+            assert sign["x"] + sign["width"] <= cell["x"] + cell["width"] + 0.5
+
+        wide = await page.evaluate("() => document.documentElement.scrollWidth")
+        assert wide <= width, f"боковой скролл: {wide} при {width}"
+        await browser.close()
+
+
+FOUR_RANKS = (
+    ladder_rank(1, a_rated(43, "Марла", 7, 1480), fights=14),
+    ladder_rank(2, a_rated(44, "Тайлер", 5, 1390), fights=13),
+    ladder_rank(3, a_rated(45, "Боб", 6, 1320), fights=12),
+    ladder_rank(4, a_rated(46, "Анджела", 4, 1270), fights=11),
+)
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_top_three_wear_their_medals(server):
+    """Призёрам — нарисованная медаль вместо номера, четвёртому номер.
+
+    Медаль встаёт НА место цифры, а не рядом с ней: колонка места одна
+    на весь список, и значок сбоку развалил бы столбец имён ровно на
+    тройке, которую смотрят первой. Первая медаль крупнее второй и
+    третьей, а эти две — одного размера.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 375, images=True,
+            ladder=ladder_state(*FOUR_RANKS), club=a_rating(),
+        )
+        await page.wait_for_selector(".ladder-row .rank-pic")
+        pics = page.locator(".ladder-row .rank-pic")
+        assert await pics.count() == 3, "медаль досталась кому-то четвёртому"
+
+        # Четвёртое место — по-прежнему номер
+        fourth = page.locator(".ladder-row .fighter-place").nth(3)
+        assert (await fourth.inner_text()).strip() == "4"
+        assert await fourth.locator("img").count() == 0
+
+        # Медали декоративны: место уже сказано рамкой и порядком строк,
+        # и второй раз диктору его читать незачем
+        assert await pics.first.get_attribute("alt") == ""
+
+        # И берутся они из бакета, а не из статики приложения: адрес
+        # приходит в разметке, и подменённый пиксель в тестах скрыл бы
+        # подмену самого адреса
+        from bot.game.art import REDESIGN
+
+        where = await pics.first.get_attribute("src")
+        assert where == REDESIGN + "/rank_1.webp", where
+
+        sizes = []
+        for number in range(3):
+            box = await pics.nth(number).bounding_box()
+            sizes.append(round(box["width"]))
+        assert sizes[0] > sizes[1], f"первое место не крупнее: {sizes}"
+        assert sizes[1] == sizes[2], f"второе и третье разного размера: {sizes}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_medal_never_eats_the_name_it_belongs_to(server):
+    """На самом узком экране медаль ужимается, а имя остаётся именем.
+
+    Макетный размер медали — под полноразмерный телефон. На трёхстах
+    двадцати тот же размер съедал строку призёра до первой буквы с
+    многоточием, и рейтинг переставал отвечать на свой единственный
+    вопрос: кто там наверху.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 320, images=True,
+            ladder=ladder_state(*FOUR_RANKS), club=a_rating(),
+        )
+        await page.wait_for_selector(".ladder-row .rank-pic")
+        room = await page.locator(
+            ".ladder-row .fighter-name"
+        ).first.bounding_box()
+        assert room["width"] >= 40, f"имени призёра осталось {room['width']}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_rating_without_medals_still_counts_from_one(server):
+    """Медали не приехали — в строках обычные номера, и всё работает.
+
+    Запасной вариант тут не эмодзи, а именно номер: медаль заменяет
+    его собой, и если заменить нечем, список обязан остаться списком с
+    местами, а строка — открывать карточку.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 375, images=True, broken="**/ui/redesign/*/rank_*.webp",
+            ladder=ladder_state(*FOUR_RANKS), club=a_rating(),
+        )
+        await page.wait_for_selector(".ladder-row")
+        places = await page.locator(".ladder-row .fighter-place").all_inner_texts()
+        assert [one.strip() for one in places] == ["1", "2", "3", "4"], places
+        assert await page.locator(".ladder-row .rank-pic").count() == 0
+
+        # Колонка места не разъехалась: без картинок она у всех одна
+        wide = []
+        for number in range(4):
+            box = await page.locator(
+                ".ladder-row .fighter-place"
+            ).nth(number).bounding_box()
+            wide.append(round(box["width"]))
+        assert len(set(wide)) == 1, f"колонка места разъехалась: {wide}"
+
+        await page.locator(".ladder-row").first.click()
+        await page.wait_for_selector(".sheet-doll")
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_desk_keeps_nothing_above_its_menu(server):
+    """Над меню справочной только подложка — ни шапки, ни заголовка.
+
+    Заголовок на подложке был бы вторым: логотип нарисован в самой
+    картинке. А в здании клуба всё наоборот — там шапка нужна, в ней
+    живёт кнопка на карту, и её редизайн справочной не трогает.
+    """
+    async with async_playwright() as pw:
+        # Список игроков непустой нарочно: счётчик «N бойцов» живёт в
+        # шапке, и с пустым списком шапка сама по себе нулевой высоты —
+        # спрятана она или нет, со стороны не видно
+        browser, page = await open_desk_at(
+            pw, server, 375, images=True,
+            ladder=ladder_state(*FOUR_RANKS),
+            club=a_rating(a_rated(43, "Марла", 7, 1480)),
+        )
+        head = page.locator("#club-head")
+        assert await head.evaluate("o => o.classList.contains('hidden')")
+        assert await head.is_hidden()
+        assert await page.locator("#club-title").is_hidden()
+        await page.wait_for_selector("#club-top:not(.hidden)")
+
+        # Подложка лежит над меню, а не под ним
+        top = await page.locator("#club-top").bounding_box()
+        menu = await page.locator("#club-sections").bounding_box()
+        assert top["y"] + top["height"] <= menu["y"] + 1, (top, menu)
+
+        # В здании клуба шапка и заголовок на месте, подложки нет
+        await page.evaluate("openClub()")
+        await page.wait_for_selector("#club-fights:not(.hidden)")
+        assert await page.locator("#club-head").is_visible()
+        assert await page.locator("#club-title").is_visible()
+        assert await page.locator("#club-top").is_hidden()
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_desk_without_its_backdrop_opens_all_the_same(server):
+    """Подложка не приехала — над меню просто ничего, и это рабочий вид."""
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 375, images=True,
+            broken="**/ui/redesign/*/club_header.webp",
+            ladder=ladder_state(*FOUR_RANKS), club=a_rating(),
+        )
+        assert await page.locator("#club-top").is_hidden(), "пустая рамка над меню"
+        assert await page.locator(".ladder-row").count() == 4
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_four_icons_in_the_repository_really_draw(server):
+    """Четыре файла из статики открываются браузером и встают в панель.
+
+    Эмодзи остаётся запасным значком, и в этом его беда: положи кто
+    угодно битый или пустой webp — панель молча вернётся к эмодзи, и
+    прогон останется зелёным. Поэтому здесь картинки берутся не
+    пикселем-подменой, а настоящие, из репозитория, и у каждой
+    спрашивается её собственная ширина: у незагрузившейся она ноль.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42),
+            real="**/static/nav/*.webp",
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        for tab in ("club", "map", "bag", "hero"):
+            # Пять секунд, а не тридцать по умолчанию: файл лежит на
+            # этой же машине, и ждать его полминуты незачем — а
+            # сломанный файл иначе держит прогон на пустом месте
+            try:
+                await page.wait_for_selector(
+                    f"#tab-{tab} .bar-icon img.bar-pic", timeout=5000
+                )
+            except Exception:
+                raise AssertionError(f"значок «{tab}» не открылся браузером")
+            size = await page.locator(f"#tab-{tab} .bar-pic").evaluate(
+                "o => [o.naturalWidth, o.naturalHeight]"
+            )
+            assert size[0] > 0 and size[1] > 0, (tab, size)
+            # Квадрат: `contain` не обрежет, но вытянутый значок рядом с
+            # тремя квадратными виден сразу
+            assert size[0] == size[1], (tab, size)
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_missing_icon_leaves_its_tab_working(server):
+    """Пропавший значок не ломает вкладку: на его месте остаётся смайл.
+
+    Значки лежат в статике, но сеть бывает медленной, а файл —
+    недоложенным. Вкладка от этого не должна ни опустеть, ни перестать
+    нажиматься: смайл в разметке и есть запасной значок, картинка
+    заменяет его только после того, как действительно загрузилась.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42),
+            images=True, broken="**/static/nav/bag.webp",
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        # Соседям картинка досталась — значит, подмена вообще работает
+        for tab in ("club", "map", "hero"):
+            await page.wait_for_selector(f"#tab-{tab} .bar-icon img.bar-pic")
+
+        slot = page.locator("#tab-bag .bar-icon")
+        assert await slot.locator("img").count() == 0, "картинки нет, а она есть"
+        assert (await slot.inner_text()).strip() == "🎒"
+
+        # И вкладка по-прежнему открывает инвентарь
+        await page.locator("#tab-bag").click()
+        await page.wait_for_selector("#bag:not(.hidden)")
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dark", [False, True])
+async def test_the_open_section_of_the_character_stays_readable(server, dark):
+    """Разделы персонажа — тот же переключатель, и та же ловушка.
+
+    Дорожка забирает у выбранной кнопки заливку, а белый цвет текста
+    от прежней заливки остаётся: на светлой теме надпись становится
+    белой на белом. Ровно это уже случилось в справочной, и здесь
+    переключатель сделан по её образцу — значит, и проверяется так же.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        if dark:
+            await page.evaluate("() => document.body.classList.add('dark')")
+        ratio = await page.evaluate(
+            DESK_INK.replace("SELECTOR", "'#hero-tabs .hero-act.on'")
+        )
+        assert ratio >= 4.5, f"{'тёмная' if dark else 'светлая'}: {ratio:.2f}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_character_sections_stay_two_by_two(server):
+    """Четыре раздела — два этажа по две, как и было.
+
+    «Характеристики» в четверть телефона не влезают и обрезаются
+    многоточием, поэтому четыре в ряд не ставятся. Переключатель
+    сменил вид, расположение осталось прежним.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    # Четвёртая кнопка — «Награды», и она есть только тогда, когда есть
+    # что показать в календаре: без него разделов три, и складывать
+    # нечего
+    card["daily"] = daily_state(days=2, waiting=False, fresh=False)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.set_viewport_size({"width": 375, "height": 780})
+        await page.wait_for_selector("#hero-tabs .hero-act")
+        acts = page.locator("#hero-tabs .hero-act")
+        assert await acts.count() == 4, await acts.all_inner_texts()
+
+        tops = []
+        for number in range(4):
+            box = await acts.nth(number).bounding_box()
+            tops.append(round(box["y"]))
+        assert len(set(tops)) == 2, f"этажей не два: {tops}"
+        assert tops[0] == tops[1] and tops[2] == tops[3], tops
+
+        # И ни одно слово не обрублено
+        cut = await page.evaluate(
+            "() => [...document.querySelectorAll('#hero-tabs .hero-act-text')]"
+            ".map(o => [o.textContent, o.scrollWidth, o.clientWidth])"
+        )
+        for name, want, got in cut:
+            assert want <= got + 1, f"«{name}» обрезано: {want} > {got}"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_experience_bar_runs_in_the_cold_colours(server):
+    """Шкала опыта залита холодным, а не оранжевым.
+
+    Цвет тут не украшение: голубым с фиолетовым в апе горит всё, что
+    значит «это твоё, это сейчас» — открытая вкладка панели, выбранный
+    раздел. Оранжевая шкала посреди этого читалась как чужая.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42)
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await page.evaluate("() => document.body.classList.add('dark')")
+        # Заливку ждём «прикреплённой», а не видимой: на нулевом опыте
+        # её ширина ноль, и видимой она не станет никогда
+        await page.wait_for_selector(".xp-fill", state="attached")
+
+        paint = await page.locator(".xp-fill").evaluate(
+            "o => getComputedStyle(o).backgroundImage"
+        )
+        stops = re.findall(r"rgb\((\d+), (\d+), (\d+)\)", paint)
+        assert len(stops) >= 2, paint
+        for red, green, blue in stops:
+            red, green, blue = int(red), int(green), int(blue)
+            assert blue - red >= 40, f"не холодный: rgb({red}, {green}, {blue})"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_desk_opens_on_the_weekly_rating(server):
+    """Рейтинг недели первым и открывается сразу."""
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 375, ladder=ladder_state(), club=a_rating()
+        )
+        names = await page.locator("#club-sections .chip").all_inner_texts()
+        assert names == [
+            DESK_TABS["ladder"], DESK_TABS["players"], DESK_TABS["stats"]
+        ], names
+        assert await page.locator("#club-ladder").is_visible()
+        assert await page.locator("#club-players").is_hidden()
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_whole_row_opens_the_fighter_card(server):
+    """Строка целиком — кнопка, и отдельного значка в ней нет.
+
+    Две цели на одной строке заставляли целиться, а на телефоне это
+    проигрышная игра.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_desk_at(
+            pw, server, 375,
+            ladder=ladder_state(
+                ladder_rank(1, a_rated(43, "Марла", 7, 1400), fights=14),
+                ladder_rank(2, a_rated(42, "Тайлер", 4, 1100), fights=10),
+            ),
+            club=a_rating(),
+        )
+        await page.wait_for_selector("#ladder-list .fighter")
+        row = page.locator("#ladder-list .fighter").first
+        assert await row.evaluate("one => one.tagName") == "BUTTON"
+        assert await row.locator(".fighter-info").count() == 0
+        said = await row.get_attribute("aria-label")
+        assert said and "Карточка бойца" in said, said
+
+        await row.click()
+        await page.wait_for_selector(".sheet-doll")
+        await browser.close()
+
+
+# ---------- заявка Тренера на ринге ----------
+
+
+def trainer_call(open_now: bool = True) -> dict:
+    """Ринг, на котором висит одна заявка — от Тренера."""
+    ring = json.loads(json.dumps(EMPTY_RING))
+    ring["training"] = [
+        {
+            "id": -1,
+            "npc": True,
+            "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            "mine": False,
+            "personal": False,
+            "in_app": True,
+            "open": open_now,
+            "note": (
+                "Твой учитель, который поможет набраться опыта."
+                if open_now
+                else "Твой учитель сейчас занят. Загляни позже."
+            ),
+            "challenger": {
+                "user_id": -1, "name": "Тренер", "level": 5,
+                "emoji": "🥋", "fclass": "Воин",
+            },
+        }
+    ]
+    return ring
+
+
+FIGHTER_FACE = "https://example.invalid/npc_recruits/npc_male_07.png"
+
+
+def a_fighter_card() -> dict:
+    """Карточка бойца отряда так, как её отдаёт сервер хозяину."""
+    npc = make_player()
+    npc.user_id = -101
+    npc.nickname = "Громила"
+    npc.class_code = "tank"
+    card = build_card(npc, TOKEN, viewer_id=-101)
+    card["avatar"] = dict(
+        card["avatar"], url=FIGHTER_FACE, look="", look_title="Танк", photo=False
+    )
+    card.update(
+        {"squad": True, "stars": 2, "face": FIGHTER_FACE, "state": "free",
+         "state_text": "Свободен", "in_party": False}
+    )
+    return card
+
+
+def spar_call(npc_id: int = -101) -> dict:
+    """Ринг, на котором зовёт драться свой боец, а не живой игрок."""
+    ring = json.loads(json.dumps(EMPTY_RING))
+    ring["training"] = [
+        {
+            "id": -npc_id,
+            "npc": True,
+            "spar": npc_id,
+            "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            "mine": False,
+            "personal": False,
+            "in_app": True,
+            "open": True,
+            "note": "Твой боец. Опыт идёт обоим.",
+            "mirror": False,
+            "challenger": {
+                "user_id": npc_id, "name": "Громила", "level": 4,
+                "emoji": "🛡", "fclass": "Танк",
+            },
+        }
+    ]
+    return ring
+
+
+async def test_the_club_opens_your_fighter_like_the_squad_does(server):
+    """Значок ℹ️ в клубе открывает ту же всплывашку, что раздел «Отряд».
+
+    Своего бойца зовут на ринг из клуба, а смотрят в отряде — и
+    смотреть он должен одинаково: то же лицо в рамке, те же звёзды, то
+    же место службы. Прежде в клубе в рамке стоял классовый аватар, и
+    купленный боец оказывался в ней другим человеком.
+    """
+    fighter = a_fighter_card()
+
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, spar_call())
+
+        async def card_of(route):
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(fighter),
+            )
+
+        await page.route("**/api/card*", card_of)
+        # Лицу нужен ответ: иначе картинка падает, и рамка честно
+        # показывает значок вместо неё — проверять было бы нечего
+        await page.route(IMAGES, lambda route: route.fulfill(
+            status=200, content_type="image/png", body=PIXEL
+        ))
+        await page.locator("#training-body .fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
+
+        # Лицо в рамке — то, с которым бойца наняли
+        assert await page.locator(".sheet-doll .avatar img").get_attribute(
+            "src"
+        ) == FIGHTER_FACE
+        # Подпись как в отряде: звёзды у имени, место службы под ним
+        assert "⭐⭐" in await page.locator("#sheet-title").inner_text()
+        assert "Свободен" in await page.locator("#sheet-note").inner_text()
+        await browser.close()
+
+
+def fighter_gear_state(worn: bool = False) -> dict:
+    """Вещи бойца так, как их отдаёт сервер: три полки на одном экране."""
+    from bot.webapp.card import item_payload
+
+    npc = make_player()
+    npc.user_id = -101
+    npc.level = 9
+    # Статы под биту: она просит выносливость, и без них кнопка
+    # «Надеть» погасла бы — проверка была бы ни о чём
+    npc.endurance = 20
+    bat = OwnedItem(item=CATALOGUE["bat"], id=7, slot=Slot.WEAPON if worn else None)
+    npc.gear = [bat] if worn else []
+    owner = make_player()
+    mine = OwnedItem(item=CATALOGUE["bat"], id=7, slot=None)
+    return {
+        "npc": -101,
+        "name": "Громила",
+        "level": 9,
+        "stars": 2,
+        "face": FIGHTER_FACE,
+        "state": "free",
+        "state_text": "Свободен",
+        "worn": [item_payload(npc, bat)] if worn else [],
+        "bag": [],
+        "mine": [] if worn else [item_payload(npc, mine)],
+        "at": 0,
+    }
+
+
+async def drawn(page):
+    """Снять вещь с бойца: полка хозяина снова с вещью, кнопки при ней."""
+    await page.get_by_role("button", name="Снять").click()
+    await page.wait_for_selector("#sheet-list .thing-buttons >> text=Надеть на бойца")
+
+
+async def test_the_fighter_gear_window_dresses_him_from_the_owners_bag(server):
+    """Кнопка «Инвентарь» у бойца: три полки, и вещь надевается с хозяйской.
+
+    До этого экрана отдать бойцу оружие было нечем вовсе: `api/equip`
+    работает только со своим персонажем, и вещи бойца появлялись лишь
+    при увольнении. Теперь у карточки бойца своя кнопка, а на экране
+    три полки — что на нём, что при нём и что можно выдать из своего.
+
+    Требования во всех трёх полках считаются по бойцу: хозяину важно
+    одно — наденет ли это он.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    asked: list[dict] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=squad_state(1)
+        )
+
+        async def squad_of(route):
+            # Этот же маршрут отвечает и на GET списка отряда: без
+            # поля действия это он, и список надо отдать как есть,
+            # иначе вкладка останется пустой
+            raw = route.request.post_data
+            body = json.loads(raw) if raw else {}
+            if raw:
+                asked.append(body)
+            action = body.get("action")
+            if not raw:
+                answer = squad_state(1)
+            elif action == "open":
+                answer = {"fighter": a_fighter_card()}
+            elif action in ("gear", "wear", "strip", "hand", "take_back"):
+                answer = {"gear": fighter_gear_state(worn=action == "wear")}
+            else:  # pragma: no cover - прочие действия тут не жмут
+                answer = {"rows": [], "limit": 6, "note": ""}
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/squad", squad_of)
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+        await page.locator(".squad-row").first.click()
+        await page.wait_for_selector(".sheet-actions")
+
+        await page.get_by_role("button", name="Инвентарь бойца").click()
+        await page.wait_for_selector("#sheet-list .thing")
+
+        # Три полки названы, и пустые — тоже: иначе непонятно, куда
+        # уехала снятая вещь
+        said = await page.locator("#sheet-list").inner_text()
+        assert "На бойце" in said and "Твой рюкзак" in said, said
+        assert "Боец пока ни во что не одет" in said, said
+        assert "Вещи · Громила [9]" in await page.locator("#sheet-title").inner_text()
+
+        # Кнопок столько, сколько у вещи рук: бита берётся в любую, и
+        # вторая рука бойца должна быть достижима с экрана. Прежде
+        # кнопка была одна и слота не передавала — вторая рука не
+        # открывалась вовсе
+        assert await page.get_by_role("button", name="Во вторую руку").count() == 1
+        await page.get_by_role("button", name="Во вторую руку").click()
+        await page.wait_for_selector("#sheet-list .thing-buttons >> text=Снять")
+        sent = [one for one in asked if one.get("action") == "wear"]
+        assert sent and sent[0]["npc"] == -101 and sent[0]["item_id"] == 7
+        assert sent[0]["slot"] == "offhand", sent[0]
+
+        # И первой рукой — тем же экраном, своей кнопкой
+        await drawn(page)
+        await page.get_by_role("button", name="Надеть на бойца").click()
+        await page.wait_for_selector("#sheet-list .thing-buttons >> text=Снять")
+        sent = [one for one in asked if one.get("action") == "wear"]
+        assert sent[-1]["slot"] == "weapon", sent[-1]
+        said = await page.locator("#sheet-list").inner_text()
+        assert "В твоём рюкзаке нечего выдать" in said, said
+        await browser.close()
+
+
+async def test_the_fighters_bar_says_nothing_about_upgrades(server):
+    """В шкале бойца нет ни засечек апгрейдов, ни счёта «0 / 3».
+
+    Апгрейд — это очко, которое игрок вкладывает сам. У бойца такой
+    руки нет: характеристики ему считает уровень, и очков в запасе у
+    него не бывает. Засечки обещали бы то, чего не будет, а подпись
+    гнала бы хозяина к апгрейду, которого нет.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, spar_call())
+
+        async def card_of(route):
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(a_fighter_card()),
+            )
+
+        await page.route("**/api/card*", card_of)
+        await page.locator("#training-body .fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
+
+        bar = page.locator(".sheet-hero .xp")
+        assert await bar.locator(".xp-mark-up").count() == 0
+        # Знак самого уровня на месте: уровни боец берёт
+        assert await bar.locator(".xp-mark-level").count() == 1
+        assert "АПГРЕЙД" not in await bar.locator(".xp-head").inner_text()
+        assert "До следующего уровня" in await bar.locator(".xp-next").inner_text()
+        await browser.close()
+
+
+async def test_the_trainer_stands_in_the_ring_list_and_takes_the_fight(server):
+    """Заявка Тренера читается как чужой вызов, а кнопка ведёт на урок."""
+    sent = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, trainer_call())
+
+        body = await page.locator("#training-body").inner_text()
+        assert "Тренер [5]" in body, body
+        assert "кулачный бой" in body
+        # Подпись про учителя, а не про занятость: Тренер свободен
+        assert "учитель" in await page.locator(".fight-note").inner_text()
+
+        async def catch(route):
+            sent.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(ring_with_duel()),
+            )
+
+        await page.route("**/api/fight", catch)
+        await page.get_by_role("button", name="Принять вызов").click()
+        await page.wait_for_selector(".fight-round")
+
+        assert sent == [{"action": "lesson"}], sent
+        await browser.close()
+
+
+async def test_a_busy_trainer_keeps_his_row_with_the_button_dead(server):
+    """Занят — строка на месте, под ней причина, кнопка не нажимается."""
+    async with async_playwright() as pw:
+        browser, page = await open_training(
+            pw, server, trainer_call(open_now=False)
+        )
+
+        body = await page.locator("#training-body").inner_text()
+        assert "Тренер [5]" in body, body
+        assert "занят" in await page.locator(".fight-note").inner_text()
+        assert await page.get_by_role("button", name="Принять вызов").is_disabled()
+        await browser.close()
+
+
+async def test_the_work_button_hangs_on_the_view_of_the_house(server):
+    """Кнопка работы стоит поверх вида изнутри, в правом верхнем углу.
+
+    Это кнопка про сам дом, а не про экран, и место ей на картинке дома.
+    «Рейд» при этом остаётся под картинкой, в шапке: два дела одного
+    дома не должны слипаться в один угол.
+    """
+    me = make_player("fight_club")
+    card = build_card(me, TOKEN, viewer_id=42)
+    assert card["place"]["interior"], "у клуба нет вида изнутри — проверять нечего"
+    card["work"] = {"here": True, "on_shift": False, "code": "fight_host"}
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, images=True, ladder=ladder_state(), club=a_rating(),
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        # Сперва справочная: вида изнутри там нет, и кнопки тоже
+        await page.locator("#tab-club").click()
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        assert await page.locator("#club-interior").is_hidden()
+        assert await page.locator("#club .work-entry").count() == 0
+
+        # Теперь здание: картинка появляется — и кнопка переезжает на неё.
+        # Это разные отрисовки, и порядок их не гарантирован: кнопку
+        # рисует вкладка, а картинку — карточка дома
+        await page.evaluate("openClub()")
+        await page.wait_for_selector("#club-fights:not(.hidden)")
+        await page.wait_for_selector("#club-interior:not(.hidden)")
+
+        entry = page.locator("#club-interior .work-entry")
+        assert await entry.count() == 1, "кнопки на виде изнутри нет"
+        assert await entry.inner_text() == "💼 Работа"
+        # В шапке её больше нет: место одно, а не два
+        assert await page.locator("#club .screen-head .work-entry").count() == 0
+
+        # Угол именно правый верхний, и кнопка лежит внутри картинки
+        box = await entry.bounding_box()
+        art = await page.locator("#club-interior").bounding_box()
+        assert box["y"] < art["y"] + art["height"] / 2, "кнопка уехала вниз"
+        assert box["x"] > art["x"] + art["width"] / 2, "кнопка уехала влево"
+        assert box["y"] >= art["y"] and box["x"] + box["width"] <= (
+            art["x"] + art["width"] + 1
+        ), "кнопка вылезла за картинку"
+
+        # И нажимается она так же, как в шапке
+        await entry.click()
+        await page.wait_for_selector("#work:not(.hidden)")
+        await browser.close()
+
+
+async def test_without_a_view_the_work_button_returns_to_the_header(server):
+    """Дом без картинки — кнопка в шапке: висеть ей больше негде."""
+    player = make_player("strength_gym")
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    card["place"]["interior"] = ""
+    card["work"] = {"here": True, "on_shift": False, "code": "trainer"}
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), gym=gym_state(),
+        )
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "gym")
+        await page.wait_for_selector("#gym:not(.hidden)")
+
+        assert await page.locator("#gym-interior").is_hidden()
+        head = page.locator("#gym .screen-head")
+        assert await head.locator(".work-entry").count() == 1
+        await browser.close()
+
+
+async def test_the_info_button_opens_the_rival_before_the_fight(server):
+    """ℹ️ стоит в строке вызова и открывает карточку того, кто зовёт.
+
+    Уровень в строке не говорит ни об уроне, ни об уворот: перед боем
+    надо знать, против кого выходишь. Кнопка та же, что в списке
+    игроков, и ведёт туда же.
+    """
+    ring = json.loads(json.dumps(EMPTY_RING))
+    ring["challenges"] = [
+        {
+            "id": 7,
+            "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            "mine": False,
+            "personal": False,
+            "in_app": True,
+            "challenger": {
+                "user_id": 43, "name": "Марла", "level": 7,
+                "emoji": "🗡", "fclass": "Ассасин",
+            },
+        }
+    ]
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, ring)
+
+        line = page.locator(".fight-card .fight-line")
+        assert "Марла [7]" in await line.inner_text()
+        info = line.locator(".fighter-info")
+        assert await info.count() == 1
+
+        await info.click()
+        await page.wait_for_selector(".sheet-doll")
+        assert "Марла [7]" in await page.locator("#sheet-title").inner_text()
+        # Кнопка «Принять вызов» при этом не нажалась: бой не начался
+        assert await page.locator(".fight-round").count() == 0
+        await browser.close()
+
+
+async def test_a_waiting_challenge_stands_above_the_ring_form(server):
+    """Чужой вызов — над формой выхода на ринг, а не под ней.
+
+    Принять готовый бой быстрее, чем собрать свой, и то, что уже ждёт,
+    не должно лежать под формой, до которой ещё докрутить.
+    """
+    ring = json.loads(json.dumps(EMPTY_RING))
+    ring["challenges"] = [
+        {
+            "id": 7,
+            "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            "mine": False,
+            "personal": False,
+            "in_app": True,
+            "challenger": {
+                "user_id": 43, "name": "Марла", "level": 7,
+                "emoji": "🗡", "fclass": "Ассасин",
+            },
+        }
+    ]
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, ring)
+
+        call = await page.locator("#fights-body .fight-card").bounding_box()
+        form = await page.locator("#fights-body .fight-open").bounding_box()
+        assert call["y"] + call["height"] <= form["y"] + 1, (call, form)
+        await browser.close()
+
+
+async def test_the_board_opens_both_sides_of_the_fight(server):
+    """На табло боя ℹ️ стоит у обоих: и у соперника, и у себя.
+
+    Своя карточка лежит и на вкладке бойца, но уходить с табло посреди
+    боя, чтобы посмотреть, чем ты закрываешься, — не дело.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, ring_with_duel())
+        await page.wait_for_selector(".fight-board")
+
+        sides = page.locator(".fight-side")
+        assert await sides.count() == 2
+        assert await page.locator(".fight-side .fighter-info").count() == 2
+
+        mine = page.locator(".fight-side.you")
+        assert await mine.locator(".fighter-info").count() == 1
+        await page.locator(".fight-side:not(.you) .fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
+        assert "Марла" in await page.locator("#sheet-title").inner_text()
+        await browser.close()
+
+
+async def test_the_standoff_lets_you_read_the_rival_before_the_gong(server):
+    """Вызов принят, гонга ещё нет — карточку соперника можно открыть."""
+    waiting = ring_with_duel()
+    waiting["duel"]["started"] = False
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, waiting)
+        await page.wait_for_selector(".fight-standoff")
+
+        assert await page.locator(".fight-side .fighter-info").count() == 2
+        await page.locator(".fight-side:not(.you) .fighter-info").click()
+        await page.wait_for_selector(".sheet-doll")
+        assert "Марла" in await page.locator("#sheet-title").inner_text()
+        await browser.close()
+
+
+async def test_the_info_sign_stands_right_after_the_level(server):
+    """Значок ℹ️ стоит сразу за уровнем, а не в конце строки.
+
+    Строка читается одной мыслью: кто, какого уровня, вот его карточка.
+    Режим боя — про бой, а не про того, кто зовёт, и между ником и его
+    карточкой ему не место.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, trainer_call())
+
+        line = await page.locator(".fight-card .fight-line").inner_text()
+
+        assert "Тренер [5]" in line, line
+        assert line.index("[5]") < line.index("ℹ️") < line.index("кулачный"), line
+        await browser.close()
+
+
+async def test_the_sign_in_the_house_holds_on_to_the_name(server, db):
+    """В доме значок держится имени, а служба уходит к правому краю.
+
+    Строка дома шире имени, и значок, поставленный в середину, читался
+    бы как отдельный орган управления, а не как продолжение имени.
+    """
+    from bot.robbery_service import RobberyService
+    from bot.webapp.crowd import build_crowd
+    from tests.test_robbery import NOW, make_player as a_man
+
+    me = a_man(42, "Тайлер", where="bar")
+    me.seen_at = NOW
+    await db.save_player(me)
+    one = a_man(50, "Прохожий", where="bar")
+    one.seen_at = NOW
+    await db.save_player(one)
+
+    service = RobberyService(db)
+    try:
+        board = await build_crowd(db, me, service, NOW)
+    finally:
+        await service.close()
+
+    async with async_playwright() as pw:
+        browser, page = await open_crowd(pw, server, me, board)
+
+        row = page.locator("#crowd .neighbour").first
+        name = await row.locator(".neighbour-name").bounding_box()
+        sign = await row.locator(".fighter-info").bounding_box()
+        head = await row.locator(".neighbour-head").bounding_box()
+
+        gap = sign["x"] - (name["x"] + name["width"])
+        assert 0 <= gap <= 12, gap
+        # И до правого края строки значку далеко: он не уехал в конец
+        assert head["x"] + head["width"] - (sign["x"] + sign["width"]) > 40
+        await browser.close()
+
+
+async def test_the_trainers_row_says_who_he_is(server):
+    """У заявки Тренера есть подпись о нём и та же кнопка ℹ️."""
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, trainer_call())
+
+        note = await page.locator(".fight-note").inner_text()
+        assert note == "Твой учитель, который поможет набраться опыта.", note
+        assert await page.locator(".fight-line .fighter-info").count() == 1
+        await browser.close()
+
+
+async def test_the_verdict_closes_the_feed_and_does_not_open_it(server):
+    """Последними в ленте стоят строка о выбывшем и победа.
+
+    Лента идёт по порядку боя, и порядок в ней один на всю длину: и
+    размены от старого к новому, и строки внутри размена. Прежде
+    размены шли от нового к старому, а строки внутри размена в прямом
+    порядке, и лента читалась то вниз, то вверх.
+    """
+    over = ring_with_duel()
+    over["duel"]["finished"] = True
+    over["duel"]["log"][0]["lines"] += [
+        "💀 Для Марла бой закончен",
+        "🏆 Победа за Растафарайчик",
+    ]
+    over["duel"]["summary"] = [
+        "🏆 Победа: Растафарайчик (Воин)",
+        "",
+        "📊 Итоги",
+        "💀 Растафарайчик: Нанесено урона 133, получено +114 опыта",
+    ]
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, over)
+        await page.wait_for_selector(".fight-log")
+
+        said = await page.locator(".fight-log .log-line").all_inner_texts()
+        # Лента идёт по порядку боя — и между разменами, и внутри
+        # размена: сперва удары, под ними для кого бой кончился, и
+        # самой последней победа
+        assert said[-2] == "💀 Для Марла бой закончен", said
+        assert said[-1] == "🏆 Победа за Растафарайчик", said
+        assert "вкладывается кулаком" in said[0], said  # первый удар боя
+
+        # А на самом итоге их нет: там приговор и что унесли
+        card = await page.locator(".fight-finish").inner_text()
+        assert "Победа: Растафарайчик" in card
+        assert "больше не встанет" not in card, card
+        assert "Отлежаться" not in card, card
+        # И удары из ленты на итог не переезжают
+        assert "ловит момент" not in card, card
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_result_waits_for_the_scene_to_play_out(server):
+    """Итог боя не выскакивает поверх ещё идущей анимации.
+
+    Опрос приносит будущее: бой для сервера уже кончился, а на сцене
+    последний размен ещё идёт. Показать итог в этот миг — значит
+    рассказать конец раньше самого боя, и смотреть его уже незачем.
+    То же и с энергией: её прибавка видна в панели, и всплывать она
+    должна тогда же, когда удар.
+    """
+    opening = ring_with_scene()
+    opening["duel"]["log"] = []
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(pw, server, opening)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        over = ring_with_scene()  # тот же ход, но бой уже кончен
+        over["duel"]["finished"] = True
+        over["duel"]["summary"] = [
+            "🏆 Победа: Марла (Ассасин)",
+            "",
+            "📊 Итоги",
+            "🥷 Марла: Нанесено урона 61, получено +40 опыта",
+        ]
+        await page.route("**/api/fights*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(over)
+        ))
+        # Опрос останавливаем: иначе итог покажет он сам, следующим
+        # кругом через пару секунд, и проверка не увидит разницы между
+        # «сцена доиграла и выложила» и «опрос всё равно перерисовал»
+        await page.evaluate("() => stopWatchingFights()")
+        # Ответ разбираем прямо здесь: к возврату `loadFights` панель уже
+        # перерисована (или нарочно не перерисована), и ждать нечего
+        await page.evaluate("() => loadFights()")
+
+        # Размен ещё идёт — итога нет, и сцена на месте
+        assert await page.evaluate("() => fightShow.stage.done()") is False
+        assert await page.locator(".fight-finish").count() == 0, "итог опередил бой"
+        assert await page.locator(".fight-scene").count() == 1
+        assert await page.evaluate("() => fightAwaits") is True
+
+        # Доиграла — и итог появился сам, без нового опроса: опрос стоит
+        await page.wait_for_selector(".fight-finish", timeout=10000)
+        card = await page.locator(".fight-finish").inner_text()
+        assert "Победа: Марла" in card
+        assert await page.evaluate("() => fightAwaits") is False
+        await browser.close()
+
+
+async def test_the_club_wears_the_same_segmented_switch_as_the_desk(server):
+    """Разделы здания — та же дорожка, что в справочной, а не россыпь.
+
+    Переключатель один и тот же орган управления, и выглядеть он обязан
+    одинаково: россыпь пузырьков рядом с дорожкой читается как другая
+    кнопка, хотя делает ровно то же.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, None)
+
+        box = page.locator("#club-sections")
+        assert "segments" in (await box.get_attribute("class")), await box.get_attribute(
+            "class"
+        )
+        # Все надписи в одну строку, и выбранная отмечена
+        chips = box.locator(".chip")
+        assert await chips.count() == 3
+        boxes = [await chips.nth(i).bounding_box() for i in range(2)]
+        assert abs(boxes[0]["y"] - boxes[1]["y"]) < 2, "разделы встали в два ряда"
+        assert await box.locator(".chip.on").inner_text() == "Одиночные бои"
+
+        # В справочной она такая же — это и есть «тот же орган»
+        await page.locator("#tab-club").click()
+        await page.wait_for_selector("#club-ladder:not(.hidden)")
+        assert "segments" in (await box.get_attribute("class"))
+        await browser.close()
+
+
+async def test_the_ring_buttons_wear_the_club_colours(server):
+    """Весь боевой путь — в цветах клуба, отказы — обведённые.
+
+    Голубой с фиолетовым в этой игре значит «дело клуба»: та же пара на
+    шкале опыта и на выбранном приёме. В этих цветах теперь и вызов, и
+    его принятие, и «Вперёд!», и «Завершить бой» — весь путь до боя и
+    обратно, включая промежуточные страницы. Обведённой остаётся другая
+    роль: отказ — «Отозвать», «Выйти из состава».
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, trainer_call())
+
+        for name in ("fight-card",):
+            btn = page.locator(f".{name} .btn").first
+            assert "neon" in (await btn.get_attribute("class")), name
+            paint = await btn.evaluate("one => getComputedStyle(one).backgroundImage")
+            assert paint.startswith("linear-gradient"), (name, paint)
+
+        await page.evaluate("pickClubSection('fights')")
+        calls = page.locator(".fight-open .btn")
+        assert await calls.count() == 1  # в заготовке один режим
+        assert "neon" in (await calls.first.get_attribute("class"))
+
+        # Итог боя — та же кнопка: это конец того же пути
+        over = ring_with_duel()
+        over["duel"]["finished"] = True
+        over["duel"]["summary"] = ["🏆 Победа: Марла (Ассасин)"]
+        await page.route("**/api/fights*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(over)
+        ))
+        await page.evaluate("() => loadFights()")
+        await page.wait_for_selector(".fight-finish .btn")
+        close = page.locator(".fight-finish .btn")
+        assert "neon" in (await close.get_attribute("class"))
+
+        # А отказ остаётся обведённым
+        waiting = json.loads(json.dumps(EMPTY_RING))
+        waiting["challenge"] = {
+            "id": 7, "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            "mine": True, "personal": False, "in_app": True,
+            "challenger": {
+                "user_id": 42, "name": "Тайлер", "level": 4,
+                "emoji": "⚔️", "fclass": "Воин",
+            },
+        }
+        await page.evaluate("(data) => renderFights(data)", waiting)
+        cancel = page.get_by_role("button", name="Отозвать")
+        assert "secondary" in (await cancel.get_attribute("class"))
         await browser.close()

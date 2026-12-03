@@ -79,8 +79,15 @@ def headers(user_id: int = 42) -> dict:
 
 
 def test_the_lightsaber_is_exactly_what_was_ordered():
+    """Числа меча — те, что заказал владелец, до единого.
+
+    Уровень у него первый: за звёзды его берут с первого дня, и
+    лестница ступеней ему не указ — поэтому меч и стоит в стороне от
+    стола ступеней (`bot/content/ladder.py`), как всякая вещь за
+    звёзды.
+    """
     assert SABER.stars == 250 and SABER.price == 0
-    assert SABER.level_required == 2
+    assert SABER.level_required == 1
     assert SABER.requires.strength == 10
     assert (SABER.damage_min, SABER.damage_max) == (7, 15)
     assert SABER.intuition == 5
@@ -213,7 +220,13 @@ async def test_a_saber_that_is_gone_cannot_be_refunded(store, db):
 
 async def test_a_worn_saber_still_goes_back(store, db):
     """Надетый меч тоже возвращается — он цел, значит его есть чем вернуть."""
-    await db.save_player(make_player())
+    from bot.game.mastery import WeaponFamily
+
+    # Меч второго уровня требует двух очков владения: без них боец его
+    # просто не наденет, а проверка здесь про возврат, а не про владение
+    owner = make_player()
+    owner.mastery = {WeaponFamily.SLASHING.value: 2}
+    await db.save_player(owner)
     await store.grant(42, paid())
     player = await db.get_player(42)
     await equip(db, player, player.gear[0].id)

@@ -13,12 +13,14 @@ import contextlib
 import itertools
 import logging
 import random
+import time
 from dataclasses import dataclass, field
 from uuid import uuid4
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.config import Config
 from bot.database import Database
 from bot.game.battle import (
@@ -44,6 +46,7 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
+    random_action,
     resolve_round,
     spread_heal,
 )
@@ -58,6 +61,8 @@ from bot.game.narrator import (
     battle_intro,
     battle_result,
     battle_rewards_report,
+    fallen_line,
+    winners_line,
     battle_round_report,
     esc,
     fight_board,
@@ -133,8 +138,17 @@ class Lobby:
     chat_title: str = ""
     members: dict[int, int] = field(default_factory=dict)  # боец → сторона
     names: dict[int, str] = field(default_factory=dict)
+    # Бойцы отряда, с которыми человек записался: хозяин → номера его
+    # бойцов. Это снимок на миг записи, а не взгляд в отряд: место на
+    # стороне занято с этой секунды, и переиграть состав отряда после
+    # записи нельзя — с кем записался, с тем и выйдешь
+    parties: dict[int, tuple[int, ...]] = field(default_factory=dict)
     message_id: int | None = None
     task: asyncio.Task | None = None
+    # Когда объявили сбор: по этой метке считается обратный отсчёт до
+    # начала. Часы монотонные — перевод системного времени сбор не
+    # сломает, как и у сбора в рейд
+    opened_at: float = field(default_factory=time.monotonic)
 
     @property
     def key(self) -> ChatKey | None:
@@ -142,7 +156,27 @@ class Lobby:
 
     @property
     def total(self) -> int:
+        """Сколько мест занято: люди и бойцы, которых они привели.
+
+        Боец отряда выходит в бой наравне с человеком и место в составе
+        занимает своё: сторона из двоих с четырьмя бойцами против
+        стороны из двоих — это не бой, а избиение.
+        """
+        return sum(1 + len(self.parties.get(one, ())) for one in self.members)
+
+    @property
+    def people(self) -> int:
+        """Сколько живых людей записалось. Кнопки считают по ним."""
         return len(self.members)
+
+    def seconds_left(self) -> int:
+        """Сколько ещё ждут состав. Время вышло — ноль, не отрицательное.
+
+        Срок у каждого сбора свой: его выбирает тот, кто собирает. По
+        этому числу тикают часы на экране — сервер поправляет их на
+        каждом опросе, и секунда у всех одна.
+        """
+        return max(0, round(self.wait - (time.monotonic() - self.opened_at)))
 
     @property
     def capacity(self) -> int:
@@ -151,10 +185,20 @@ class Lobby:
     def side(self, team: int) -> list[int]:
         return [user_id for user_id, value in self.members.items() if value == team]
 
+    def side_total(self, team: int) -> int:
+        """Сколько мест занято на этой стороне: люди и их бойцы."""
+        return sum(
+            1 + len(self.parties.get(user_id, ())) for user_id in self.side(team)
+        )
+
+    def free_in(self, team: int) -> int:
+        """Сколько мест на стороне ещё свободно."""
+        return max(0, self.size - self.side_total(team))
+
     @property
     def is_full(self) -> bool:
         if self.kind is BattleKind.TEAM:
-            return len(self.side(RED)) == self.size and len(self.side(BLUE)) == self.size
+            return not self.free_in(RED) and not self.free_in(BLUE)
         return self.total >= self.size
 
     @property
@@ -224,6 +268,10 @@ class BattleSession:
         return self.opponent_of(user_id) is not None
 
     def is_ready(self, user_id: int) -> bool:
+        # Боец из отряда кнопок не жмёт: он всегда готов, иначе раунд
+        # ждал бы его до конца таймера и бой тянулся бы вдвое дольше
+        if user_id < 0:
+            return True
         choice = self.choices.get(user_id)
         weapons = self.fighters[user_id].attacks_per_round
         return bool(choice and choice.ready_for(weapons))
@@ -254,6 +302,7 @@ class BattleService:
         self.config = config
         self.voice = Announcer(bot)
         self.rng = rng or random.Random()
+        self.auto = AutoFight(self.handle_choice, BattleError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._lobbies: dict[int, Lobby] = {}
         self._battles: dict[int, BattleSession] = {}
@@ -314,6 +363,7 @@ class BattleService:
         )
         lobby.members[opener.user_id] = RED
         lobby.names[opener.user_id] = opener.nickname
+        lobby.parties[opener.user_id] = await self._party_for(lobby, opener, RED)
         self._lobbies[lobby.id] = lobby
         if lobby.key is not None:
             self._by_chat[lobby.key] = lobby.id
@@ -328,6 +378,30 @@ class BattleService:
         lobby.message_id = message.message_id if message else None
         lobby.task = asyncio.create_task(self._lobby_timer(lobby))
         return lobby
+
+    async def _party_for(
+        self, lobby: Lobby, player: Player, team: int
+    ) -> tuple[int, ...]:
+        """Кого человек берёт с собой — столько, сколько влезло на сторону.
+
+        Места на стороне считаются вместе с бойцами, поэтому шесть
+        бойцов в бой трое на трое не поместятся: берём сколько влезло,
+        остальные остаются дома. Снимок делается один раз, на записи:
+        отряд можно переиграть, а занятое место — уже занято.
+
+        В королевской битве не берём никого: там каждый сам за себя, и
+        боец вышел бы против собственного хозяина.
+        """
+        if lobby.kind is not BattleKind.TEAM:
+            return ()
+        from bot.squad_service import companions
+
+        # Сам человек в составе уже стоит, и его место посчитано
+        room = lobby.free_in(team)
+        if room <= 0:
+            return ()
+        held = await companions(self.db, player.user_id)
+        return tuple(npc.user_id for _, npc in held[:room])
 
     def _check_size(self, kind: BattleKind, size: int) -> int:
         if kind is BattleKind.TEAM:
@@ -359,15 +433,68 @@ class BattleService:
                 f"у тебя {player.level}."
             )
         if lobby.kind is BattleKind.TEAM:
-            if len(lobby.side(team)) >= lobby.size:
+            if not lobby.free_in(team):
                 raise BattleError(f"{team_name(team)} уже в полном составе.")
         elif lobby.total >= lobby.size:
             raise BattleError("Мест больше нет.")
 
-        lobby.members[player.user_id] = team if lobby.kind is BattleKind.TEAM else RED
+        side = team if lobby.kind is BattleKind.TEAM else RED
+        lobby.members[player.user_id] = side
         lobby.names[player.user_id] = player.nickname
+        lobby.parties[player.user_id] = await self._party_for(lobby, player, side)
         self._busy[player.user_id] = "lobby"
 
+        if lobby.is_full:
+            await self._start_from_lobby(lobby)
+        else:
+            await self._refresh_lobby(lobby)
+        return lobby
+
+    async def set_party(
+        self, lobby_id: int, user_id: int, npc_id: int, take: bool
+    ) -> Lobby:
+        """Взять своего бойца в собираемый состав или оставить его дома.
+
+        Снимок состава делался раз и навсегда, на записи: с кем
+        записался, с тем и выйдешь. Правило честное для чужих мест, но
+        своё оно запирало тоже — передумать было нельзя, только выйти
+        из состава целиком и записаться заново, потеряв место. Пока
+        гонга нет, свой столбец хозяин переигрывает: место бойца —
+        его место, и освобождает он его у себя же.
+
+        Чужого бойца не трогает никто: распоряжаются только своим.
+        """
+        lobby = self._lobbies.get(lobby_id)
+        if lobby is None:
+            raise BattleError("Этот сбор уже закрыт.")
+        if user_id not in lobby.members:
+            raise BattleError("Тебя нет в этом составе.")
+        if lobby.kind is not BattleKind.TEAM:
+            raise BattleError("В королевской битве бойцов отряда нет.")
+
+        held = tuple(lobby.parties.get(user_id, ()))
+        if not take:
+            if npc_id not in held:
+                raise BattleError("Этого бойца в составе и нет.")
+            lobby.parties[user_id] = tuple(one for one in held if one != npc_id)
+            await self._refresh_lobby(lobby)
+            return lobby
+
+        if npc_id in held:
+            raise BattleError("Он уже в составе.")
+        side = lobby.members[user_id]
+        if not lobby.free_in(side):
+            raise BattleError(f"{team_name(side)} уже в полном составе.")
+
+        from bot.squad_service import companions
+
+        ready = {npc.user_id: npc for _, npc in await companions(self.db, user_id)}
+        npc = ready.get(npc_id)
+        if npc is None:
+            # Либо боец не его, либо лежит, либо стоит на точке —
+            # разницы для состава нет: в бой он сейчас не выйдет
+            raise BattleError("Этот боец сейчас в бой не выйдет.")
+        lobby.parties[user_id] = held + (npc_id,)
         if lobby.is_full:
             await self._start_from_lobby(lobby)
         else:
@@ -381,6 +508,9 @@ class BattleService:
         if user_id not in lobby.members:
             raise BattleError("Тебя и так нет в составе.")
         lobby.members.pop(user_id, None)
+        # Ушёл сам — уходят и его бойцы: место на стороне освобождается
+        # целиком, иначе оно так и держалось бы за ушедшим
+        lobby.parties.pop(user_id, None)
         self._busy.pop(user_id, None)
         if not lobby.members:
             await self._cancel_lobby(lobby, "Все разошлись — сбор закрыт.")
@@ -427,6 +557,7 @@ class BattleService:
 
     async def _start_from_lobby(self, lobby: Lobby) -> BattleSession | None:
         members = dict(lobby.members)
+        parties = dict(lobby.parties)
         self._forget_lobby(lobby)
 
         players: dict[int, Player] = {}
@@ -435,6 +566,28 @@ class BattleService:
             if player is not None and player.can_fight():
                 players[user_id] = player
         teams = {user_id: members[user_id] for user_id in players}
+
+        # Бойцы отряда выходят вместе с хозяевами и за их сторону — те
+        # самые, с которыми хозяин записался: место на стороне они
+        # заняли ещё тогда, и подменять их теми, кого он пометил позже,
+        # значило бы менять состав после гонга
+        faces: dict[int, str] = {}
+        from bot.game.art import recruit_face
+
+        for user_id in list(players):
+            for npc_id in parties.get(user_id, ()):
+                npc = await self.db.get_player(npc_id)
+                row = await self.db.squad_row(npc_id)
+                if npc is None or row is None or not npc.can_fight():
+                    # Слёг после записи — выходят без него: лечить
+                    # бойца хозяин может только до боя
+                    continue
+                players[npc_id] = npc
+                teams[npc_id] = teams[user_id]
+                # Лицо — то, которое стояло на витрине при найме:
+                # у бойца нет образа, и классовый аватар показал бы
+                # в бою не того, кого хозяин покупал
+                faces[npc_id] = recruit_face(int(row["face"]))
 
         if not self._enough(lobby.kind, teams):
             await self.voice.edit(
@@ -449,7 +602,10 @@ class BattleService:
             kind=lobby.kind,
             mode=lobby.mode,
             fighters={
-                user_id: Fighter.from_player(player, armed=lobby.mode.armed)
+                user_id: self._faced(
+                    Fighter.from_player(player, armed=lobby.mode.armed),
+                    faces.get(user_id, ""),
+                )
                 for user_id, player in players.items()
             },
             teams=teams,
@@ -459,7 +615,10 @@ class BattleService:
         if session.key is not None:
             self._by_chat[session.key] = session.id
         for user_id in session.fighters:
-            self._busy[user_id] = "battle"
+            # Занятость — про людей: боец отряда занят ровно потому, что
+            # занят его хозяин, и своей записи ему не нужно
+            if user_id > 0:
+                self._busy[user_id] = "battle"
 
         await self.voice.edit(
             lobby.chat_id, lobby.message_id, "🔔 Состав собран, бой начинается."
@@ -467,6 +626,13 @@ class BattleService:
         await self.voice.send(session.chat_id, session.thread_id, battle_intro(session))
         await self._start_round(session)
         return session
+
+    @staticmethod
+    def _faced(fighter: Fighter, face: str) -> Fighter:
+        """Приписать бойцу лицо, если оно у него есть. Игроку — нет."""
+        if face:
+            fighter.picture = face
+        return fighter
 
     @staticmethod
     def _enough(kind: BattleKind, teams: dict[int, int]) -> bool:
@@ -498,9 +664,28 @@ class BattleService:
             text,
         )
         session.prompt_message_id = message.message_id if message else None
+
+        # Раунд, в котором жать кнопки некому, считается сразу: так
+        # бывает, когда в парах остались только бойцы отряда — они
+        # всегда готовы. Иначе ход стоял бы до конца таймера, хотя все,
+        # кто мог выбрать, уже выбрали.
+        #
+        # Считаем на месте, а не через `_resolve`: сюда приходят из него
+        # же, и его собственный засов («раунд уже считается») не дал бы
+        # пройти второй раз — ход завис бы именно там, где его некому
+        # толкнуть
+        if session.everyone_ready:
+            await self._play_round(session)
+            return
+
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
+        # Ход открыт — автобой берёт его через свою задержку. Жмёт он
+        # только за тех, кому в этом ходу достался соперник: остальным
+        # нажимать нечего
+        self.auto.arm(session, [one for one in session.fighters
+                                if session.is_fighting(one)])
 
     def _prompt_text(self, session: BattleSession) -> str:
         lines = [f"<b>🔔 Раунд {session.round_number}. Пары этого хода:</b>", ""]
@@ -691,6 +876,13 @@ class BattleService:
             and user_id not in session.announced_out
         ]
         session.announced_out.update(fallen)
+        # Выбывшие — и в ленту судьи, а не только в панель чата: по
+        # ленте читают бой, и без этой строки из неё не понять, кого уже
+        # нет. В дуэли то же самое пишет развязка
+        if fallen and session.rounds:
+            session.rounds[-1].setdefault("lines", []).append(
+                plain(fallen_line([session.fighters[uid] for uid in fallen]))
+            )
         await self._close_panel(
             session, battle_round_report(session, results, fallen, said)
         )
@@ -704,8 +896,15 @@ class BattleService:
             await self._start_round(session)
 
     def _action_of(self, session: BattleSession, user_id: int) -> Action:
-        weapons = session.fighters[user_id].attacks_per_round
-        return session.choices.get(user_id, Choice()).to_action(weapons)
+        fighter = session.fighters[user_id]
+        # Боец из отряда бьёт и закрывается сам — тем же наугад, каким
+        # дерётся охрана точки. Своего ума ему не пишем: отряд должен
+        # помогать хозяину, а не играть за него
+        if user_id < 0:
+            return random_action(fighter, self.rng)
+        return session.choices.get(user_id, Choice()).to_action(
+            fighter.attacks_per_round
+        )
 
     async def _close_panel(self, session: BattleSession, text: str) -> None:
         """Погасить панель раунда, оставив на её месте итог.
@@ -756,7 +955,31 @@ class BattleService:
             text += "\n\n" + rewards
         await self.voice.send(session.chat_id, session.thread_id, text)
         session.summary = [plain(line) for line in text.split("\n")]
+        # Кто взял бой — последней строкой ленты судьи. Лента читается
+        # сверху вниз, как разговор, и кончаться должна тем же, чем
+        # кончился бой: в групповом победителей бывает несколько, и
+        # стоят они через запятую
+        self._log_the_winners(session, outcome)
         await self.db.add_battle(session, outcome)
+
+    @staticmethod
+    def _log_the_winners(session: BattleSession, outcome: BattleOutcome) -> None:
+        """Дописать строку о победителях к последнему размену боя.
+
+        Хода может и не быть — бой, развалившийся до первого размена, —
+        и тогда дописывать некуда.
+        """
+        if not session.rounds:
+            return
+        said = winners_line(
+            [
+                session.fighters[user_id]
+                for user_id in outcome.winners
+                if user_id in session.fighters
+            ]
+        )
+        if said:
+            session.rounds[-1].setdefault("lines", []).append(plain(said))
 
     async def _apply_results(
         self, session: BattleSession, outcome: BattleOutcome
@@ -785,6 +1008,9 @@ class BattleService:
         on_ring = len(session.fighters)
         rows: list[tuple[Player, ProgressReport, Fighter, bool]] = []
         broken: list[tuple[Player, list]] = []
+        # Кому из отряда и сколько заплатили: об этом дописывают строку
+        # к итогу, иначе опыт бойца виден только в его карточке
+        squad_paid: list[tuple[Player, int]] = []
         # Миг фиксации итога — один на весь бой, а не по бойцу: иначе
         # бой, кончившийся на границе недели, разошёлся бы по двум
         stamped = now_ts()
@@ -794,6 +1020,31 @@ class BattleService:
             rivals = [other for other in levels if other != user_id]
             rival_level = round(sum(levels[o] for o in rivals) / max(1, len(rivals)))
             won = user_id in outcome.winners
+
+            # Боец отряда идёт своей дорогой: опыт ему считают по той же
+            # формуле, но с потолком хозяина, а рейтинг не считают вовсе.
+            # ELO — это место среди живых игроков, и приводить на ринг
+            # собственного бойца, чтобы поднять себе место, нельзя
+            if user_id < 0:
+                # Бой идёт бойцу в счёт, как и человеку: победы,
+                # поражения и ничьи у него свои, и в карточке их видно.
+                # Рейтинга при этом нет — его в лестнице живых игроков
+                # не считают вовсе
+                if outcome.draw:
+                    player.draws += 1
+                elif won:
+                    player.wins += 1
+                else:
+                    player.losses += 1
+                player.set_hp(fighter.hp)
+                await self.db.save_player(player)
+                exp = await self._pay_the_squad(
+                    session, player, fighter, won, levels, top_level,
+                    hp_total, on_ring,
+                )
+                if exp:
+                    squad_paid.append((player, exp))
+                continue
 
             if won:
                 player.wins += 1
@@ -849,7 +1100,61 @@ class BattleService:
             )
             rows.append((player, report, fighter, won))
 
-        return battle_rewards_report(rows, broken=broken)
+        report = battle_rewards_report(rows, broken=broken)
+        if squad_paid:
+            said = ", ".join(
+                f"{esc(npc.nickname)} +{exp}" for npc, exp in squad_paid
+            )
+            report += f"\n\n🫱 Бойцы отряда получили опыт: {said}."
+        return report
+
+    async def _pay_the_squad(
+        self,
+        session: BattleSession,
+        npc: Player,
+        fighter: Fighter,
+        won: bool,
+        levels: dict[int, int],
+        top_level: int,
+        hp_total: int,
+        on_ring: int,
+    ) -> int:
+        """Опыт бойцу отряда за групповой бой. Проигравшему — ничего.
+
+        Считается по той же формуле, что человеку: ставка старшего на
+        ринге и доля за набитый урон. Поэтому шестеро за одним хозяином
+        зарабатывают по-разному, и больше получает тот, кто больше бил.
+
+        Возвращаем начисленное: по этому числу итог боя говорит, что
+        отряд дрался не зря.
+
+        Платит не бой, а служба отряда: она одна знает про потолок
+        хозяина и про то, что опыт сверх него не сгорает, а лежит.
+
+        Хозяина поднимаем из базы заново: его только что сохранил этот
+        же обход, и взятый раньше снимок перезаписал бы и его опыт, и
+        его рейтинг.
+        """
+        from bot.squad_service import add_exp
+
+        if not won:
+            return 0
+        row = await self.db.squad_row(npc.user_id)
+        if row is None:  # pragma: no cover - бойца уволили по ходу боя
+            return 0
+        owner = await self.db.get_player(int(row["owner_id"]))
+        if owner is None:  # pragma: no cover - хозяина удалили
+            return 0
+        exp = win_exp(
+            fighter.damage_dealt,
+            levels[npc.user_id],
+            top_level,
+            hp_total,
+            on_ring,
+            group=True,
+        )
+        await add_exp(self.db, npc, int(row["stars"]), owner, exp)
+        return exp
 
     def _cancel_timer(self, session: BattleSession) -> None:
         timer = session.timer
@@ -858,6 +1163,7 @@ class BattleService:
             timer.cancel()
 
     def _forget_battle(self, session: BattleSession) -> None:
+        self.auto.forget(session.id)
         self._battles.pop(session.id, None)
         if session.key is not None and self._by_chat.get(session.key) == session.id:
             self._by_chat.pop(session.key, None)

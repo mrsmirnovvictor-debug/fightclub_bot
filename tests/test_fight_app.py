@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot.config import Config
 from bot.game.classes import Stats
 from bot.game.modes import FightMode
+from bot.game.trainer import LEVEL_GAP
 from bot.models import Player
 from bot.webapp.server import create_app
 from tests.test_duel_flow import FakeBot as DuelBot, make_service
@@ -54,6 +55,16 @@ async def state(client, user_id: int) -> dict:
     return await response.json()
 
 
+def live(body: dict) -> list[dict]:
+    """Вызовы живых бойцов из ответа вкладки.
+
+    Тренер и свои бойцы приезжают тем же ответом, но своим списком —
+    «Тренировки»: это бои против города, и среди живых заявок им не
+    место. Отбор остаётся на случай, если в заявки опять попадёт NPC.
+    """
+    return [row for row in body["challenges"] if not row.get("npc")]
+
+
 async def act(client, user_id: int, **payload) -> tuple[int, dict]:
     response = await client.post("/api/fight", json=payload, headers=headers(user_id))
     return response.status, await response.json()
@@ -81,8 +92,8 @@ async def test_a_fight_is_opened_and_joined_without_leaving_the_app(arena):
 
     # соперник видит вызов в общем списке
     theirs = await state(client, 43)
-    assert [row["id"] for row in theirs["challenges"]] == [mine["challenge"]["id"]]
-    assert theirs["challenges"][0]["challenger"]["name"] == "Тайлер"
+    assert [row["id"] for row in live(theirs)] == [mine["challenge"]["id"]]
+    assert live(theirs)[0]["challenger"]["name"] == "Тайлер"
 
     status, joined = await act(
         client, 43, action="join", challenge_id=mine["challenge"]["id"]
@@ -105,7 +116,7 @@ async def test_your_own_challenge_is_not_offered_back_to_you(arena):
 
     mine = await state(client, 42)
 
-    assert mine["challenges"] == []  # принимать свой вызов нечего
+    assert live(mine) == []  # принимать свой вызов нечего
     assert mine["challenge"]["mine"]
 
 
@@ -701,3 +712,420 @@ async def test_the_analyst_follows_the_fight(arena):
     after = (await state(client, 42))["duel"]["scout"]
     assert after != opening
     assert "В прошлом ходу" in after["block"]
+
+
+# ---------- заявка Тренера ----------
+
+
+def npc_row(body: dict) -> dict | None:
+    """Заявка Тренера из ответа вкладки, если она там есть.
+
+    Лежит она в «Тренировках», а не среди живых заявок: бой против
+    города — это отдельный раздел клуба.
+    """
+    return next((row for row in body["training"] if row.get("npc")), None)
+
+
+async def test_the_trainer_calls_from_the_ring_list(arena):
+    """Заявка Тренера висит в списке вызовов без всяких условий.
+
+    Её никто не бросал: она следует из состояния Тренера, и в пустом
+    клубе это единственный бой, который новичку доступен. Поэтому она
+    стоит первой и приходит с тем уровнем, каким Тренер выйдет.
+    """
+    client, _, _ = arena
+
+    body = await state(client, 42)
+    row = npc_row(body)
+
+    assert row is not None, "Тренера на ринге нет"
+    assert body["training"][0] is row, "заявка Тренера стоит не первой"
+    assert row not in body["challenges"], "Тренер попал в живые заявки"
+    assert row["open"] is True
+    assert row["note"] == "Твой учитель, который поможет набраться опыта."
+    assert row["challenger"]["name"] == "Тренер"
+    # Класс — ученика, уровень — его плюс фора, и так и написано в строке
+    assert row["challenger"]["level"] == 3 + LEVEL_GAP
+    assert row["challenger"]["fclass"] == "Воин"
+    assert row["mirror"] is True
+    assert row["mode"]["code"] == "fist"
+    assert row["mine"] is False and row["personal"] is False
+
+
+async def test_the_lesson_starts_straight_from_the_app(arena):
+    """Кнопка под заявкой выводит на ринг сразу, без гонга."""
+    client, duels, _ = arena
+
+    status, body = await act(client, 42, action="lesson")
+
+    assert status == 200
+    duel = body["duel"]
+    assert duel is not None and duel["started"] is True
+    assert {row["name"] for row in duel["fighters"]} == {"Тайлер", "Тренер"}
+    assert duels.duel_of_user(42) is not None
+
+
+async def test_the_trainer_in_the_scene_wears_his_own_line(arena):
+    """Сцена боя берёт Тренеру отдельный комплект образов, не классовый."""
+    client, _, _ = arena
+
+    _, body = await act(client, 42, action="lesson")
+
+    lines = {row["name"]: row["art_line"] for row in body["duel"]["fighters"]}
+    assert lines["Тренер"] == "master", lines
+    # А ученик остался при своём классе
+    assert lines["Тайлер"] == "warrior"
+
+
+async def test_a_busy_trainer_stays_in_the_list_with_a_word_about_it(arena):
+    """Занятый Тренер не исчезает: строка остаётся, кнопка гаснет.
+
+    Иначе заявка то появлялась бы, то исчезала, и по экрану нельзя было
+    бы понять, что Тренер в клубе вообще есть.
+    """
+    client, _, _ = arena
+    await act(client, 42, action="lesson")
+
+    body = await state(client, 43)
+    row = npc_row(body)
+
+    assert row is not None, "занятый Тренер пропал с ринга"
+    assert row["open"] is False
+    assert row["note"] == "Твой учитель сейчас занят. Загляни позже."
+
+    status, denied = await act(client, 43, action="lesson")
+    assert status == 409 and "занят" in denied["error"]
+
+
+async def test_above_the_fourth_level_the_trainer_is_not_shown_at_all(arena, db):
+    """Старшим Тренер не нужен: вечно серой строки в списке не будет."""
+    client, _, _ = arena
+    grown = make_player(44, "Боб")
+    grown.level = 5
+    await db.save_player(grown)
+
+    body = await state(client, 44)
+
+    assert npc_row(body) is None, "заявка висит у того, кого Тренер не берёт"
+
+    status, denied = await act(client, 44, action="lesson")
+    assert status == 409 and "новичков" in denied["error"]
+
+
+async def test_the_trainer_card_shows_the_mirror_and_not_his_own_record(arena, db):
+    """Карточка Тренера — тот Тренер, который выйдет, а не запись в базе.
+
+    Выходит он в классе смотрящего и на два уровня старше, и числа его
+    собственного тела на ринге не встречаются вовсе. Показывать их
+    значило бы готовить бойца не к тому бою.
+    """
+    from bot.game.trainer import (
+        TRAINER_ID,
+        body_stats,
+        trainer_level,
+        trainer_stats,
+    )
+
+    client, _, _ = arena
+    me = await db.get_player(42)
+    assert me.base_stats != body_stats(), "ученик собран как тело Тренера"
+    # Кнопка ℹ️ стоит в строке заявки, а заявка заводит и запись Тренера:
+    # до первого взгляда на ринг его в базе нет вовсе
+    await state(client, 42)
+
+    response = await client.get(
+        f"/api/card?user_id={TRAINER_ID}", headers=headers(42)
+    )
+    assert response.status == 200
+    card = await response.json()
+
+    assert card["name"] == "Тренер"
+    assert card["level"] == trainer_level(me.level)
+    assert card["fclass"]["code"] == me.class_code
+    assert card["is_self"] is False
+    mine = {row["code"]: row["base"] for row in card["stats"]}
+    assert mine == trainer_stats(me.class_code, card["level"]).as_dict(), mine
+
+
+async def test_a_female_fighter_goes_into_the_scene_as_female(arena, db):
+    """Женский боец выходит женским комплектом при любом классе.
+
+    Тело в сцене рисовали под пол, а не под класс: выбирать папку по
+    классу значило бы выпускать женщину мужским телом.
+    """
+    from bot.game.looks import FEMALE
+
+    client, _, _ = arena
+    her = make_player(45, "Марла", class_code="tank")
+    her.gender = FEMALE
+    await db.save_player(her)
+    await db.save_player(make_player(46, "Боб", class_code="tank"))
+
+    await act(client, 45, action="open", mode="fist")
+    _, joined = await act(client, 46, action="join", challenge_id=1)
+    _, body = await act(client, 45, action="go")
+
+    lines = {row["name"]: row["art_line"] for row in body["duel"]["fighters"]}
+    assert lines == {"Марла": "female", "Боб": "tank"}, lines
+
+
+async def test_the_trainer_has_his_own_portrait_and_mark(arena, db):
+    """В карточке Тренера стоит его портрет, а не образ из гардероба.
+
+    Гардероб — товар, купить его Тренер не может, и образа у него нет
+    вовсе. Значок под портретом тоже свой: класс в бою он берёт у
+    ученика, и классовый значок читался бы как «он твой же боец».
+    """
+    from bot.game.art import TRAINER_AVATAR
+    from bot.game.trainer import TRAINER_EMOJI, TRAINER_ID
+
+    client, _, _ = arena
+    await state(client, 42)
+
+    response = await client.get(
+        f"/api/card?user_id={TRAINER_ID}", headers=headers(42)
+    )
+    card = await response.json()
+
+    assert card["avatar"]["url"] == TRAINER_AVATAR
+    assert card["avatar"]["url"].endswith(".png"), "портрет с прозрачным фоном"
+    assert card["avatar"]["emoji"] == TRAINER_EMOJI
+    assert card["avatar"]["photo"] is False, "это не загруженное фото"
+    assert card["avatar"]["look"] == "", "гардероб Тренеру не положен"
+
+    # В строке заявки — тот же значок, а не значок класса ученика
+    body = await state(client, 42)
+    row = npc_row(body)
+    assert row["challenger"]["emoji"] == TRAINER_EMOJI
+    assert row["challenger"]["fclass"] == "Воин", "класс остался классом ученика"
+
+
+# ---------- экран итога: только приговор и итоги ----------
+
+
+async def test_the_result_screen_keeps_the_verdict_and_the_rewards_only(arena):
+    """На экране итога — кто победил и что унесли. Больше ничего.
+
+    Рассказ о последнем ударе уехал в ленту судьи, к самому удару.
+    Шкалы здоровья стоят на табло того же экрана, строкой выше, и под
+    итогом повторяли сами себя. Строка про отлёживание — в карточке
+    бойца, где здоровье и часы до готовности и живут.
+    """
+    client, duels, _ = arena
+    await start_fight(client, duels)
+    await fight_to_the_end(duels, duels.duel_of_user(42))
+
+    duel = (await state(client, 42))["duel"]
+    summary = "\n".join(duel["summary"])
+
+    assert "Победа" in summary, summary
+    assert "📊 Итоги" in summary and "Нанесено урона" in summary
+    # Шкал здоровья нет: ни «0/118», ни самих полосок
+    assert "/" not in summary.split("Итоги")[0], summary
+    assert "□" not in summary and "▰" not in summary
+    # И ничего про отлёживание
+    assert "Отлежаться" not in summary and "Отлеж" not in summary
+
+
+async def test_the_end_of_the_fight_is_told_in_the_judges_feed(arena):
+    """Чем бой кончился и кто его взял — последними строками ленты.
+
+    Лента читается сверху вниз и без этих строк обрывалась ударом:
+    судья замолкал ровно там, где должен был объявить победителя.
+    """
+    client, duels, _ = arena
+    await start_fight(client, duels)
+    await fight_to_the_end(duels, duels.duel_of_user(42))
+
+    duel = (await state(client, 42))["duel"]
+    last = duel["log"][-1]["lines"]
+
+    assert any("Победа за " in one for one in last), last
+    # И череп над упавшим: по ленте читают бой, а в групповом по этой
+    # же строке считают, кого уже нет
+    assert any("💀 Для " in one and "бой закончен" in one for one in last), last
+    who = next(one for one in last if "Победа за " in one)
+    winner = next(
+        row["name"] for row in duel["fighters"]
+        if row["user_id"] == duel["log"][-1]["winner_id"]
+    )
+    assert winner in who, who
+    # Рассказ о нокауте в ленту не идёт: он остаётся в ветке. В ленте
+    # две строки по делу, и разметки в них нет
+    assert not any("больше не встанет" in one for one in last), last
+    assert len(last) > len(duel["log"][-1]["strikes"])
+    assert not any("<b>" in one for one in last), last
+
+
+async def test_the_judges_feed_survives_into_the_history(arena, db):
+    """Дописанное в ленту остаётся и в разборе старого боя."""
+    client, duels, _ = arena
+    await start_fight(client, duels)
+    await fight_to_the_end(duels, duels.duel_of_user(42))
+
+    rows = await db.fights_of(42)
+    kept = await db.duel_log(rows[0]["id"])
+
+    assert any("Победа за " in one for one in kept[-1]["lines"]), kept[-1]
+
+
+async def test_the_screen_result_holds_no_bookkeeping(arena, db):
+    """На итоге нет ни кредитов, ни апов, ни урезания за повторный бой.
+
+    У каждого из этих чисел своё место в карточке, и под итогом они
+    повторяют сами себя. Бой кончился: сколько ударил, сколько взял
+    опыта, куда уехал рейтинг — и всё.
+    """
+    client, duels, _ = arena
+
+    # Дерёмся дважды подряд: второй бой урезает награду, и в ветке об
+    # этом сказано — а на экране этой строки быть не должно
+    for _ in range(2):
+        await start_fight(client, duels)
+        await fight_to_the_end(duels, duels.duel_of_user(42))
+        await act(client, 42, action="done")
+        await act(client, 43, action="done")
+        for user_id in (42, 43):
+            fresh = await db.get_player(user_id)
+            fresh.set_hp(fresh.max_hp)
+            await db.save_player(fresh)
+
+    await start_fight(client, duels)
+    await fight_to_the_end(duels, duels.duel_of_user(42))
+    summary = "\n".join((await state(client, 42))["duel"]["summary"])
+
+    assert "Нанесено урона" in summary and "опыта" in summary
+    assert "рейтинг" in summary
+    for extra in ("💰", "ап:", "Свободных очков", "награда урезана", "Отлежаться"):
+        assert extra not in summary, (extra, summary)
+
+
+async def test_the_panel_carries_the_number_of_the_exchange(arena):
+    """Номер размена приезжает своим числом, а не собирается из раундов.
+
+    Над сценой стоит он один: раунды и удары в них считает ветка, где
+    бой идёт сообщениями. Собирать его на странице из «раунда» и
+    «удара» значило бы завести вторую копию правила счёта.
+    """
+    client, duels, _ = arena
+    await start_fight(client, duels)
+    session = duels.duel_of_user(42)
+
+    first = (await state(client, 42))["duel"]
+    assert first["number"] == session.round_number == 1
+
+    # Размен целиком: обе стороны выбирают удар и блок
+    for index, user_id in enumerate(session.order):
+        await duels.handle_choice(session.id, user_id, "attack", "head")
+        await duels.handle_choice(
+            session.id, user_id, "block", "chest" if index else "belly"
+        )
+    second = (await state(client, 42))["duel"]
+    assert second["number"] == 2, second["number"]
+
+
+# ---------- спарринг со своим бойцом ----------
+
+
+async def a_squad_row(db, owner_id: int, level: int = 4):
+    """Боец в отряде этого игрока: строка отряда и карточка."""
+    from bot.game.classes import get_class
+    from bot.game.squad import npc_stats
+
+    npc_id = await db.next_npc_id()
+    stats = npc_stats(get_class("tank"), 1, level)
+    npc = Player(
+        user_id=npc_id, nickname="Громила", class_code="tank", level=level,
+        **stats.as_dict(),
+    )
+    await db.save_player(npc)
+    await db.add_squad(npc_id, owner_id, 1, 1, 0)
+    return (await db.squad_of(owner_id))[0], npc
+
+
+async def test_the_spar_stands_in_the_training_list_and_not_in_the_calls(arena):
+    """Свой боец зовёт в «Тренировки», а не в список живых заявок.
+
+    Разделы в клубе разные: в одном ищут живого соперника, в другом
+    работают с Тренером и своими. Смешанные в один список, они путали
+    одно с другим — новичок шёл драться и находил своего же бойца.
+    """
+    client, _, db = arena
+    _, npc = await a_squad_row(db, 42)
+
+    body = await state(client, 42)
+
+    rows = [row for row in body["training"] if row.get("spar")]
+    assert [row["spar"] for row in rows] == [npc.user_id]
+    # Тренер стоит первым, свои бойцы — за ним
+    assert body["training"][0].get("spar") is None
+    assert not any(row.get("spar") for row in body["challenges"])
+
+
+async def test_a_free_fighter_stands_in_the_ring_list(db):
+    """Свой боец — такая же заявка, как у Тренера, и зовут его так же."""
+    from bot.webapp.fight import spar_row
+
+    owner = make_player(42, "Тайлер")
+    owner.level = 9
+    await db.save_player(owner)
+    row, npc = await a_squad_row(db, owner.user_id)
+
+    call = spar_row(row, npc, owner, busy=False)
+    assert call["npc"] is True and call["spar"] == npc.user_id
+    assert call["open"] is True
+    # Опыт идёт обоим — и бойцу, и хозяину за победу, — а в рейтинг и
+    # статистику спарринг не идёт: подпись говорит ровно это
+    assert "Опыт идёт обоим" in call["note"]
+    assert "статистику бой не идёт" in call["note"]
+    assert call["challenger"]["name"] == "Громила"
+    assert call["challenger"]["level"] == npc.level
+    assert call["mirror"] is False, "своего бойца под себя не подгоняют"
+
+
+async def test_a_busy_fighter_stays_in_the_list_but_greyed_out(db):
+    """Занятого не прячут, а гасят: исчезающая строка читается как сбой.
+
+    И у каждой занятости своя подпись: по ней видно, что делать —
+    забрать из больницы, снять с точки или подождать.
+    """
+    from bot.squad_service import to_hospital
+    from bot.webapp.fight import spar_row
+
+    owner = make_player(42, "Тайлер")
+    owner.level = 9
+    await db.save_player(owner)
+    row, npc = await a_squad_row(db, owner.user_id)
+
+    assert spar_row(row, npc, owner, busy=True)["open"] is False
+    assert "Уже на ринге" in spar_row(row, npc, owner, busy=True)["note"]
+
+    await db.set_squad_spot(npc.user_id, "bar")
+    row = (await db.squad_of(owner.user_id))[0]
+    held = spar_row(row, npc, owner, busy=False)
+    assert held["open"] is False and "точку" in held["note"]
+
+    await db.set_squad_spot(npc.user_id, "")
+    await to_hospital(db, npc.user_id)
+    row = (await db.squad_of(owner.user_id))[0]
+    hurt = spar_row(row, npc, owner, busy=False)
+    assert hurt["open"] is False and "больнице" in hurt["note"]
+
+
+async def test_the_squad_calls_come_from_the_database_not_the_ring(db):
+    """Строки отряда собирает служба отряда, а не сессия боёв.
+
+    Отряд живёт в базе, и за ним ходят туда: сессия боёв про него не
+    знает вовсе. Пустой отряд — пустой список, и у большинства новичков
+    он таким и будет.
+    """
+    from bot.squad_service import fighters
+
+    owner = make_player(42, "Тайлер")
+    owner.level = 9
+    await db.save_player(owner)
+    assert await fighters(db, owner.user_id) == []
+
+    await a_squad_row(db, owner.user_id)
+    held = await fighters(db, owner.user_id)
+    assert len(held) == 1 and held[0][1].nickname == "Громила"

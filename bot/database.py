@@ -38,6 +38,7 @@ from bot.game.progress import QuestLog
 from bot.game.turf import Owner
 from bot.game.looks import MALE
 from bot.game.modes import FightMode, mode_of
+from bot.game.mastery import FAMILY_CODES, HOLD_CODES, pack, unpack
 from bot.game.potions import ActiveEffect, get_potion
 from bot.game.world import DEFAULT_CITY
 from bot.models import CardMove, Player, Ring
@@ -114,6 +115,13 @@ CREATE TABLE IF NOT EXISTS players (
     study_tries     INTEGER NOT NULL DEFAULT 0,
     lesson_until    INTEGER NOT NULL DEFAULT 0,
     diplomas        TEXT    NOT NULL DEFAULT '',
+    -- Владение оружием: вложенные очки видов и хватов, строкой через
+    -- запятую — «swords:7,clubs_maces:2». Колонка на каждое из семи
+    -- направлений стоила бы семи колонок и миграции на каждое новое, а
+    -- спрашивают их всегда целиком и только у своего бойца. Запас не
+    -- хранится вовсе: он считается от уровня
+    mastery         TEXT    NOT NULL DEFAULT '',
+    holds           TEXT    NOT NULL DEFAULT '',
     -- За рулём: код машины и до какого часа она на руках. Пусто — боец
     -- идёт пешком. Машины лежат в `cars`, а здесь — та, что под ним
     -- сейчас: её спрашивают и дорога, и карточка, то есть все и всегда
@@ -1109,17 +1117,84 @@ CREATE TABLE IF NOT EXISTS mayor (
 -- Нанятые: наёмники семьи и патрульные города. Принадлежат бойцу, а
 -- не стороне: платит за них человек, и в его счёт они идут. `spot`
 -- пусто — нанятый в резерве, не выставлен никуда
-CREATE TABLE IF NOT EXISTS hirelings (
-    id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    owner_id INTEGER NOT NULL,
-    side     TEXT    NOT NULL,
-    grade    TEXT    NOT NULL,
-    spot     TEXT    NOT NULL DEFAULT '',
-    hired_at INTEGER NOT NULL DEFAULT 0
+-- Отряд: кто чей и чем отличается. Сам боец лежит в `players` с
+-- отрицательным номером — оттуда у него рюкзак, вещи, здоровье и
+-- травмы, как у всякого бойца города. Здесь только то, чего у игрока
+-- не бывает: хозяин, звёздность, лицо и койка в больнице.
+CREATE TABLE IF NOT EXISTS squad (
+    npc_id      INTEGER PRIMARY KEY,
+    owner_id    INTEGER NOT NULL,
+    stars       INTEGER NOT NULL DEFAULT 1,
+    face        INTEGER NOT NULL DEFAULT 1,
+    hired_at    INTEGER NOT NULL DEFAULT 0,
+    -- Час, когда бойца вынесли с точки. Ноль — он на ногах; иначе
+    -- лежит, пока хозяин не заберёт
+    hospital_at INTEGER NOT NULL DEFAULT 0,
+    -- Точка, которую держит. Пусто — свободен и может идти в бой
+    spot        TEXT    NOT NULL DEFAULT '',
+    -- Берёт ли хозяин этого бойца с собой в бой: в групповой бой клуба
+    -- и в рейд. Единица у одного бойца из отряда — больше одного за
+    -- хозяином не идёт
+    in_party    INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX IF NOT EXISTS hirelings_owner ON hirelings(owner_id);
-CREATE INDEX IF NOT EXISTS hirelings_spot ON hirelings(spot);
+CREATE INDEX IF NOT EXISTS squad_owner ON squad(owner_id);
+CREATE INDEX IF NOT EXISTS squad_spot ON squad(spot);
+
+-- Недельная витрина школы: три кандидата на игрока. Держится неделей,
+-- а не часом показа, и потому в ключе стоит начало недели: повторный
+-- заход в ту же неделю достаёт тех же троих, а не бросает заново.
+CREATE TABLE IF NOT EXISTS recruit_offers (
+    owner_id   INTEGER NOT NULL,
+    week       INTEGER NOT NULL,
+    slot       INTEGER NOT NULL,
+    class_code TEXT    NOT NULL,
+    stars      INTEGER NOT NULL,
+    face       INTEGER NOT NULL,
+    name       TEXT    NOT NULL,
+    -- Купленного кандидата со стенда не убираем, а гасим: по стенду
+    -- видно, кого уже взяли, и место не занимает кто-то новый
+    taken      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_id, week, slot)
+);
+
+-- Сколько пересмотров витрины куплено на этой неделе. Отдельной
+-- строкой, а не полем в витрине: витрина переписывается каждым
+-- пересмотром, а счёт пересмотров переживает их все
+CREATE TABLE IF NOT EXISTS recruit_rolls (
+    owner_id INTEGER NOT NULL,
+    week     INTEGER NOT NULL,
+    done     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_id, week)
+);
+
+-- Трансферный рынок школы: кто выставлен и почём. Строка живёт, пока
+-- лот не купят или не снимут; боец при этом остаётся в отряде хозяина
+-- и дерётся как обычно — продаётся не место, а человек
+CREATE TABLE IF NOT EXISTS transfers (
+    npc_id    INTEGER PRIMARY KEY,
+    owner_id  INTEGER NOT NULL,
+    price     INTEGER NOT NULL,
+    listed_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS transfers_owner ON transfers(owner_id);
+
+-- Встречные предложения по лоту: деньгами или своим бойцом с доплатой.
+-- Решает продавец, поэтому предложение живёт до его ответа, а не
+-- списывает деньги сразу: иначе покупатель платил бы за ожидание
+CREATE TABLE IF NOT EXISTS transfer_bids (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    npc_id   INTEGER NOT NULL,
+    buyer_id INTEGER NOT NULL,
+    -- Свой боец в обмен. Ноль — предложение одними деньгами
+    give_id  INTEGER NOT NULL DEFAULT 0,
+    extra    INTEGER NOT NULL DEFAULT 0,
+    made_at  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS transfer_bids_lot ON transfer_bids(npc_id);
+CREATE INDEX IF NOT EXISTS transfer_bids_buyer ON transfer_bids(buyer_id);
 
 -- Разовые работы по живой базе: сброс точек, пересчёт — всё, что
 -- делается один раз и не должно повториться при перезапуске. Миграции
@@ -1324,6 +1399,13 @@ CREATE INDEX IF NOT EXISTS ladder_places_owed
     ON ladder_places(period, paid_at);
 """
 
+# Списки и счётчики клуба — про людей. Боец с отрицательным номером
+# человеком не является: так заведён Тренер, у которого есть и запись, и
+# здоровье, и уровень, но нет ни места в рейтинге, ни строки в списке
+# игроков, ни карточки в поиске. У Телеграма отрицательных номеров не
+# бывает, и живого бойца это условие не отрежет никогда
+HUMANS = "user_id > 0"
+
 PLAYER_COLUMNS = (
     "user_id, nickname, class_code, avatar, avatar_file_id, look, strength, "
     "agility, intuition, endurance, free_points, level, exp, total_exp, "
@@ -1336,7 +1418,7 @@ PLAYER_COLUMNS = (
     "account_debt, shift_until, "
     "shift_day, shift_minutes, "
     "study_code, study_since, study_lessons, study_day, study_exam_at, "
-    "study_tries, lesson_until, diplomas, car, car_until"
+    "study_tries, lesson_until, diplomas, mastery, holds, car, car_until"
 )
 
 # Колонки, добавленные после первой версии: их дописываем в уже живые базы.
@@ -1399,6 +1481,9 @@ MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("study_tries", "INTEGER NOT NULL DEFAULT 0"),
     ("lesson_until", "INTEGER NOT NULL DEFAULT 0"),  # 0 — занятие не идёт
     ("diplomas", "TEXT NOT NULL DEFAULT ''"),  # коды сданных курсов
+    # Владение оружием: вложенные очки видов и хватов
+    ("mastery", "TEXT NOT NULL DEFAULT ''"),
+    ("holds", "TEXT NOT NULL DEFAULT ''"),
     # За рулём: что под бойцом и до какого часа. Пусто — пешком
     ("car", "TEXT NOT NULL DEFAULT ''"),
     ("car_until", "INTEGER NOT NULL DEFAULT 0"),
@@ -1508,6 +1593,109 @@ class Database:
         await self._migrate_card_log()
         await self._migrate_dojo()
         await self._migrate_jail()
+        await self._migrate_squad()
+        await self._clear_npc_rating()
+        await self._restat_squad()
+
+    async def _clear_npc_rating(self) -> None:
+        """Снять рейтинг с городских: в лестнице они не стоят.
+
+        Заводились они с обычной стартовой тысячей — числом, которого
+        не заработали и потерять не могут, — и в карточке Тренера или
+        бойца отряда оно выглядело как настоящее место в рейтинге.
+        Новые городские приходят с нулём, а старым его снимаем здесь.
+        """
+        cursor = await self.conn.execute(
+            "UPDATE players SET rating = 0 WHERE user_id < 0 AND rating <> 0"
+        )
+        await self.conn.commit()
+        if cursor.rowcount:
+            logger.info("База обновлена: снят рейтинг у %s городских", cursor.rowcount)
+
+    async def _restat_squad(self) -> None:
+        """Доложить бойцам отряда очки их уровня.
+
+        Характеристики бойца — не его имущество, а вывод из трёх чисел:
+        класс, звёздность, уровень. В строке они лежат слепком, и
+        пересчитывает его только повышение: взял уровень — `restat`
+        сложил всё заново. Пока правило не менялось, этого хватало.
+
+        Потом бойцу вложили промежуточные апы его уровня: раздавать их
+        некому, и без них он был слабее одноуровневого игрока на три
+        очка только потому, что у него нет руки, которой очко берут.
+        Новые бойцы приходят уже с ними, но нанятому раньше новое
+        правило не из чего применить: повышения он с тех пор не брал, а
+        на первом уровне и не возьмёт — выше хозяина боец не растёт.
+        Такой боец так и стоял бы недоложенным.
+
+        Поэтому слепок сверяется с правилом на каждом запуске и
+        переписывается, когда разошёлся. Это не разовая починка одной
+        правки, а то же, что делает повышение, — только для бойцов,
+        которым повышаться незачем.
+        """
+        from bot.game.classes import get_class
+        from bot.game.squad import npc_stats
+
+        async with self.conn.execute(
+            "SELECT p.user_id, p.class_code, p.level, p.strength, p.agility, "
+            "       p.intuition, p.endurance, p.free_points, s.stars "
+            "  FROM squad s JOIN players p ON p.user_id = s.npc_id"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        fixed = 0
+        for row in rows:
+            try:
+                fclass = get_class(row["class_code"])
+            except ValueError:  # pragma: no cover - битый класс в базе
+                logger.warning(
+                    "У бойца %s неизвестный класс %r, характеристики не трогаем",
+                    row["user_id"], row["class_code"],
+                )
+                continue
+            stats = npc_stats(fclass, int(row["stars"]), int(row["level"]))
+            was = (
+                row["strength"], row["agility"], row["intuition"],
+                row["endurance"], row["free_points"],
+            )
+            # Свободных очков у бойца не бывает: раздать их некому, и
+            # оставить их значило бы показать в карточке кнопку, которой
+            # не на что нажать
+            now = (
+                stats.strength, stats.agility, stats.intuition,
+                stats.endurance, 0,
+            )
+            if was == now:
+                continue
+            await self.conn.execute(
+                "UPDATE players"
+                "   SET strength = ?, agility = ?, intuition = ?,"
+                "       endurance = ?, free_points = 0"
+                " WHERE user_id = ?",
+                (*now[:4], int(row["user_id"])),
+            )
+            fixed += 1
+        if fixed:
+            await self.conn.commit()
+            logger.info(
+                "База обновлена: пересчитаны характеристики %s бойцов отряда", fixed
+            )
+
+    async def _migrate_squad(self) -> None:
+        """Дописать отряду, кого хозяин берёт с собой в бой.
+
+        Отряд появился раньше этой колонки, и на живой базе `CREATE
+        TABLE IF NOT EXISTS` её не добавит: таблица уже есть. У старых
+        строк ноль — хозяин ходит один, пока сам не выберет бойца.
+        """
+        async with self.conn.execute("PRAGMA table_info(squad)") as cursor:
+            columns = {row["name"] for row in await cursor.fetchall()}
+        if not columns or "in_party" in columns:
+            return
+        await self.conn.execute(
+            "ALTER TABLE squad ADD COLUMN in_party INTEGER NOT NULL DEFAULT 0"
+        )
+        await self.conn.commit()
+        logger.info("База обновлена: добавлена колонка squad.in_party")
 
     async def _migrate_jail(self) -> None:
         """Дописать камере, когда отсидка началась и кто посадил.
@@ -2124,9 +2312,10 @@ class Database:
                 job_salary, account_debt, shift_until, shift_day, shift_minutes,
                 study_code, study_since, study_lessons, study_day,
                 study_exam_at, study_tries, lesson_until, diplomas,
+                mastery, holds,
                 car, car_until
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(user_id) DO UPDATE SET
                 nickname       = excluded.nickname,
                 class_code     = excluded.class_code,
@@ -2184,6 +2373,8 @@ class Database:
                 study_tries     = excluded.study_tries,
                 lesson_until    = excluded.lesson_until,
                 diplomas        = excluded.diplomas,
+                mastery         = excluded.mastery,
+                holds           = excluded.holds,
                 car             = excluded.car,
                 car_until       = excluded.car_until
             """,
@@ -2246,6 +2437,8 @@ class Database:
                 player.study_tries,
                 player.lesson_until,
                 ",".join(player.diplomas),
+                pack(player.mastery),
+                pack(player.holds),
                 player.car,
                 player.car_until,
             ),
@@ -2278,7 +2471,8 @@ class Database:
     async def find_by_nickname(self, nickname: str) -> Player | None:
         """Боец по прозвищу. Регистр не важен: прозвище — не пароль."""
         async with self.conn.execute(
-            f"SELECT {PLAYER_COLUMNS} FROM players WHERE lower(nickname) = lower(?)",
+            f"SELECT {PLAYER_COLUMNS} FROM players "
+            f"WHERE lower(nickname) = lower(?) AND {HUMANS}",
             (nickname,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -2288,6 +2482,7 @@ class Database:
         async with self.conn.execute(
             f"""
             SELECT {PLAYER_COLUMNS} FROM players
+            WHERE {HUMANS}
             ORDER BY rating DESC, wins DESC, level DESC
             LIMIT ?
             """,
@@ -2309,7 +2504,7 @@ class Database:
         async with self.conn.execute(
             f"""
             SELECT {PLAYER_COLUMNS} FROM players
-            WHERE location = ? OR travel_to = ?
+            WHERE (location = ? OR travel_to = ?) AND {HUMANS}
             ORDER BY seen_at DESC
             LIMIT ?
             """,
@@ -2323,6 +2518,7 @@ class Database:
         async with self.conn.execute(
             f"""
             SELECT {PLAYER_COLUMNS} FROM players
+            WHERE {HUMANS}
             ORDER BY rating DESC, level DESC, wins DESC
             LIMIT ?
             """,
@@ -2343,12 +2539,14 @@ class Database:
         """
         if level > 0:
             async with self.conn.execute(
-                "SELECT COUNT(*) AS n FROM players WHERE level = ?", (level,)
+                f"SELECT COUNT(*) AS n FROM players "
+                f"WHERE level = ? AND {HUMANS}",
+                (level,),
             ) as cursor:
                 row = await cursor.fetchone()
             return int(row["n"]) if row else 0
         async with self.conn.execute(
-            "SELECT COUNT(*) AS n FROM players"
+            f"SELECT COUNT(*) AS n FROM players WHERE {HUMANS}"
         ) as cursor:
             row = await cursor.fetchone()
         return int(row["n"]) if row else 0
@@ -2380,7 +2578,7 @@ class Database:
         игроку то, чего там не найдётся.
         """
         async with self.conn.execute(
-            "SELECT DISTINCT level FROM players ORDER BY level"
+            f"SELECT DISTINCT level FROM players WHERE {HUMANS} ORDER BY level"
         ) as cursor:
             return [int(row["level"]) for row in await cursor.fetchall()]
 
@@ -2420,7 +2618,7 @@ class Database:
             if by_name
             else "rating DESC, level DESC, wins DESC, user_id ASC"
         )
-        where = "WHERE level = ?" if level > 0 else ""
+        where = f"WHERE {HUMANS}" + (" AND level = ?" if level > 0 else "")
         tail = ((level,) if level > 0 else ()) + (max(1, limit), max(0, offset))
         async with self.conn.execute(
             f"""
@@ -2457,7 +2655,7 @@ class Database:
         async with self.conn.execute(
             f"""
             SELECT {PLAYER_COLUMNS} FROM players
-            WHERE lower(nickname) LIKE ? ESCAPE '\\'
+            WHERE lower(nickname) LIKE ? ESCAPE '\\' AND {HUMANS}
             ORDER BY (lower(nickname) LIKE ? ESCAPE '\\') DESC,
                      length(nickname) ASC,
                      rating DESC,
@@ -4627,79 +4825,293 @@ class Database:
         await self.conn.commit()
         return cursor.rowcount
 
-    # ---------- нанятые: наёмники и патрульные ----------
+    # ---------- отряд ----------
 
-    async def hire(
-        self, owner_id: int, side: str, grade: str, now: int
-    ) -> int:
-        """Записать нанятого. Возвращает его номер."""
-        cursor = await self.conn.execute(
-            "INSERT INTO hirelings (owner_id, side, grade, hired_at) "
-            "VALUES (?,?,?,?)",
-            (owner_id, side, grade, now),
-        )
-        await self.conn.commit()
-        return int(cursor.lastrowid)
-
-    async def hirelings_of(self, owner_id: int) -> list[dict]:
-        """Все нанятые этого бойца: и в резерве, и на точках."""
+    async def squad_of(self, owner_id: int) -> list[dict]:
+        """Весь отряд этого игрока — и на ногах, и в больнице."""
         async with self.conn.execute(
-            "SELECT * FROM hirelings WHERE owner_id = ? ORDER BY id",
+            # Номера идут вниз (−100, −101, …), поэтому по убыванию:
+            # отряд читается в порядке найма, а не наоборот
+            "SELECT * FROM squad WHERE owner_id = ? "
+            "ORDER BY hired_at, npc_id DESC",
             (owner_id,),
         ) as cursor:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def hirelings_at(self, spot: str) -> list[dict]:
-        """Кто стоит на этой точке. Пусто — только городская охрана."""
+    async def squad_row(self, npc_id: int) -> dict | None:
+        """Строка отряда по бойцу. Пусто — такого бойца нет ни у кого."""
         async with self.conn.execute(
-            "SELECT * FROM hirelings WHERE spot = ? ORDER BY id", (spot,)
+            "SELECT * FROM squad WHERE npc_id = ?", (npc_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def squad_at(self, spot: str) -> list[dict]:
+        """Кто держит эту точку."""
+        async with self.conn.execute(
+            "SELECT * FROM squad WHERE spot = ? ORDER BY npc_id", (spot,)
         ) as cursor:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def posted_counts(self) -> dict[str, int]:
-        """Сколько нанятых на каждой точке — для карты одним запросом."""
+    async def next_npc_id(self) -> int:
+        """Свободный отрицательный номер под нового бойца.
+
+        Номера идут вниз от сотни: единицу занял Тренер, а запас между
+        ним и отрядом оставлен нарочно — под других людей без аккаунта,
+        которых город заведёт позже.
+        """
         async with self.conn.execute(
-            "SELECT spot, COUNT(*) AS total FROM hirelings "
-            "WHERE spot <> '' GROUP BY spot"
+            "SELECT MIN(user_id) FROM players WHERE user_id < 0"
+        ) as cursor:
+            row = await cursor.fetchone()
+        lowest = (row[0] if row and row[0] is not None else 0) or 0
+        return min(-100, lowest - 1)
+
+    async def add_squad(
+        self, npc_id: int, owner_id: int, stars: int, face: int, hired_at: int
+    ) -> None:
+        """Записать бойца в отряд."""
+        await self.conn.execute(
+            "INSERT INTO squad (npc_id, owner_id, stars, face, hired_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (npc_id, owner_id, stars, face, hired_at),
+        )
+        await self.conn.commit()
+
+    async def drop_squad(self, npc_id: int) -> None:
+        """Убрать бойца из отряда. Саму карточку чистит служба."""
+        await self.conn.execute("DELETE FROM squad WHERE npc_id = ?", (npc_id,))
+        await self.conn.commit()
+
+    async def hand_over_squad(self, npc_id: int, owner_id: int) -> None:
+        """Передать бойца другому хозяину: трансфер и обмен.
+
+        Точка при этом слетает: держать чужую точку человек нового
+        хозяина не может, а снимать её молча нельзя — это видно в бою.
+        Слетает и выбор «идёт в бой»: его делал прежний хозяин, и новый
+        не должен обнаружить в своём рейде бойца, которого не звал.
+        """
+        await self.conn.execute(
+            "UPDATE squad SET owner_id = ?, spot = '', in_party = 0 "
+            "WHERE npc_id = ?",
+            (owner_id, npc_id),
+        )
+        await self.conn.commit()
+
+    async def set_squad_hospital(self, npc_id: int, moment: int) -> None:
+        """Положить бойца в больницу или выписать его (ноль)."""
+        await self.conn.execute(
+            "UPDATE squad SET hospital_at = ?, spot = '' WHERE npc_id = ?"
+            if moment
+            else "UPDATE squad SET hospital_at = ? WHERE npc_id = ?",
+            (moment, npc_id),
+        )
+        await self.conn.commit()
+
+    async def set_squad_spot(self, npc_id: int, spot: str) -> None:
+        """Поставить бойца на точку или снять с неё (пустая строка)."""
+        await self.conn.execute(
+            "UPDATE squad SET spot = ? WHERE npc_id = ?", (spot, npc_id)
+        )
+        await self.conn.commit()
+
+    async def set_squad_party(self, npc_id: int, on: bool) -> None:
+        """Взять бойца с собой в бой или оставить дома.
+
+        Выбор у каждого бойца свой: взять можно и одного, и весь отряд.
+        Прежних выбранных это не трогает — хозяин собирает состав сам,
+        и снимать за него кого-то было бы правкой его решения.
+        """
+        await self.conn.execute(
+            "UPDATE squad SET in_party = ? WHERE npc_id = ?",
+            (1 if on else 0, npc_id),
+        )
+        await self.conn.commit()
+
+    async def squad_party(self, owner_id: int) -> list[dict]:
+        """Бойцы, которых хозяин берёт с собой. Пусто — идёт один.
+
+        Занятых не отдаём: они держат точку или лежат в больнице, и
+        спор режимов за одного бойца решается здесь, а не в бою.
+        Порядок — найма, как и во всём отряде: состав читается так же,
+        как вкладка, и номера в бою раздаются в том же порядке.
+        """
+        async with self.conn.execute(
+            "SELECT * FROM squad WHERE owner_id = ? AND in_party = 1 "
+            "AND spot = '' AND hospital_at = 0 ORDER BY hired_at, npc_id DESC",
+            (owner_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- витрина найма ----------
+
+    async def recruit_offers(self, owner_id: int, week: int) -> list[dict]:
+        """Кандидаты этой недели у этого игрока."""
+        async with self.conn.execute(
+            "SELECT * FROM recruit_offers WHERE owner_id = ? AND week = ? "
+            "ORDER BY slot",
+            (owner_id, week),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    async def put_recruit_offers(
+        self, owner_id: int, week: int, rows: list[dict]
+    ) -> None:
+        """Выложить новую витрину, стерев прежнюю этой же недели."""
+        await self.conn.execute(
+            "DELETE FROM recruit_offers WHERE owner_id = ? AND week = ?",
+            (owner_id, week),
+        )
+        await self.conn.executemany(
+            "INSERT INTO recruit_offers "
+            "(owner_id, week, slot, class_code, stars, face, name) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    owner_id,
+                    week,
+                    number,
+                    one["class_code"],
+                    one["stars"],
+                    one["face"],
+                    one["name"],
+                )
+                for number, one in enumerate(rows)
+            ],
+        )
+        await self.conn.commit()
+
+    async def take_recruit_offer(
+        self, owner_id: int, week: int, slot: int
+    ) -> bool:
+        """Погасить кандидата. Ложь — его уже забрали этим же запросом.
+
+        Проверка и гашение одним оператором: два нажатия подряд не
+        должны дать двух бойцов по одной цене.
+        """
+        cursor = await self.conn.execute(
+            "UPDATE recruit_offers SET taken = 1 "
+            "WHERE owner_id = ? AND week = ? AND slot = ? AND taken = 0",
+            (owner_id, week, slot),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def recruit_rolls(self, owner_id: int, week: int) -> int:
+        """Сколько пересмотров витрины куплено на этой неделе."""
+        async with self.conn.execute(
+            "SELECT done FROM recruit_rolls WHERE owner_id = ? AND week = ?",
+            (owner_id, week),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    async def bump_recruit_rolls(self, owner_id: int, week: int) -> int:
+        """Засчитать пересмотр и вернуть новый счёт."""
+        await self.conn.execute(
+            "INSERT INTO recruit_rolls (owner_id, week, done) VALUES (?, ?, 1) "
+            "ON CONFLICT(owner_id, week) DO UPDATE SET done = done + 1",
+            (owner_id, week),
+        )
+        await self.conn.commit()
+        return await self.recruit_rolls(owner_id, week)
+
+    # ---------- трансферный рынок ----------
+
+    async def put_transfer(self, npc_id: int, owner_id: int, price: int, at: int) -> None:
+        """Выставить бойца или переписать цену лота."""
+        await self.conn.execute(
+            "INSERT INTO transfers (npc_id, owner_id, price, listed_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(npc_id) DO UPDATE SET "
+            "owner_id = excluded.owner_id, price = excluded.price",
+            (npc_id, owner_id, price, at),
+        )
+        await self.conn.commit()
+
+    async def drop_transfer(self, npc_id: int) -> None:
+        """Снять лот и все встречные предложения по нему."""
+        await self.conn.execute("DELETE FROM transfers WHERE npc_id = ?", (npc_id,))
+        await self.conn.execute(
+            "DELETE FROM transfer_bids WHERE npc_id = ?", (npc_id,)
+        )
+        await self.conn.commit()
+
+    async def transfer_of(self, npc_id: int) -> dict | None:
+        """Лот по бойцу. Пусто — боец не выставлен."""
+        async with self.conn.execute(
+            "SELECT * FROM transfers WHERE npc_id = ?", (npc_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def list_transfers(self, limit: int = 50) -> list[dict]:
+        """Витрина трансферов: свежие лоты первыми."""
+        async with self.conn.execute(
+            "SELECT * FROM transfers ORDER BY listed_at DESC, npc_id LIMIT ?",
+            (limit,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    async def add_transfer_bid(
+        self, npc_id: int, buyer_id: int, give_id: int, extra: int, at: int
+    ) -> int:
+        """Оставить встречное предложение по лоту."""
+        cursor = await self.conn.execute(
+            "INSERT INTO transfer_bids (npc_id, buyer_id, give_id, extra, made_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (npc_id, buyer_id, give_id, extra, at),
+        )
+        await self.conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    async def transfer_bids(self, npc_id: int) -> list[dict]:
+        """Все предложения по лоту, старые первыми."""
+        async with self.conn.execute(
+            "SELECT * FROM transfer_bids WHERE npc_id = ? ORDER BY id", (npc_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    async def transfer_bid(self, bid_id: int) -> dict | None:
+        async with self.conn.execute(
+            "SELECT * FROM transfer_bids WHERE id = ?", (bid_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def drop_transfer_bid(self, bid_id: int) -> bool:
+        """Снять предложение. Ложь — его уже сняли или приняли."""
+        cursor = await self.conn.execute(
+            "DELETE FROM transfer_bids WHERE id = ?", (bid_id,)
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def drop_transfer_bids(self, npc_id: int) -> None:
+        """Снять предложения, в которых этот боец отдавался в обмен."""
+        await self.conn.execute(
+            "DELETE FROM transfer_bids WHERE give_id = ?", (npc_id,)
+        )
+        await self.conn.commit()
+
+    async def posted_counts(self) -> dict[str, int]:
+        """Сколько бойцов на каждой точке — для карты одним запросом.
+
+        Лежачих не считаем: их сняли с точки, когда вынесли, но строка
+        с ними остаётся в отряде, и запрос без этого условия однажды
+        показал бы на карте охрану, которой там нет.
+        """
+        async with self.conn.execute(
+            "SELECT spot, COUNT(*) AS total FROM squad "
+            "WHERE spot <> '' AND hospital_at = 0 GROUP BY spot"
         ) as cursor:
             rows = await cursor.fetchall()
         return {str(row["spot"]): int(row["total"]) for row in rows}
-
-    async def post_hireling(self, hire_id: int, owner_id: int, spot: str) -> bool:
-        """Выставить своего нанятого на точку. False — он не твой или уже стоит."""
-        cursor = await self.conn.execute(
-            "UPDATE hirelings SET spot = ? WHERE id = ? AND owner_id = ? "
-            "AND spot = ''",
-            (spot, hire_id, owner_id),
-        )
-        await self.conn.commit()
-        return cursor.rowcount > 0
-
-    async def drop_hireling(self, hire_id: int) -> bool:
-        """Снять одного нанятого насовсем: его убили на точке."""
-        cursor = await self.conn.execute(
-            "DELETE FROM hirelings WHERE id = ?", (hire_id,)
-        )
-        await self.conn.commit()
-        return cursor.rowcount > 0
-
-    async def clear_spot(self, spot: str) -> int:
-        """Вынести всех нанятых с точки. Они гибнут насовсем."""
-        cursor = await self.conn.execute(
-            "DELETE FROM hirelings WHERE spot = ?", (spot,)
-        )
-        await self.conn.commit()
-        return cursor.rowcount
-
-    async def clear_all_hirelings(self) -> int:
-        """Распустить всех нанятых разом. Это для разовых работ."""
-        cursor = await self.conn.execute("DELETE FROM hirelings")
-        await self.conn.commit()
-        return cursor.rowcount
-
-    # ---------- выборы мэра ----------
 
     async def nominate(
         self, day: str, user_id: int, program: str, now: int
@@ -5433,7 +5845,17 @@ class Database:
         return cursor.rowcount > 0
 
     async def wanted(self, now: int = 0) -> list[dict]:
-        """По кому выписан ордер: заявление есть, задержания нет."""
+        """По кому выписан ордер: заявление есть, задержания нет.
+
+        `now` — миг, на который смотрят: по нему отсекаются дела с
+        просроченным ордером. Две недели не нашли человека — дело
+        остаётся в базе историей, но задерживать по нему уже нельзя.
+        Ноль просит весь список, не глядя на срок: так его читает
+        сводка участка, где просроченные дела тоже видно.
+        """
+        from bot.game.police import WARRANT_TTL
+
+        since = max(0, now - WARRANT_TTL) if now else 0
         async with self.conn.execute(
             """
             SELECT suspect_id,
@@ -5441,10 +5863,11 @@ class Database:
                    SUM(loot)  AS loot,
                    MIN(filed_at) AS since
             FROM police_cases
-            WHERE filed_at > 0 AND arrested_at = 0
+            WHERE filed_at > ? AND arrested_at = 0
             GROUP BY suspect_id
             ORDER BY since
-            """
+            """,
+            (since,),
         ) as cursor:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
@@ -5452,26 +5875,34 @@ class Database:
     async def close_cases(
         self, suspect_id: int, officer_id: int, now: int
     ) -> int:
-        """Закрыть задержанием все дела этого мафиози. Отдаёт сумму.
+        """Закрыть задержанием живые дела этого мафиози. Отдаёт сумму.
 
         Сумму считаем до записи: после неё `arrested_at` уже стоит, и
         отличить только что закрытые дела от закрытых вчера нельзя.
+
+        Просроченные дела задержание не закрывает и денег по ним не
+        возвращает: ордера по ним нет, и пришли не за ними. Иначе срок
+        давности был бы наполовину ненастоящим — задержали по свежему
+        делу, а заплатил бы человек за все прежние.
         """
+        from bot.game.police import WARRANT_TTL
+
+        since = max(0, now - WARRANT_TTL)
         async with self.conn.execute(
             """
             SELECT COALESCE(SUM(loot), 0) AS loot FROM police_cases
-            WHERE suspect_id = ? AND filed_at > 0 AND arrested_at = 0
+            WHERE suspect_id = ? AND filed_at > ? AND arrested_at = 0
             """,
-            (suspect_id,),
+            (suspect_id, since),
         ) as cursor:
             row = await cursor.fetchone()
         loot = int(row["loot"]) if row else 0
         await self.conn.execute(
             """
             UPDATE police_cases SET arrested_at = ?, arrested_by = ?
-            WHERE suspect_id = ? AND filed_at > 0 AND arrested_at = 0
+            WHERE suspect_id = ? AND filed_at > ? AND arrested_at = 0
             """,
-            (now, officer_id, suspect_id),
+            (now, officer_id, suspect_id, since),
         )
         await self.conn.commit()
         return loot
@@ -6767,6 +7198,31 @@ class Database:
             rows = await cursor.fetchall()
         return [(int(row["user_id"]), str(row["code"])) for row in rows]
 
+    async def worn_in_hands(self) -> dict[int, list[tuple[str, str]]]:
+        """Что у кого надето в руках: по бойцу — список «код вещи, клетка».
+
+        Нужно разовой работе про владение оружием: минимум очков под
+        надетое считается по тому, что уже на бойце, и перебрать это
+        надо разом, а не по бойцу. Из рук, а не из всего инвентаря:
+        владения требуют только вещи в руках, и тянуть ради них
+        рюкзаки всего города было бы лишней работой.
+        """
+        async with self.conn.execute(
+            f"""
+            SELECT i.user_id, i.code, i.slot FROM inventory AS i
+            JOIN players AS p ON p.user_id = i.user_id
+            WHERE i.slot IN ('weapon', 'offhand') AND p.{HUMANS}
+            ORDER BY i.user_id, i.slot
+            """
+        ) as cursor:
+            rows = await cursor.fetchall()
+        worn: dict[int, list[tuple[str, str]]] = {}
+        for row in rows:
+            worn.setdefault(int(row["user_id"]), []).append(
+                (str(row["code"]), str(row["slot"]))
+            )
+        return worn
+
     async def take_quest(self, user_id: int, code: str, now: int) -> None:
         """Записать взятое задание. Второй раз то же не берут."""
         await self.conn.execute(
@@ -6811,6 +7267,34 @@ class Database:
         if cursor.rowcount > 0:
             logger.info("Боец %s сдал задание %s", user_id, code)
         return cursor.rowcount > 0
+
+    async def wipe_mastery(self) -> int:
+        """Обнулить оба пула владения у всех бойцов. Возвращает, скольких задело.
+
+        Нужно разовой работе по живой базе: виды оружия переехали на тип
+        урона, и прежние коды (`swords`, `hammers_axes`) теперь ничьи.
+        Разбор их и так отбрасывает, то есть вложенное уже пропало, —
+        но строки в базе остались, и чистим их здесь, чтобы в колонке не
+        лежало то, чего в игре нет.
+
+        Очки от этого не теряются: запас считается от уровня, и пустая
+        строка означает «всё свободно». Снимаем одним запросом, как
+        журнал заданий: сброс идёт всем сразу, и перебор по игрокам
+        держал бы базу в полуразобранном виде ровно столько, сколько
+        идёт перебор.
+        """
+        async with self.conn.execute(
+            f"SELECT COUNT(*) AS n FROM players "
+            f"WHERE {HUMANS} AND (mastery != '' OR holds != '')"
+        ) as cursor:
+            row = await cursor.fetchone()
+        touched = int(row["n"]) if row else 0
+        await self.conn.execute(
+            f"UPDATE players SET mastery = '', holds = '' WHERE {HUMANS}"
+        )
+        await self.conn.commit()
+        logger.info("Владение сброшено: бойцов с вложенным было %s", touched)
+        return touched
 
     async def clear_quests(self) -> int:
         """Стереть журнал заданий у всех. Возвращает, сколько записей сняли.
@@ -8591,6 +9075,73 @@ class Database:
             row = await cursor.fetchone()
         return int(row["fights"]) if row else 0
 
+    async def count_duels_with(
+        self, user_id: int, rival_id: int, since: int
+    ) -> int:
+        """Сколько боёв между этими двумя было с указанного мига.
+
+        Считаются все, чем бы ни кончились: спарринг со своим бойцом —
+        это тренировка, и платят за неё по числу занятий, а не по
+        числу побед. Победами меряют Тренера: там опыт за выигранный
+        урок, и это разные вопросы к одной таблице.
+        """
+        async with self.conn.execute(
+            """
+            SELECT COUNT(*) AS fights FROM duels
+            WHERE ((challenger_id = ? AND opponent_id = ?)
+                OR (challenger_id = ? AND opponent_id = ?))
+              AND created_at >= datetime(?, 'unixepoch')
+            """,
+            (user_id, rival_id, rival_id, user_id, int(since)),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["fights"]) if row else 0
+
+    async def count_wins_over(
+        self, user_id: int, rival_id: int, since: int
+    ) -> int:
+        """Сколько раз этот боец побил того с указанного мига.
+
+        Нужно для Тренера: опыт за победу над ним урезается по счёту
+        побед за сутки, и считать их больше неоткуда — в самой записи
+        игрока бои с Тренером не откладываются.
+        """
+        async with self.conn.execute(
+            """
+            SELECT COUNT(*) AS wins FROM duels
+            WHERE winner_id = ?
+              AND (challenger_id = ? OR opponent_id = ?)
+              AND created_at >= datetime(?, 'unixepoch')
+            """,
+            (user_id, rival_id, rival_id, int(since)),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["wins"]) if row else 0
+
+    async def count_wins_over_squad(self, user_id: int, since: int) -> int:
+        """Сколько раз хозяин побил своих бойцов с указанного мига.
+
+        Счёт общий на весь отряд, а не на каждого бойца: иначе отряд из
+        шести стал бы шестью Тренерами, и качаться об него было бы
+        выгоднее, чем выходить в город. У Тренера счёт такой же — по
+        победам за сутки, — и урезание берётся оттуда же.
+
+        Проданный боец из счёта выпадает: он больше не твой, и бои с
+        ним были боями с другим отрядом.
+        """
+        async with self.conn.execute(
+            """
+            SELECT COUNT(*) AS wins FROM duels
+            WHERE winner_id = ?
+              AND (challenger_id IN (SELECT npc_id FROM squad WHERE owner_id = ?)
+                OR opponent_id IN (SELECT npc_id FROM squad WHERE owner_id = ?))
+              AND created_at >= datetime(?, 'unixepoch')
+            """,
+            (user_id, user_id, user_id, int(since)),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["wins"]) if row else 0
+
     async def recent_duels(self, chat_id: int, limit: int = 5) -> list[dict[str, Any]]:
         async with self.conn.execute(
             """
@@ -8683,6 +9234,11 @@ def _to_player(row: Iterable[Any]) -> Player:
     data["diplomas"] = [
         one for one in str(data.get("diplomas") or "").split(",") if one
     ]
+    # Владение лежит строкой, а у бойца это раскладка по направлениям.
+    # Чужие куски разбор отбрасывает сам: строка из будущей версии не
+    # должна ронять карточку
+    data["mastery"] = unpack(data.get("mastery") or "", FAMILY_CODES)
+    data["holds"] = unpack(data.get("holds") or "", HOLD_CODES)
     return Player(**data)
 
 

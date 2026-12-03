@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.board_service import RAID, Board, Pin
 from bot.config import Config
 from bot.database import Database
@@ -36,10 +37,12 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
+    random_action,
     resolve_round,
     spread_heal,
 )
 from bot.game.fightlog import turn_payload
+from bot.game.squad import raid_exp
 from bot.game.narrator import (
     echo_lines,
     plural,
@@ -141,6 +144,11 @@ class RaidLobby:
     record_id: int = 0
     members: dict[int, str] = field(default_factory=dict)  # боец → прозвище
     levels: dict[int, int] = field(default_factory=dict)
+    # Кто идёт за каждым записавшимся: прозвища его бойцов отряда.
+    # Объявление обязано их называть — банда против отряда выходит
+    # больше ровно на них (`RaidKind.roster`), и записывающийся должен
+    # видеть, с кем встретится, а не узнавать это в подвале
+    squads: dict[int, list[str]] = field(default_factory=dict)
     message_id: int | None = None
     task: asyncio.Task | None = None
     # Объявления о сборе, развешанные по веткам клуба
@@ -156,7 +164,18 @@ class RaidLobby:
 
     @property
     def total(self) -> int:
+        """Сколько мест занято. Бойцы отряда мест не занимают.
+
+        Места в сборе — людские: минимальный отряд проверяется по живым
+        игрокам, иначе один человек с отрядом открывал бы любой рейд в
+        одиночку.
+        """
         return len(self.members)
+
+    @property
+    def fighters_total(self) -> int:
+        """Сколько кулаков выйдет: люди и все их бойцы отряда."""
+        return self.total + sum(len(one) for one in self.squads.values())
 
     @property
     def is_full(self) -> bool:
@@ -375,6 +394,7 @@ class RaidService:
         self.voice = Announcer(bot)
         self.board = Board(db, self.voice)
         self.rng = rng or random.Random()
+        self.auto = AutoFight(self.handle_choice, RaidError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._lobbies: dict[int, RaidLobby] = {}
         self._raids: dict[int, RaidSession] = {}
@@ -572,6 +592,9 @@ class RaidService:
             self._by_chat[lobby.key] = lobby.id
         self._busy[opener.user_id] = "lobby"
         self._results.pop(opener.user_id, None)
+        # Отряд созвавшего — сразу в объявление: оно висит до первой
+        # правки, и до тех пор это единственное, что видит чат
+        await self._count_the_squads(lobby)
 
         message = await self.voice.send(
             chat_id,
@@ -651,6 +674,7 @@ class RaidService:
         return await self._start_from_lobby(lobby)
 
     async def _refresh_lobby(self, lobby: RaidLobby) -> None:
+        await self._count_the_squads(lobby)
         await self.voice.edit(
             lobby.chat_id,
             lobby.message_id,
@@ -658,6 +682,23 @@ class RaidService:
             reply_markup=raid_lobby_keyboard(lobby),
             cosmetic=True,
         )
+
+    async def _count_the_squads(self, lobby: RaidLobby) -> None:
+        """Пересобрать, кто идёт за каждым записавшимся.
+
+        Считаем на каждую правку объявления, а не один раз при записи:
+        состав хозяин меняет в карточке бойца, и между «записался» и
+        «вышли» он успевает передумать. Битых и занятых точкой
+        `companions` не берёт сам — значит, в объявлении стоят ровно те,
+        кто и выйдет.
+        """
+        from bot.squad_service import companions
+
+        lobby.squads = {}
+        for user_id in lobby.members:
+            party = await companions(self.db, user_id)
+            if party:
+                lobby.squads[user_id] = [npc.nickname for _, npc in party]
 
     async def _lobby_timer(self, lobby: RaidLobby) -> None:
         try:
@@ -712,10 +753,27 @@ class RaidService:
             )
             return None
 
-        fighters = {
-            user_id: Fighter.from_player(player, armed=True)
-            for user_id, player in players.items()
-        }
+        # Бойцы отряда идут с хозяевами — все, кого взяли, — но состав
+        # собирают не они: проверка минимального отряда прошла выше, по
+        # живым игрокам. Иначе один человек с отрядом открывал бы любой
+        # рейд в одиночку
+        from bot.game.art import recruit_face
+        from bot.squad_service import companions
+
+        faces: dict[int, str] = {}
+        for user_id in list(players):
+            for row, npc in await companions(self.db, user_id):
+                players[npc.user_id] = npc
+                # Лицо с витрины найма: классовый аватар показал бы в
+                # подвале не того бойца, которого хозяин растил
+                faces[npc.user_id] = recruit_face(int(row["face"]))
+
+        fighters = {}
+        for user_id, player in players.items():
+            one = Fighter.from_player(player, armed=True)
+            if faces.get(user_id):
+                one.picture = faces[user_id]
+            fighters[user_id] = one
         # Банда собирается под отряд, который вышел на самом деле, а не
         # под тот, что записался: кто не дошёл, того и противника нет
         enemies = raid_foes(
@@ -735,7 +793,10 @@ class RaidService:
         if session.key is not None:
             self._by_chat[session.key] = session.id
         for user_id in fighters:
-            self._busy[user_id] = "raid"
+            # Занятость — про людей: боец занят ровно потому, что занят
+            # его хозяин, и своей записи ему не нужно
+            if user_id > 0:
+                self._busy[user_id] = "raid"
 
         await self.voice.edit(
             lobby.chat_id, lobby.message_id, "🔔 Отряд собран — начинаем."
@@ -745,6 +806,21 @@ class RaidService:
         return session
 
     async def _start_wave(self, session: RaidSession) -> None:
+        """Открыть волну, а пока закрывать её некому — свести и открыть снова.
+
+        Цикл, а не вызов изнутри вызова: волна, в которой жать кнопки
+        некому, закрывается сама, и такие волны идут одна за другой —
+        когда людей вынесли, а бойцы отряда доигрывают бой. Вызовами
+        друг из друга это выросло бы в стопку на всю длину рейда.
+        """
+        while True:
+            if await self._open_wave(session) or session.finished:
+                return
+            if not await self._wrap_wave(session):
+                return
+
+    async def _open_wave(self, session: RaidSession) -> bool:
+        """Начать волну. Истина — ждём людей, ложь — закрывать её пора."""
         session.wave += 1
         # Новая волна — новая стойка, и у каждого противника своя: между
         # волнами они перекладывают щит и меняют замах
@@ -765,7 +841,44 @@ class RaidService:
             raid_panel(session, session.kind.turn_seconds),
         )
         session.prompt_message_id = message.message_id if message else None
+
+        # Бойцы отряда отрабатывают волну сразу: кнопок у них нет, и
+        # ждать их значило бы держать волну до конца таймера. Их размены
+        # уходят в тот же журнал и в ту же панель, что и людские
+        await self._squad_acts(session)
+        if session.finished:
+            return False
+        if self._judge(session) is not None or session.wave_over:
+            return False
+
         session.timer = asyncio.create_task(self._wave_timer(session, session.wave))
+        # Волна открыта — автобой берёт её через свою задержку
+        self.auto.arm(session)
+        return True
+
+    async def _squad_acts(self, session: RaidSession) -> None:
+        """Ход бойцов отряда: бьют и закрываются наугад, все сразу.
+
+        Наугад — тем же броском, каким дерётся охрана точки: отряд
+        помогает хозяину, а не играет за него.
+
+        Замка здесь нет нарочно: зовут отсюда из начала волны, а оно
+        приходит из нажатия или из таймера, и замок волны они держат
+        сами — второй заход за ним встал бы навсегда.
+        """
+        mine = [
+            uid for uid in session.alive_ids if uid < 0 and uid not in session.acted
+        ]
+        if not mine:
+            return
+        for user_id in mine:
+            self._exchange(
+                session, user_id, random_action(session.fighters[user_id], self.rng)
+            )
+            if self._judge(session) is not None:
+                break
+        await count_deeds(self.db, session.fighters)
+        await self._repaint(session)
 
     async def _wave_timer(self, session: RaidSession, wave: int) -> None:
         try:
@@ -936,6 +1049,12 @@ class RaidService:
         return heal_line(ability, gained, len(healed))
 
     def _judge(self, session: RaidSession) -> RaidOutcome | None:
+        """Рейд идёт, пока стоит хоть кто-то с одной из сторон.
+
+        Бойцы отряда — такая же сторона, как люди: хозяина вынесли, а
+        его отряд доигрывает бой до победы или до своей смерти. Поэтому
+        судье отдают всех, кто вышел.
+        """
         return judge_raid(session.enemies.values(), session.fighters)
 
     def _hint(self, choice: Choice, fighter: Fighter) -> str:
@@ -961,6 +1080,18 @@ class RaidService:
 
     async def _close_wave(self, session: RaidSession) -> None:
         """Волна отработана: рассказать, что вышло, и позвать следующую."""
+        while True:
+            if not await self._wrap_wave(session):
+                return
+            if await self._open_wave(session) or session.finished:
+                return
+
+    async def _wrap_wave(self, session: RaidSession) -> bool:
+        """Свести волну. Истина — пора открывать следующую.
+
+        Ложь — рейд кончился или ушёл в передышку: там своё время, и
+        волну откроет её таймер.
+        """
         self._cancel_timer(session)
         await self._close_panel(session, self._wave_report(session))
 
@@ -972,10 +1103,11 @@ class RaidService:
         outcome = self._judge(session)
         if outcome is not None:
             await self._finish(session, outcome)
-        elif session.strikes >= self.config.raid_strikes_per_break:
+            return False
+        if session.strikes >= self.config.raid_strikes_per_break:
             await self._take_a_break(session)
-        else:
-            await self._start_wave(session)
+            return False
+        return True
 
     def _wave_report(self, session: RaidSession) -> str:
         lines = [f"<b>⚔️ Волна {session.wave}</b>", ""]
@@ -1105,16 +1237,55 @@ class RaidService:
         spoils = session.kind.spoils
         # Один бросок на весь отряд: пьют все или никто
         shared = spoils.potion_for(self.rng) if outcome.won else None
-        party = list(session.fighters)
+        # **Доля идёт за каждого, кто вышел, а бойцовскую забирает
+        # хозяин.** Прежде кошель делили только люди, и хозяин с
+        # отрядом получал столько же, сколько пришедший один, — при
+        # том, что банда против него выходит больше ровно на его
+        # бойцов (`RaidKind.roster`). Нанимать отряд в рейд было
+        # невыгодно вдвойне: платить за него, чтобы противников стало
+        # больше, а заработать столько же.
+        #
+        # Теперь доля считается на всех вышедших, а потом бойцовские
+        # складываются к хозяйской: в поединке с боссом казино игрок с
+        # двумя бойцами забирает 300 кредитов вместо 100. Рейдов с
+        # делёжкой кошелька (`split=True`) в игре сейчас нет вовсе, а
+        # появится — такой кошель поделится на весь вышедший отряд, и
+        # бойцы разбавят долю чужим людям, но не своему хозяину.
+        #
         # Платим всем, кто вышел, а не только выжившим: упавший тоже
         # дрался, и его урон валил банду
-        shares = session.kind.shares(len(party)) if outcome.won else []
-        session.shares = dict(zip(party, shares))
-        top = set(outcome.top) if outcome.won else set()
+        everyone = list(session.fighters)
+        shares = session.kind.shares(len(everyone)) if outcome.won else []
+        mine = dict(zip(everyone, shares))
+        session.shares = {}
+        for user_id, share in mine.items():
+            taker = user_id
+            if user_id < 0:
+                row = await self.db.squad_row(user_id)
+                if row is None:  # pragma: no cover - бойца уволили по ходу
+                    continue
+                taker = int(row["owner_id"])
+            session.shares[taker] = session.shares.get(taker, 0) + share
+        # Лучший по урону может оказаться бойцом отряда — тогда вещь с
+        # полки забирает его хозяин: он за бойца платил, он его и
+        # растил. В ведомости урона боец при этом остаётся собой, и
+        # видно, кто банду валил на самом деле
+        top: set[int] = set()
+        if outcome.won:
+            for best in outcome.top:
+                if best > 0:
+                    top.add(best)
+                    continue
+                row = await self.db.squad_row(best)
+                if row is not None:
+                    top.add(int(row["owner_id"]))
         window = self.window_now(kind=session.kind)
         for user_id, fighter in session.fighters.items():
             player = await self.db.get_player(user_id)
             if player is None:  # pragma: no cover - персонажа удалили по ходу
+                continue
+            if user_id < 0:
+                await self._pay_the_squad(session, player, fighter, outcome)
                 continue
             # Рейд идёт по своему счёту: гопники и босс — не люди, и
             # валят их толпой. В победах и поражениях бойца остаются
@@ -1165,6 +1336,62 @@ class RaidService:
                 )
         return prizes
 
+    async def _pay_the_squad(
+        self,
+        session: RaidSession,
+        npc: Player,
+        fighter: Fighter,
+        outcome: RaidOutcome,
+    ) -> None:
+        """Бойцу отряда за рейд: опыт по уровню и набитому урону.
+
+        Ни долей, ни склянок, ни вещей: добычу делят люди, а бойцу от
+        подвала — рост. Платят каждому своё: шестеро за одним хозяином
+        зарабатывают по-разному, и больше получает тот, кто больше
+        набил. Зато травмы и износ — по общим правилам: вещи на нём
+        настоящие, и чинит их хозяин.
+
+        Здоровье записываем в любом случае: рейд не разбирает, победил
+        ты или нет.
+        """
+        from bot.squad_service import add_exp
+
+        # Рейд идёт бойцу в счёт подвала, как и человеку: по этим двум
+        # числам в карточке видно, сколько он ходил и сколько выиграл
+        npc.raid_fights += 1
+        if outcome.won:
+            npc.raid_wins += 1
+        injury = session.hurt.get(npc.user_id)
+        if injury is not None:
+            await hurt_player(self.db, npc, injury)
+        ruined = await wear_after_fight(
+            self.db, npc, None if outcome.draw else outcome.won, self.rng
+        )
+        if ruined:  # pragma: no cover - износ считается своим тестом
+            logger.info("Рейд износил вещи бойца %s: %s", npc.user_id, len(ruined))
+        npc.set_hp(fighter.hp)
+        await self.db.save_player(npc)
+        if not outcome.won:
+            return
+        row = await self.db.squad_row(npc.user_id)
+        if row is None:  # pragma: no cover - бойца уволили по ходу рейда
+            return
+        owner = await self.db.get_player(int(row["owner_id"]))
+        if owner is None:  # pragma: no cover - хозяина удалили
+            return
+        party = session.fighters
+        # Ставка — по уровню босса целиком, без обычной оговорки «не
+        # выше моего плюс два»: рейд и есть то, на чём отряд растёт, и
+        # разбор этого решения — в `raid_exp`
+        got = raid_exp(
+            fighter.damage_dealt,
+            npc.level,
+            max((one.level for one in session.enemies.values()), default=1),
+            sum(one.max_hp for one in party.values()),
+            max(1, len(party)),
+        )
+        await add_exp(self.db, npc, int(row["stars"]), owner, got)
+
     def _cancel_timer(self, session: RaidSession) -> None:
         timer = session.timer
         session.timer = None
@@ -1172,6 +1399,7 @@ class RaidService:
             timer.cancel()
 
     def _forget_raid(self, session: RaidSession) -> None:
+        self.auto.forget(session.id)
         self._raids.pop(session.id, None)
         if session.key is not None and self._by_chat.get(session.key) == session.id:
             self._by_chat.pop(session.key, None)

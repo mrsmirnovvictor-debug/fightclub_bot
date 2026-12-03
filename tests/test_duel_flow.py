@@ -53,6 +53,9 @@ class FakeBot:
     said: list[SentMessage] = field(default_factory=list)
     # Закрепы объявлений: (чат, сообщение)
     pinned: list[tuple[int, int]] = field(default_factory=list)
+    # Тихо ли закрепляли: Telegram на закреп шлёт своё уведомление, и
+    # вместе с самим объявлением их приходило два
+    pins_quiet: list[bool] = field(default_factory=list)
     unpinned: list[tuple[int, int]] = field(default_factory=list)
     _next_id: int = 100
 
@@ -69,8 +72,17 @@ class FakeBot:
         self.said.append(message)
         return message
 
-    async def pin_chat_message(self, chat_id, message_id, **kwargs):
+    # Подпись повторяет настоящую: `business_connection_id` стоит
+    # третьим, и позиционный вызов уехал бы в него
+    async def pin_chat_message(
+        self, chat_id, message_id, business_connection_id=None,
+        disable_notification=None, **kwargs
+    ):
+        assert business_connection_id is None, (
+            "в business_connection_id уехало лишнее: закреп зовут по именам"
+        )
         self.pinned.append((chat_id, message_id))
+        self.pins_quiet.append(bool(disable_notification))
 
     # Подпись повторяет настоящую из aiogram 3, включая порядок: там на
     # втором месте `business_connection_id`, а не `message_id`. Пока
@@ -583,11 +595,23 @@ async def test_accepting_while_having_own_challenge_withdraws_it(bot, db):
 
 
 async def heal_everyone(db, *user_ids: int) -> None:
-    """Отмотать восстановление: как будто прошло десять минут."""
+    """Отмотать восстановление: боец выходит на следующий бой свежим.
+
+    Запас восстанавливаем и травму снимаем. Травму — потому, что
+    `heal_full` её не трогает, а на ринг с ней не выпускают вовсе: если
+    травма увела характеристику в минус, боец «калека»
+    (`Player.crippled`), и `start_duel` отказывает. Помощник для того и
+    есть, чтобы следующий бой начался, и без снятия травмы серия из
+    трёх боёв разваливалась на третьем — ровно это и случилось, когда
+    правило доли добавило критов, а с ними и травм.
+    """
     for user_id in user_ids:
         player = await db.get_player(user_id)
         player.heal_full()
         await db.save_player(player)
+        # Травма живёт своей таблицей, и `save_player` её не пишет:
+        # снять её можно только так
+        await db.drop_injury(user_id)
 
 
 async def fight_to_the_end(service: DuelService, session) -> None:
@@ -1083,12 +1107,24 @@ async def armed_pair(db):
     from bot.game.classes import Stats
     from bot.inventory_service import buy, equip
 
+    from bot.game.equipment import get_item
+    from bot.game.mastery import required_for
+
+    # Вещи живые, с прилавка: снятую купить нельзя, и фикстура на этом
+    # падала, когда владелец убрал из игры выкидуху
     players = []
-    for user_id, nickname, code in ((1, "Тайлер", "pipe"), (2, "Марла", "switchblade")):
+    for user_id, nickname, code in ((1, "Тайлер", "pipe"), (2, "Марла", "awl")):
         player = make_player(user_id, nickname)
         player.level = 6
         player.credits = 800
-        player.apply_stats(Stats(strength=16, agility=14, intuition=12, endurance=14))
+        # Проворства ровно под требование строительного ножа четвёртой
+        # ступени: нож колющий, то есть вид трикстера, и спрашивает
+        # проворство — пятнадцать с правок 30 ноября
+        player.apply_stats(Stats(strength=16, agility=15, intuition=14, endurance=14))
+        # Владение под своё оружие: без очков вещь не наденется вовсе, а
+        # проверки ниже про бой с оружием, а не про раздачу очков
+        item = get_item(code)
+        player.mastery = {item.family: required_for(item.level_required)}
         await db.save_player(player)
         owned = await buy(db, player, code)
         await equip(db, player, owned.id)
@@ -1251,7 +1287,10 @@ async def test_a_knockout_in_the_third_turn_skips_the_break(bot, db):
     await play_round(service, session)
 
     assert service.duel_in_chat(CHAT_ID, THREAD_ID) is None
-    assert not any("окончен" in text for text in bot.log)
+    # Ищем именно гонг в конце раунда: слово «окончен» стоит и в словах
+    # судьи о нокауте, и раньше проверка ловила их заодно
+    assert not any("Судья разводит по углам" in text for text in bot.log)
+    assert not any("Гонг! Раунд" in text for text in bot.log)
     await service.shutdown()
 
 
@@ -1585,3 +1624,192 @@ async def test_the_fighter_payload_names_the_class_by_code_not_by_title():
         assert body["class_code"] == code, code
         assert body["fclass"] == fclass.title, "название тоже на месте"
         assert body["class_code"] != body["fclass"], code
+
+
+# ---------- лечение говорит о себе ----------
+
+
+async def test_healing_in_a_duel_goes_into_the_fight_log(bot, db):
+    """Лечение не ждёт удара — и без своей строки исчезает бесследно.
+
+    Рейд, блэкаут, бой отрядов и война за район говорили о лечении
+    словами, а дуэль молчала: нажавший видел личный ответ, а в журнале
+    хода здоровье просто оказывалось другим, чем было. По этому журналу
+    рисует сцена боя — и показывала полосу, которую объясняют только
+    удары, то есть не поднимала её вовсе.
+    """
+    from bot.game.abilities import MAX_ENERGY
+
+    service = make_service(bot, db)
+    await db.save_player(make_player(1, "Тайлер", "tank"))
+    await db.save_player(make_player(2, "Марла", "assassin"))
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+
+    healer = session.fighters[1]
+    healer.loadout.slots["recovery"] = 1
+    healer.energy = MAX_ENERGY
+    healer.hp = 3  # на трёх очках за лечение и хватаются
+
+    said = await service.use_ability(session.id, 1, "recovery")
+    assert "+" in said and "❤️" in said, said
+    assert healer.hp > 3, "здоровье вернулось"
+
+    # Ход ещё не считался: слова ждут ближайшего размена
+    assert session.notes, "лечение записано"
+    assert not session.rounds
+
+    await play_round(service, session)
+
+    assert session.rounds, "размен посчитан"
+    lines = session.rounds[0]["lines"]
+    # Голосом судьи и с остатком в скобках, как у удара: это такое же
+    # изменение здоровья, и читать его надо так же
+    assert any(
+        "Тайлер" in line and "переводит дух" in line and "+" in line
+        for line in lines
+    ), lines
+    assert any(f"/{healer.max_hp}]" in line for line in lines), lines
+    # Первыми строками: лечились раньше, чем били
+    assert "переводит дух" in lines[0], lines
+    assert not session.notes, "список снят, иначе строка повторится"
+
+    # И второй ход её уже не повторяет
+    await play_round(service, session)
+    if len(session.rounds) > 1:
+        assert not any(
+            "переводит дух" in line for line in session.rounds[1]["lines"]
+        )
+
+
+async def test_the_healing_line_reaches_the_judge_in_the_chat(bot, db):
+    """Ту же строку слышит ветка: судья говорит одно и то же везде."""
+    from bot.game.abilities import MAX_ENERGY
+
+    service = make_service(bot, db)
+    await db.save_player(make_player(1, "Тайлер", "tank"))
+    await db.save_player(make_player(2, "Марла", "assassin"))
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+    healer = session.fighters[1]
+    healer.loadout.slots["recovery"] = 1
+    healer.energy = MAX_ENERGY
+    healer.hp = 3
+
+    await service.use_ability(session.id, 1, "recovery")
+    await play_round(service, session)
+
+    everywhere = list(bot.texts) + list(getattr(bot, "log", []))
+    assert any("переводит дух" in text for text in everywhere), everywhere[-3:]
+
+
+# ---------- очередь удара при равном проворстве ----------
+
+
+async def test_on_equal_feet_the_one_who_pressed_first_strikes_first(bot, db):
+    """Проворство вровень — бьёт тот, кто раньше нажал.
+
+    Прежде такой размен считался одновременным, и очередь решала кость.
+    На экране это выглядело дико: боец получал удар, падал в ноль — и
+    всё равно успевал ответить, уже лёжа.
+    """
+    service = make_service(bot, db)
+    await db.save_player(make_player(1, "Тайлер", "assassin"))
+    await db.save_player(make_player(2, "Марла", "assassin"))
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+    # Ноги равны: иначе очередь решило бы проворство, а не рука
+    assert session.fighters[1].stats.agility == session.fighters[2].stats.agility
+    session.fighters[2].hp = 1
+
+    # Второй номер нажимает первым — и бьёт первым
+    await choose(service, session, 2, 0)
+    await choose(service, session, 1, 1)
+
+    last = session.rounds[-1]
+    assert last["resolution"] == "sequential", "размен снова одновременный"
+    hits = [one["attacker_id"] for one in last["strikes"]]
+    assert hits[0] == 2, hits
+
+    # А нажми первым первый номер — и очередь перевернётся
+    await service.shutdown()
+    service = make_service(bot, db)
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+    await choose(service, session, 1, 0)
+    await choose(service, session, 2, 1)
+    assert session.rounds[-1]["strikes"][0]["attacker_id"] == 1
+
+
+async def test_a_fallen_fighter_does_not_strike_back(bot, db):
+    """Добитый не отвечает: ход кончается там, где он упал."""
+    service = make_service(bot, db)
+    await db.save_player(make_player(1, "Тайлер", "assassin"))
+    await db.save_player(make_player(2, "Марла", "assassin"))
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+    session.fighters[2].hp = 1
+
+    await choose(service, session, 1, 0)
+    await choose(service, session, 2, 1)
+
+    last = session.rounds[-1]
+    assert last["winner_id"] == 1
+    # Удар в журнале один — первого. Ответа нет вовсе
+    assert [one["attacker_id"] for one in last["strikes"]] == [1], last["strikes"]
+    assert last["hp_after"]["2"] == 0
+
+
+async def test_without_a_press_the_exchange_stays_simultaneous(bot, db):
+    """Нажимать некому — размен прежний, одновременный.
+
+    На этом держатся бои, где руки нет вовсе: рейд, босс, прогон
+    баланса. Там очередь по-прежнему решает проворство, а вровень —
+    бьют оба.
+    """
+    from bot.game.classes import get_class
+    from bot.game.combat import Action, Fighter, Zone, resolve_round
+
+    stats = get_class("assassin").base_stats
+    first = Fighter(1, "А", get_class("assassin"), stats)
+    second = Fighter(2, "Б", get_class("assassin"), stats)
+    first.hp = second.hp = 1
+    blow = Action(attacks=(Zone.HEAD,), block=(Zone.LEGS, Zone.BELT))
+
+    result = resolve_round(first, blow, second, blow, 1, random.Random(1))
+
+    assert result.simultaneous is True
+    assert len({one.attacker_id for one in result.strikes}) == 2
+
+
+async def test_changing_your_mind_does_not_buy_back_the_queue(bot, db):
+    """Передумал — бьёшь в другую зону, но очередь уже занята.
+
+    Иначе менять решение значило бы отдавать ход сопернику: нажал,
+    передумал — и вот ты уже второй.
+    """
+    service = make_service(bot, db)
+    await db.save_player(make_player(1, "Тайлер", "assassin"))
+    await db.save_player(make_player(2, "Марла", "assassin"))
+    session = await service.start_duel(
+        CHAT_ID, THREAD_ID, await db.get_player(1), await db.get_player(2)
+    )
+
+    # Первый выбрал всё — очередь за ним
+    await choose(service, session, 1, 0)
+    assert session.struck_first() == 1
+    # И передумал, уже после второго
+    await service.handle_choice(session.id, 2, "attack", "head")
+    await service.handle_choice(session.id, 1, "attack", "legs")
+
+    # Номер в очереди у него тот же, первый: передумавший не встаёт в
+    # хвост. Сравнивать тут надо сам номер — пока соперник не дожал
+    # свой выбор, «кто первый» ответит первым в любом случае
+    assert session.pressed_at[1] == 1, session.pressed_at
+    assert session.struck_first() == 1, session.pressed_at
+    await service.shutdown()

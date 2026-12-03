@@ -468,11 +468,19 @@ def test_an_npc_never_wears_what_his_class_cannot():
     достаётся щит, который живой ассасин с земли не поднял бы — и заодно
     лишает его второй руки. Теперь такое не надевается, и слот остаётся
     пустым.
+
+    Правило это про добор, а не про всё снаряжение: названное руками
+    остаётся на бойце, каким бы чужим оно ни было (см. следующий тест).
+    Выписывают такое нарочно, и гопникам-ассасинам выписан складной нож
+    фанатской полки — а полку эту владелец разметил трикстеру.
     """
     from bot.game.raid import BOSSES, GANG, boss_kit
 
     for one in (*GANG, *BOSSES):
+        named = {one.weapon, one.offhand, *one.gear}
         for slot, owned in boss_kit(one).items.items():
+            if owned.item.code in named:
+                continue
             allowed = owned.item.for_classes
             assert not allowed or one.class_code in allowed, (
                 f"{one.title}: {owned.item.code} не для класса {one.class_code}"

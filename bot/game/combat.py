@@ -46,6 +46,7 @@ from bot.game.abilities import (
     energy_gain,
 )
 from bot.game.equipment import BARE_HANDS, BARE_HANDS_ICON, Equipment, OwnedItem
+from bot.game.looks import FEMALE
 from bot.game.stats import (
     NO_LIMITS,
     BLOCK_BREAK_CHANCE,
@@ -55,6 +56,7 @@ from bot.game.stats import (
     MAX_ANTICRIT_TOTAL,
     MAX_BLOCK_HOLD,
     MAX_COUNTER_CHANCE,
+    MAX_CRIT_CHANCE,
     MAX_CRIT_TOTAL,
     MAX_DODGE_TOTAL,
     MIN_BLOCK_BREAK,
@@ -121,6 +123,23 @@ MAX_DODGE_CHANCE = 1.0 if NO_LIMITS else 0.8
 # Броня не может съесть больше этой доли удара: иначе комплект брони делает
 # лёгкие классы безвредными, а бой — бесконечным.
 MAX_ARMOR_SHARE = 0.6
+
+# Какую долю урона от силы приносит удар второй рукой. Урон своего
+# оружия она приносит целиком, а вот силу — вполовину: бьют-то одни и
+# те же руки и одно и то же тело, и полный замах во второй руке — это
+# второй такой же боец рядом.
+#
+# Прежде доля была полной, и парный хват давал к выходу за ход почти
+# вдвое (+97% на эталонных бойцах): второй удар приносил не только своё
+# оружие, но и весь урон от силы по второму разу. Выбора хвата при этом
+# не было — парно брали все, кому хватало очков.
+#
+# Половина — не из головы: с ней парный хват даёт к ходу около +67%, а
+# двуручный около +40% (половина сверху написана прямо на вещи). Так и
+# стоит лестница: щит прикрывает и урона не даёт, двуручное прибавляет
+# половину одной вещью, парно бьёт больше всех и стоит двух вещей в
+# руках, очков обоих пулов и щита.
+OFFHAND_STRENGTH_SHARE = 0.5
 
 
 class Outcome(str, Enum):
@@ -211,6 +230,82 @@ def total_counter(base: float, gear: float) -> float:
     return min(MAX_COUNTER_CHANCE, base + gear)
 
 
+def dodge_through(dodge: float, accuracy: float) -> float:
+    """Шанс уйти от удара: доля своего уворота, которую не сбила точность.
+
+    Та же беда, что была у крита, и даже злее. Правило было вычитанием
+    (`уворот − точность`), а итоги обеих долей живут на шкале до 400%
+    при потолке броска 80%, — и разрыв между ними нигде не опускался
+    под потолок. Замер эталонных сборок:
+
+        ступень | уворот трикстера | точность танка | ассасина
+             4  |      150%        |      24%       |    49%
+             8  |      275%        |      38%       |   108%
+            10  |      390%        |      54%       |   213%
+
+    Во всех девяти встречах `уворот − точность` выходило больше 0.8, и
+    бросок всегда давал потолок: трикстер уходил от каждого на 80%,
+    кто бы перед ним ни стоял. Точность была мертва целиком — 213% у
+    ассасина не покупали ему ни одного попадания сверх, ровно как 54% у
+    танка. А его нога круга («интуиция ловит уворот точностью») должна
+    держаться именно на ней.
+
+    Доля это лечит тем же способом, что и крит:
+
+        уворот × уворот / (уворот + точность)
+
+    На десятой ступени трикстер уходит от ассасина 52%, от воина 60%, от
+    танка 70% — круг наконец виден в числах, и вложенное не сгорает ни у
+    кого. На первых ступенях разница с прежним правилом в пункты: 7%
+    уворота против 5% точности дают 4% вместо нижнего порога 2%.
+
+    Порог и потолок остались на месте: уйти совсем без шанса нельзя
+    (`MIN_DODGE_CHANCE`), и гарантированного уворота не бывает.
+    """
+    if dodge <= 0:
+        return MIN_DODGE_CHANCE
+    share = min(MAX_DODGE_CHANCE, dodge) * dodge / (dodge + accuracy)
+    return min(MAX_DODGE_CHANCE, max(MIN_DODGE_CHANCE, share))
+
+
+def crit_through(crit: float, anticrit: float) -> float:
+    """Шанс крита по сопернику: доля своего крита, которую не съел антикрит.
+
+    **Почему доля, а не вычитание.** Прежде правило было простым:
+    `крит − антикрит`. Пока доли были мелкими, оно и работало — на
+    первых ступенях 12% против 5% дают 7%, и это честный наклон. Но
+    итоги долей живут на шкале до 400% (`MAX_CRIT_TOTAL`), а сам шанс
+    крита ограничен 75% (`MAX_CRIT_CHANCE`), и наверху вычитание
+    перестаёт быть наклоном:
+
+    * крит 400% против антикрита 400% даёт ноль — ассасин не критует
+      танка вовсе, и всё, что танк набрал сверх, не делает ничего;
+    * крит 400% против антикрита 65% даёт 335% — бросок проходит
+      всегда, то есть ассасин критует трикстера каждым ударом;
+    * один предмет с 50% крита двигает разницу на 50 пунктов — две
+      трети всей шкалы шанса.
+
+    Это не наклон, а обрыв: правка одной биты переворачивала ногу круга
+    с 57% на 13%. Доля обрыв убирает — больше антикрита всегда лучше,
+    больше крита всегда лучше, и ни одна сторона не упирается в ноль
+    или в гарантию:
+
+        крит × крит / (крит + антикрит)
+
+    Множитель перед долей — свой крит, прижатый потолком шанса: доля
+    решает, какую часть своего крита удалось пронести, а потолок — что
+    гарантированных критов в игре нет. На первых ступенях новое правило
+    почти совпадает с прежним (12% против 5% дают 8,5% вместо 7%), а
+    наверху начинает работать: 400% против 400% — 37,5%, против
+    восьмисот — 25%, против 65% трикстера — 64,5%.
+
+    Антикрита без крита не бывает: нечего делить, и ответ ноль.
+    """
+    if crit <= 0:
+        return 0.0
+    return min(MAX_CRIT_CHANCE, crit) * crit / (crit + anticrit)
+
+
 def total_block_hold(base: float, gear: float = 0.0) -> float:
     return min(MAX_BLOCK_HOLD, base + gear)
 
@@ -237,6 +332,9 @@ class Fighter:
     # Лицо — только у нанятых и городской охраны. У игрока его нет: его
     # карточка и так рядом, а в шкалах боя место одно на строку
     picture: str = ""
+    # Женский боец. Нужно сцене: женское тело нарисовано одним
+    # комплектом на все классы, и выбрать его по классу нельзя
+    female: bool = False
     # Приёмы: что выучено, сколько энергии накоплено и что уже нажато.
     # Энергия живёт только внутри боя — в базу она не уходит
     loadout: Loadout = field(default_factory=Loadout)
@@ -328,14 +426,12 @@ class Fighter:
         return max(MIN_BLOCK_BREAK, BLOCK_BREAK_CHANCE - self.block_hold)
 
     def dodge_against(self, attacker: "Fighter") -> float:
-        """Шанс увернуться от этого соперника: свой уворот минус его точность."""
-        return min(
-            MAX_DODGE_CHANCE, max(MIN_DODGE_CHANCE, self.dodge - attacker.accuracy)
-        )
+        """Шанс увернуться от этого соперника: своя доля против его точности."""
+        return dodge_through(self.dodge, attacker.accuracy)
 
     def crit_against(self, defender: "Fighter") -> float:
-        """Шанс крита по этому сопернику: свой крит минус его антикрит."""
-        return max(0.0, self.crit - defender.anticrit)
+        """Шанс крита по этому сопернику: своя доля против его антикрита."""
+        return crit_through(self.crit, defender.anticrit)
 
     def armor_range(self, zone: Zone) -> tuple[int, int]:
         return self.equipment.armor_range(zone)
@@ -546,6 +642,7 @@ class Fighter:
             equipment=equipment,
             extra_hp=getattr(player, "effect_hp", 0),
             badge=str(getattr(player, "badge", "") or ""),
+            female=str(getattr(player, "sex", "") or "") == FEMALE,
         )
         fighter.hp = max(1, min(player.current_hp(), fighter.max_hp))
         # Приёмы боец приносит с собой, а энергию — нет: она копится с нуля
@@ -659,20 +756,31 @@ def validate_action(action: Action, fighter: Fighter) -> None:
         )
 
 
-def by_quickness(first: Fighter, second: Fighter) -> tuple[
-    Fighter | None, Fighter | None
-]:
-    """Кто бьёт первым: у кого проворство выше. Вровень — никто.
+def by_quickness(
+    first: Fighter, second: Fighter, tiebreak: int | None = None
+) -> tuple[Fighter | None, Fighter | None]:
+    """Кто бьёт первым: у кого проворство выше. Вровень — решает `tiebreak`.
 
     Проворство решает не только уворот и контрудар, но и очередь: в
     размене первым считается удар проворного, и, если он добил, ответа
     уже не будет — лежащий не бьёт.
 
-    Вровень — бьют одновременно, обе стороны от состояния на начало
-    раунда. Это единственный случай, когда оба могут упасть одним
-    разменом, и единственный, когда бой кончается вничью.
+    `tiebreak` — номер бойца, который бьёт первым при равном проворстве.
+    Его приносит служба боя: на равных ногах очередь решает тот, кто
+    раньше нажал. Прежде такой размен считался одновременным, и боец,
+    упавший от первого удара, всё равно успевал ответить — на экране это
+    выглядело так, будто мёртвый встал и ударил.
+
+    Никого не названо — бьют одновременно, обе стороны от состояния на
+    начало раунда: так считают бои, где нажимать некому (рейд, босс,
+    прогон баланса). Это единственный случай, когда оба могут упасть
+    одним разменом, а бой — кончиться вничью.
     """
     if first.stats.agility == second.stats.agility:
+        if tiebreak == first.user_id:
+            return first, second
+        if tiebreak == second.user_id:
+            return second, first
         return None, None
     if first.stats.agility > second.stats.agility:
         return first, second
@@ -992,9 +1100,11 @@ def _roll_damage(
         # 150–200 — столько и прилетает, и ничего сверху
         raw = float(fighter.equipment.roll_weapon_damage(hand, rng))
     else:
-        raw = rng.randint(fighter.derived.damage_min, fighter.derived.damage_max)
+        own = rng.randint(fighter.derived.damage_min, fighter.derived.damage_max)
+        if hand:
+            own *= OFFHAND_STRENGTH_SHARE
         weapon = fighter.equipment.roll_weapon_damage(hand, rng)
-        raw += weapon * fighter.fclass.damage_mult
+        raw = own + weapon * fighter.fclass.damage_mult
     return raw * fatigue_multiplier(round_number, limit)
 
 
@@ -1011,7 +1121,10 @@ def _max_damage(
     if fighter.firearm(hand) is not None:
         raw = float(weapon)
     else:
-        raw = fighter.derived.damage_max + weapon * fighter.fclass.damage_mult
+        own = fighter.derived.damage_max
+        if hand:
+            own *= OFFHAND_STRENGTH_SHARE
+        raw = own + weapon * fighter.fclass.damage_mult
     return raw * fatigue_multiplier(round_number, limit)
 
 
@@ -1024,6 +1137,7 @@ def resolve_round(
     rng: random.Random | None = None,
     limit: int = MAX_TURNS,
     gong: int | None = None,
+    tiebreak: int | None = None,
 ) -> RoundResult:
     """Посчитать раунд и применить урон. Меняет hp и счётчики пропусков.
 
@@ -1036,6 +1150,11 @@ def resolve_round(
     что судьи нет и дерутся до победы: так идут все дуэли. Не названный
     вовсе — старое поведение, когда разгон и потолок были одним числом;
     на нём держится групповой бой и рейд.
+
+    `tiebreak` — кто бьёт первым, если проворство вровень. Это номер
+    того, кто раньше нажал: очередь в таком размене решает рука, а не
+    кость. Без него равный размен считается одновременным — см.
+    `by_quickness`.
     """
     rng = rng or random
 
@@ -1051,7 +1170,7 @@ def resolve_round(
     # восстановить — остаток обрезан нулём
     before = {user_id: fighter.hp for user_id, fighter in fighters.items()}
 
-    quick, slow = by_quickness(first, second)
+    quick, slow = by_quickness(first, second, tiebreak)
     if quick is None:
         # Проворство вровень — бьют одновременно, обе стороны от
         # состояния на начало раунда. Это единственный случай, когда

@@ -17,11 +17,14 @@
 прибавок, выносливости на вещах нет. Новая вещь проходит этот тест —
 значит, она не ломает баланс классов.
 
-Проценты живут на оружии и идут полосой: 10–15% на пятом уровне, 45–50%
-на десятом. Каждое оружие несёт свою долю и ответ той паре, которой его
-класс держит удар: уворот сбивается точностью, крит — антикритом, и в бою
-они вычитаются. Нападение берёт низ полосы, ответ — верх: у нападения уже
-есть фора от характеристики класса.
+Проценты живут на оружии, и у каждой ступени свой потолок: 5, 10, 10,
+20, 30, 30, 50, 40, 50, 75 — столбцом в `bot/content/ladder.py`, потому
+что ровной формулы в нём нет. Главная доля вещи стоит между половиной
+потолка и потолком. Каждое оружие несёт свою долю и ответ той паре,
+которой его класс держит удар: уворот сбивается точностью, крит —
+антикритом, и в бою они вычитаются. С правок владельца от 30 ноября
+вещь несёт не одну долю, а две-четыре: главная — по своему классу,
+остальные пониже.
 
 Картинка обычно не указывается: вещь получает адрес от своего кода —
 `items/<code>.jpeg`. Строка `image=` осталась у старых файлов, чьи имена
@@ -34,6 +37,7 @@ from dataclasses import replace
 
 from bot.game import art
 from bot.game.classes import Stats
+from bot.content.arming import family_of, hand_of
 from bot.game.gear import ALL_SLOTS, RING_SLOTS, Item, ItemKind, Slot
 
 # Папки картинок в R2: у старых файлов адрес задан явно
@@ -81,9 +85,11 @@ FAN_SHELF = "fan"
 # (`RETIRED_GEAR` ниже). Из каталога она не ушла: у кого куплена, у того и
 # осталась.
 
-# Папка картинок у пака своя, и линия класса в ней зовётся по-своему:
-# трикстер лежит в `trickster`, хотя класс в коде — `rogue`
-SET_LINES = {TANK: "tank", ROGUE: "trickster", ASSASSIN: "assassin", WARRIOR: "warrior"}
+# Линия класса в бакете зовётся по-своему: трикстер лежит в
+# `trickster`, хотя класс в коде — `rogue`. Само соответствие переехало
+# к адресам картинок (`bot.game.art`): тем же соответствием считаются
+# атласы сцены боя, и двух копий у него быть не должно
+SET_LINES = art.ART_LINES
 
 
 # Как набор зовётся по-человечески: это название видно в карточке вещи и
@@ -715,13 +721,12 @@ SET_SHIELDS: tuple[Item, ...] = (
 # середина. Средний урон внутри ступени у всех четверых один: разводим
 # разброс, а не силу.
 #
-# **В одиночку сетовое оружие клубного не обходит.** Средний урон у него
-# ровно клубной ступени (21 на девятой, как у секиры), а доля — по низу
-# полосы, а не по верху: 38% точности против 43% у секиры. Так и
-# задумано: платят за комплект, а не за вещь. Третья ступень — на
-# полступени выше единственного клубного соседа (3.5 против 3 у кастета):
-# на сумме в шесть единиц четырёх разных разбросов не выходит, нижний
-# упирается в «3–3».
+# **В одиночку сетовое оружие клубного не обходит.** Наборная ступень
+# стоит между клубными: средний урон у неё выше лавки уровнем ниже и
+# ниже лавки уровнем выше, и так же стоит доля. Платят за комплект, а не
+# за вещь. Третья ступень — на полступени выше единственного клубного
+# соседа (3.5 против 3 у кастета): на сумме в шесть единиц четырёх
+# разных разбросов не выходит, нижний упирается в «3–3».
 #
 # Собранный комплект возвращает это с лихвой: на полутора ставках 38%
 # превращаются в 57%, а 19–23 — в 29–35, и такого в лавке не купить ни за
@@ -772,90 +777,459 @@ def _weapon(
     )
 
 
+# Оружие комплектов. Каждому классу — его вид, то есть его тип урона:
+# трикстеру колющее (ножи, кинжалы, кастеты, трости), воину рубящее
+# (топоры и секиры), танку дробящее (дубины и молоты), ассасину режущее
+# (мечи). Боец, одетый в свой набор, не должен оказываться с оружием
+# чужого вида: вкладывать очки пришлось бы не туда, куда ведёт класс.
+#
+# Воинские четыре вещи переехали дважды, и это видно по коду. Сперва
+# воину советовали дубины, и топор байкера стал булавой; потом виды
+# разъехались по типу удара, дробящее ушло танку, рубящее воину — и
+# булава снова стала топором, а меч героя секирой. Числа при обеих
+# правках не трогали: менялось то, чем удар нанесён, а не его сила.
 SET_WEAPONS: tuple[Item, ...] = (
     # ---------- 3 ступень: средний урон 4 ----------
     _weapon(
-        'avenger', 'Молот с фениксом', '🔨', 'молотом с фениксом',
+        'avenger', 'Бита с фениксом', '🔨', 'битой с фениксом',
         TANK, 3, 120, Stats(endurance=12),
-        strength=1, damage_min=3, damage_max=4, anticrit=0.05,
-    ),
+        strength=1, damage_min=6, damage_max=7, anticrit=0.1,
+        crit=0.05,
+        ),
     _weapon(
-        'sport', 'Серебристо-синяя бита', '🏏', 'серебристо-синей битой',
+        'sport', 'Серебристо-синий топор', '🪓', 'серебристо-синим топором',
         WARRIOR, 3, 120, Stats(strength=12),
-        strength=1, damage_min=2, damage_max=5, accuracy=0.05,
-    ),
+        anticrit=0.05,
+        crit=0.1,
+        strength=1, damage_min=4, damage_max=9, ),
     _weapon(
-        'plut', 'Булава с маской шута', '🔨', 'булавой с маской шута',
+        'plut', 'Кастет с маской шута', '🔩', 'кастетом с маской шута',
         ROGUE, 3, 120, Stats(agility=12),
-        agility=1, damage_min=2, damage_max=5, dodge=0.05,
+        agility=1, damage_min=4, damage_max=9, dodge=0.1,
+        accuracy=0.05,
     ),
     _weapon(
-        'mercenary', 'Кукри с волком', '🗡', 'кукри с волком',
+        'mercenary', 'Короткий меч с волком', '⚔️', 'коротким мечом с волком',
         ASSASSIN, 3, 120, Stats(intuition=12),
-        intuition=1, damage_min=1, damage_max=6, crit=0.05,
+        intuition=1, damage_min=2, damage_max=11, crit=0.1,
+        accuracy=0.05,
     ),
     # ---------- 5 ступень: средний урон 8 ----------
     _weapon(
-        'boxer', 'Бронзовый кастет', '🔩', 'бронзовым кастетом',
-        TANK, 5, 180, Stats(endurance=15),
-        strength=1, damage_min=6, damage_max=8, accuracy=0.11, anticrit=0.11,
-    ),
+        'boxer', 'Бронзовая бита', '🔨', 'бронзовой битой',
+        TANK, 5, 180, Stats(endurance=18),
+        strength=1, damage_min=7, damage_max=9, anticrit=0.3,
+        ),
     _weapon(
         'biker', 'Топор с крылатым черепом', '🪓', 'топором с крылатым черепом',
-        WARRIOR, 5, 180, Stats(strength=15),
-        strength=1, damage_min=5, damage_max=9, accuracy=0.11, anticrit=0.08,
-    ),
+        WARRIOR, 5, 180, Stats(strength=18),
+        crit=0.2,
+        dodge=0.1,
+        strength=1, damage_min=6, damage_max=10, ),
+    # Нож-кастет, а не кастет: так его нарисовали, и название идёт за
+    # картинкой. Вид от этого не меняется — и нож, и кастет колют
     _weapon(
-        'croupier', 'Трость с рулеткой', '🦯', 'тростью с рулеткой',
-        ROGUE, 5, 180, Stats(agility=15),
-        agility=1, damage_min=5, damage_max=9, dodge=0.11, anticrit=0.06,
-    ),
+        'croupier', 'Нож-кастет крупье', '🔩', 'ножом-кастетом крупье',
+        ROGUE, 5, 180, Stats(agility=18),
+        agility=1, damage_min=6, damage_max=10, dodge=0.3, ),
     _weapon(
-        'strangler', 'Цепь с рукоятями', '⛓', 'цепью с рукоятями',
-        ASSASSIN, 5, 180, Stats(intuition=15),
-        intuition=1, damage_min=3, damage_max=11, accuracy=0.11, crit=0.08,
+        'strangler', 'Клинок душителя', '⚔️', 'клинком душителя',
+        ASSASSIN, 5, 180, Stats(intuition=18),
+        intuition=1, damage_min=3, damage_max=13, crit=0.3,
+        accuracy=0.15,
     ),
     # ---------- 7 ступень: средний урон 14 ----------
     _weapon(
-        'army', 'Кувалда со звездой', '🔨', 'кувалдой со звездой',
-        TANK, 7, 300, Stats(endurance=20),
-        strength=2, damage_min=11, damage_max=14, accuracy=0.24, anticrit=0.24,
+        'army', 'Армейская бита', '🔨', 'армейской битой',
+        TANK, 7, 300, Stats(endurance=22),
+        strength=3, damage_min=14, damage_max=19, accuracy=0.1, anticrit=0.5,
+        crit=0.3,
     ),
     _weapon(
-        'fighter', 'Стальной кастет', '🔩', 'стальным кастетом',
-        WARRIOR, 7, 300, Stats(strength=20),
-        strength=2, damage_min=9, damage_max=16, accuracy=0.24, anticrit=0.2,
-    ),
+        'fighter', 'Стальной топор', '🪓', 'стальным топором',
+        WARRIOR, 7, 300, Stats(strength=22),
+        crit=0.3,
+        dodge=0.15,
+        strength=2, damage_min=8, damage_max=14, ),
     _weapon(
         'lovkach', 'Складной нож с лисой', '🔪', 'складным ножом с лисой',
-        ROGUE, 7, 300, Stats(agility=20),
-        agility=2, damage_min=9, damage_max=16, dodge=0.24, anticrit=0.12,
-    ),
+        ROGUE, 7, 300, Stats(agility=22),
+        agility=2, damage_min=8, damage_max=14, dodge=0.45, ),
     _weapon(
-        'camouflage', 'Нож со змеёй', '🔪', 'ножом со змеёй',
-        ASSASSIN, 7, 300, Stats(intuition=20),
-        intuition=2, damage_min=5, damage_max=20, accuracy=0.24, crit=0.2,
+        'camouflage', 'Сабля со змеёй', '⚔️', 'саблей со змеёй',
+        ASSASSIN, 7, 300, Stats(intuition=22),
+        intuition=2, damage_min=4, damage_max=18, accuracy=0.25, crit=0.3,
     ),
     # ---------- 9 ступень: средний урон 23 ----------
     _weapon(
-        'bouncer', 'Дубинка с бульдогом', '🏏', 'дубинкой с бульдогом',
-        TANK, 9, 500, Stats(endurance=25),
-        strength=4, damage_min=19, damage_max=23, accuracy=0.38, anticrit=0.38,
-    ),
+        'bouncer', 'Молот с бульдогом', '🔨', 'молотом с бульдогом',
+        TANK, 9, 500, Stats(endurance=27),
+        strength=3, damage_min=14, damage_max=16, anticrit=0.5,
+        crit=0.25,
+        ),
     _weapon(
-        'hero', 'Длинный меч героя', '⚔️', 'длинным мечом героя',
-        WARRIOR, 9, 500, Stats(strength=25, endurance=20),
-        strength=4, damage_min=17, damage_max=25, accuracy=0.38, anticrit=0.34,
+        'hero', 'Секира героя', '🪓', 'секирой героя',
+        WARRIOR, 9, 500, Stats(strength=19, endurance=27),
+        strength=4, damage_min=18, damage_max=27, accuracy=0.25, anticrit=0.25,
+        crit=0.5,
+        dodge=0.5,
     ),
     _weapon(
         'cardsharp', 'Кинжал с пикой', '🗡', 'кинжалом с пикой',
-        ROGUE, 9, 500, Stats(agility=25),
-        agility=4, damage_min=17, damage_max=25, dodge=0.38, anticrit=0.19,
-    ),
+        ROGUE, 9, 500, Stats(agility=27),
+        crit=0.25,
+        agility=3, damage_min=12, damage_max=18, dodge=0.5, ),
     _weapon(
-        'killer', 'Рубиновый кинжал', '🗡', 'рубиновым кинжалом',
-        ASSASSIN, 9, 500, Stats(intuition=25),
-        intuition=4, damage_min=11, damage_max=31, accuracy=0.38, crit=0.34,
+        'killer', 'Рубиновый меч', '⚔️', 'рубиновым мечом',
+        ASSASSIN, 9, 500, Stats(intuition=27),
+        intuition=3, damage_min=8, damage_max=22, accuracy=0.25, crit=0.5,
+    ),
+)
+
+
+# ---------- вторая рука наборов: двуручное и парное ----------
+#
+# У каждого набора теперь два ответа на вопрос «чем бить»: одноручным,
+# рядом с которым встаёт щит или второе оружие, и двуручным, которое
+# занимает обе руки и бьёт за них обе. Прежде
+# ответ был один, и выбор хвата упирался в лавку: воин в наборе героя
+# брал щит героя и шёл с прилавочным тесаком, потому что секира героя
+# двуручная, а другого оружия в наборе не было.
+#
+# **Трикстерским наборам ничего не добавлено, и это правило, а не
+# нехватка.** Колющего двуручного не бывает (`bot/content/arming.py`), и
+# отдача колющего — парный хват, а собирается он без всякой особой
+# вещи: боец покупает то же оружие второй раз и берёт его во вторую
+# руку. Набор считает две одинаковые вещи двумя (`bot/game/sets.py`),
+# обе руки бьют одним и тем же числом, и рисовать для этого второй нож
+# незачем. Платит трикстер дважды — деньгами за вторую вещь и очками
+# навыка «Второе оружие», — и этого довольно.
+#
+# **Два набора пришли с другой стороны.** У героя и у армейского
+# основное оружие само двуручное — секира и кувалда со звездой, — и им
+# не хватало как раз одноручного: без него щит набора и оружие набора
+# нельзя было надеть вместе. Им оно и добавлено, под кодом `pair`:
+# лёгкое оружие набора, которое берут любой рукой.
+#
+# **Числа — ступени, а не хвата.** Каждая вещь повторяет основное оружие
+# своего набора: тот же урон, тот же уровень, те же требования, та же
+# цена. Так устроена вся лавка — цена и урон идут по ступени и по слоту,
+# а не по вещи, — и лестницу эту держат проверки: оружие уровня выше
+# обязано быть и сильнее, и дороже всего, что лежит ступенью ниже
+# (`tests/test_content.py`). Отдельная цена за хват в эту лестницу не
+# встаёт, а разницу между хватами и так делает бой: двуручное на бойце
+# бьёт в 2,4 раза против написанного, и платит за это игрок второй
+# рукой, а не кредитами.
+#
+# **Картинок пока нет.** Файлы `heavy.png` и `pair.png` ещё не
+# нарисованы, и до тех пор на их месте стоит значок вещи — так ведёт
+# себя `picture` в `card.js` с любой недоехавшей картинкой. Список для
+# художника лежит в `bot/webapp/arsenal.py`.
+
+
+def _hand(
+    kit: str,
+    suffix: str,
+    title: str,
+    icon: str,
+    instrumental: str,
+    fclass: str,
+    level: int,
+    price: int,
+    requires: Stats,
+    **gives: int | float,
+) -> Item:
+    """Вторая вещь в руки из набора: `heavy` — двуручная, `pair` — лёгкая.
+
+    Картинка лежит по своему имени — `heavy.png` или `pair.png` рядом с
+    остальным набором. Файлов ещё нет: пока их не нарисуют, на месте
+    картинки стоит значок вещи, и так во всех экранах (`picture` в
+    `card.js` подменяет недоехавшую картинку значком). Общий файл с
+    основным оружием был бы хуже: каталог держит правило «у каждой вещи
+    своя картинка», и обойти его значило бы потерять две проверки
+    раскладки.
+    """
+    return Item(
+        f"set_{kit}_{suffix}",
+        title,
+        Slot.WEAPON,
+        icon,
+        kind=ItemKind.WEAPON,
+        instrumental=instrumental,
+        image=art.set_piece(SET_LINES[fclass], kit, suffix),
+        level_required=level,
+        requires=requires,
+        price=price,
+        for_classes=(fclass,),
+        kit=kit,
+        **gives,
+    )
+
+
+SET_HANDS: tuple[Item, ...] = (
+    # ---------- 3 ступень ----------
+    _hand(
+        'avenger', 'heavy', 'Кувалда с фениксом', '🔨', 'кувалдой с фениксом',
+        TANK, 3, 120, Stats(endurance=12),
+        strength=2, damage_min=8, damage_max=12, anticrit=0.1,
+        accuracy=0.1,
+        crit=0.1,
+    ),
+    _hand(
+        'sport', 'heavy', 'Серебристо-синяя секира', '🪓', 'серебристо-синей секирой',
+        WARRIOR, 3, 120, Stats(strength=12),
+        strength=2, damage_min=5, damage_max=14, accuracy=0.1,
+        crit=0.1,
+        dodge=0.1,
+    ),
+    _hand(
+        'mercenary', 'heavy', 'Двуручный меч с волком', '⚔️', 'двуручным мечом с волком',
+        ASSASSIN, 3, 120, Stats(intuition=12),
+        intuition=2, damage_min=4, damage_max=16, crit=0.1,
+        accuracy=0.05,
+        dodge=0.1,
+    ),
+    # ---------- 5 ступень ----------
+    _hand(
+        'boxer', 'heavy', 'Бронзовая кувалда', '🔨', 'бронзовой кувалдой',
+        TANK, 5, 180, Stats(endurance=18),
+        strength=2, damage_min=10, damage_max=14, anticrit=0.3,
+        crit=0.3,
+        ),
+    _hand(
+        'biker', 'heavy', 'Секира с крылатым черепом', '🪓', 'секирой с крылатым черепом',
+        WARRIOR, 5, 180, Stats(strength=18),
+        strength=2, damage_min=9, damage_max=15, accuracy=0.1, anticrit=0.1,
+        crit=0.2,
+        dodge=0.2,
+    ),
+    _hand(
+        'strangler', 'heavy', 'Палаш душителя', '⚔️', 'палашом душителя',
+        ASSASSIN, 5, 180, Stats(intuition=18),
+        intuition=2, damage_min=5, damage_max=19, accuracy=0.15, crit=0.3,
+    ),
+    # ---------- 7 ступень ----------
+    _hand(
+        'army', 'pair', 'Армейский молот', '🔨', 'армейским молотом',
+        TANK, 7, 300, Stats(endurance=22),
+        strength=2, damage_min=10, damage_max=12, anticrit=0.3,
+        crit=0.15,
+        ),
+    _hand(
+        'fighter', 'heavy', 'Стальная секира', '🪓', 'стальной секирой',
+        WARRIOR, 7, 300, Stats(strength=22),
+        strength=3, damage_min=12, damage_max=21, accuracy=0.15, anticrit=0.15,
+        crit=0.3,
+        dodge=0.3,
+    ),
+    _hand(
+        'camouflage', 'heavy', 'Двуручная сабля со змеёй', '⚔️', 'двуручной саблей со змеёй',
+        ASSASSIN, 7, 300, Stats(intuition=22),
+        intuition=3, damage_min=7, damage_max=26, accuracy=0.25, crit=0.5,
+        anticrit=0.1,
+    ),
+    # ---------- 9 ступень ----------
+    _hand(
+        'bouncer', 'heavy', 'Кувалда с бульдогом', '🔨', 'кувалдой с бульдогом',
+        TANK, 9, 500, Stats(endurance=27),
+        strength=4, damage_min=20, damage_max=25, accuracy=0.25, anticrit=0.5,
+        crit=0.5,
+        dodge=0.25,
+    ),
+    _hand(
+        'hero', 'pair', 'Топор героя', '🪓', 'топором героя',
+        WARRIOR, 9, 500, Stats(strength=19, endurance=27),
+        strength=3, damage_min=12, damage_max=18, anticrit=0.25,
+        crit=0.25,
+        dodge=0.25,
+    ),
+    _hand(
+        'killer', 'heavy', 'Двуручный рубиновый меч', '⚔️', 'двуручным рубиновым мечом',
+        ASSASSIN, 9, 500, Stats(intuition=27),
+        intuition=4, damage_min=12, damage_max=33, accuracy=0.25, crit=0.5,
+        anticrit=0.25,
+        dodge=0.25,
+    ),
+)
+
+
+# ---------- достройка лестницы: рубящее и режущее вне наборов ----------
+#
+# После переезда видов по типу удара два вида остались почти пустыми. У
+# воина рубящего на прилавке было четыре вещи, и первая — только с
+# седьмого уровня: до седьмого ему нечего было купить своего вида
+# вообще, а на девятом оба топора оказались двуручными, то есть щит с
+# ними не встаёт. У ассасина режущего было столько же: шестой, восьмой
+# и двуручный восьмой. У танка с трикстером при этом по одиннадцать и
+# тринадцать вещей, со ступенями подряд.
+#
+# Разница была не в замысле, а в истории: прежде топоры лежали в одном
+# виде с молотами, а мечи с ножами, и каждый вид смотрелся полным.
+# Виды разъехались — и стало видно, что половина лестницы держалась на
+# чужих вещах. Своего вида у бойца должно хватать на всю игру: очки
+# владения кладут в один вид, и «вырасти и купить» не должно означать
+# «вырасти и ждать до седьмого».
+#
+# Что добавлено: рубящее на четвёртом, пятом и шестом, плюс одноручный
+# топор девятого (чтобы на девятом был выбор между щитом и обеими
+# руками) и двуручная секира шестого; режущее на четвёртом, пятом,
+# седьмом и девятом, плюс двуручная сабля шестого.
+#
+# Третьей ступени среди них нет, и это не забывчивость. В лавке на ней
+# стоит один кастет со средним уроном 3, а оружие наборов — на
+# полступени выше, 3,5: четырёх разных разбросов на сумму в шесть
+# единиц не выходит, и эта разница записана отдельным правилом
+# (`test_a_set_weapon_alone_does_not_beat_the_club_one`). Новая вещь на
+# третьей ступени сломала бы его. Своё оружие третьего уровня у каждого
+# класса и так есть — в его наборе.
+#
+# **Числа не придуманы, а взяты с лестницы.** Средний урон внутри
+# ступени у всех видов один (3,5 — 5,5 — 7 — 9 — 12,5 — 17 — 21), и
+# различает их только разброс: у танка ровный, у ассасина рваный, у
+# воина с трикстером середина. Главная доля стоит в полосе своей
+# ступени — между половиной её потолка и потолком, — а прибавка к
+# характеристике и требование повторяют соседей по ступени, цена тоже.
+# Любое отступление здесь ловится проверками каталога
+# (`tests/test_content.py`): лестница в них записана целиком.
+#
+# **Картинок нет.** Десять файлов ещё не нарисованы, и до тех пор на их
+# месте стоит значок вещи. Список для художника — в
+# `bot/webapp/arsenal.py`.
+
+
+def _ladder(
+    code: str,
+    title: str,
+    icon: str,
+    instrumental: str,
+    fclass: str,
+    level: int,
+    price: int,
+    requires: Stats,
+    **gives: int | float,
+) -> Item:
+    """Вещь достроенной ступени: картинка по коду, остальное как у соседей.
+
+    Адрес картинки не пишется вовсе — он считается от кода вещи, и файл
+    лежит в общей папке `items/` под своим именем. Прилавочное оружие
+    постарше лежит в `weapons/` с именами из генератора, но это
+    наследство, а не правило: новые вещи зовут файл по коду
+    (`test_new_items_take_their_picture_from_their_code`).
+    """
+    return Item(
+        code,
+        title,
+        Slot.WEAPON,
+        icon,
+        kind=ItemKind.WEAPON,
+        instrumental=instrumental,
+        level_required=level,
+        requires=requires,
+        price=price,
+        for_classes=(fclass,),
+        **gives,
+    )
+
+
+LADDER_WEAPONS: tuple[Item, ...] = (
+    # ---------- рубящее: воину ----------
+    _ladder(
+        "carpenter_axe", "Плотницкий топор", "🪓", "плотницким топором",
+        WARRIOR, 1, 80, Stats(strength=6),
+        strength=1, damage_min=3, damage_max=4, accuracy=0.05, anticrit=0.05,
+    ),
+    _ladder(
+        "butcher_axe", "Разделочный топор мясника", "🪓", "разделочным топором мясника",
+        WARRIOR, 1, 80, Stats(strength=6),
+        crit=0.05,
+        dodge=0.05,
+        strength=1, damage_min=2, damage_max=4, ),
+    _ladder(
+        "logger_axe", "Секира дровосека", "🪓", "секирой дровосека",
+        WARRIOR, 2, 100, Stats(strength=10),
+        strength=2, damage_min=6, damage_max=10, accuracy=0.1, anticrit=0.1,
+        crit=0.1,
+    ),
+    _ladder(
+        "woodsman_axe", "Топор лесоруба", "🪓", "топором лесоруба",
+        WARRIOR, 2, 100, Stats(strength=10),
+        strength=1, damage_min=4, damage_max=7, anticrit=0.1,
+        crit=0.05,
+    ),
+    _ladder(
+        "battle_axe", "Боевой топор", "🪓", "боевым топором",
+        WARRIOR, 8, 350, Stats(strength=25),
+        strength=2, damage_min=10, damage_max=15, accuracy=0.1, anticrit=0.1,
+        crit=0.4,
+    ),
+    # ---------- режущее: ассасину ----------
+    _ladder(
+        "dirk", "Кортик", "🗡", "кортиком",
+        ASSASSIN, 1, 80, Stats(intuition=6),
+        intuition=1, damage_min=1, damage_max=6, accuracy=0.03, crit=0.05,
+    ),
+    _ladder(
+        "shashka", "Шашка", "⚔", "шашкой",
+        ASSASSIN, 2, 100, Stats(intuition=10),
+        intuition=1, damage_min=2, damage_max=9, accuracy=0.05, crit=0.1,
+    ),
+    _ladder(
+        "twohand_sabre", "Двуручная сабля", "⚔", "двуручной саблей",
+        ASSASSIN, 2, 100, Stats(intuition=10),
+        intuition=2, damage_min=5, damage_max=12, accuracy=0.05, crit=0.1,
+        dodge=0.1,
+    ),
+    _ladder(
+        "broadsword", "Палаш", "⚔", "палашом",
+        ASSASSIN, 6, 200, Stats(intuition=20),
+        intuition=2, damage_min=4, damage_max=14, accuracy=0.15, crit=0.3,
+    ),
+    _ladder(
+        "falchion", "Фальшион", "⚔", "фальшионом",
+        ASSASSIN, 4, 150, Stats(intuition=15),
+        intuition=1, damage_min=4, damage_max=10, accuracy=0.1, crit=0.2,
+    ),
+    _ladder(
+        "cutlass", "Абордажная сабля", "⚔", "абордажной саблей",
+        ASSASSIN, 8, 350, Stats(intuition=25),
+        intuition=2, damage_min=6, damage_max=19, accuracy=0.2, crit=0.4,
+    ),
+    # Имя и картинка — от владельца: на рисунке длинный китайский
+    # двуручный меч (мяо дао). Код остался прежним, чтобы адрес
+    # картинки считался от него, как у всех. Двуручная она потому, что
+    # так нарисована: написанный урон и прибавка на половину выше своей
+    # ступени, цена та же, а вторая рука занята
+    _ladder(
+        "scimitar", "Катана", "⚔", "катаной",
+        ASSASSIN, 10, 550, Stats(intuition=30),
+        intuition=4, damage_min=18, damage_max=33, accuracy=0.38, crit=0.75,
+        anticrit=0.25,
+        dodge=0.5,
+    ),
+    # ---------- дробящее: танку ----------
+    _ladder(
+        "fan_warrior_bat", "Бейсбольная бита", "🏏", "бейсбольной битой",
+        TANK, 8, 350, Stats(endurance=25),
+        strength=2, damage_min=11, damage_max=14, accuracy=0.1, anticrit=0.4,
+        crit=0.1,
+    ),
+    # Тяжёлое дробящее зовётся кувалдой, лёгкое — молотом: это правило
+    # имён владельца, и картинка его подтвердила — на ней двуручный
+    # молот с длинным древком. Числа поэтому двуручные: на половину
+    # выше ступени, требование — выносливость, как у прочих кувалд
+    _ladder(
+        "pipe_wrench", "Кувалда «Обсидиан»", "🔨", "кувалдой «Обсидиан»",
+        TANK, 10, 550, Stats(endurance=30),
+        strength=4, damage_min=24, damage_max=27, accuracy=0.25, anticrit=0.75,
+        crit=0.5,
+        dodge=0.5,
+    ),
+    # ---------- колющее: трикстеру ----------
+    _ladder(
+        "docker_hook", "Тактический штык-нож", "🔪", "тактическим штык-ножом",
+        ROGUE, 10, 550, Stats(agility=30),
+        agility=3, damage_min=9, damage_max=25, dodge=0.5, anticrit=0.25,
+        accuracy=0.25,
     ),
 )
 
@@ -1244,8 +1618,11 @@ CHIEF_KIT: tuple[Item, ...] = (
     _chief(
         "chief_baton", "Длинная дубинка с рукоятью", Slot.WEAPON, "🏏", "weapon",
         kind=ItemKind.WEAPON, instrumental="дубинкой",
-        strength=5, damage_min=22, damage_max=37,
-        accuracy=0.59, anticrit=0.54,
+        # Форма держит зазор в пятую часть над лучшим, что продаётся за
+        # деньги. Эталон тут — не фанатская бита воина (владелец увёл её
+        # на восьмую ступень), а фанатская бита десятой: 19–25
+        strength=5, damage_min=22, damage_max=32,
+        accuracy=0.6, anticrit=0.55,
     ),
     _chief(
         "chief_shield", "Массивный щит VCPD", Slot.OFFHAND, "🛡", "shield",
@@ -1366,6 +1743,121 @@ def _army(
 # солдат выходили слабее пятерых гопников с лидером. Правилось это
 # запасом здоровья и бронёй; клинок остался прежним, он и так на уровне
 # дубинки начальника полиции.
+# ---------- комплект VCPD: форма городского патруля ----------
+#
+# Четверо городских ходят по городу парами и задерживают по ордеру
+# (`bot.game.patrol`). Это их форма: не товар и не приз, купить её
+# негде и выдать некому — в каталоге она лежит ради картинок и чисел,
+# как армейская форма охраны базы.
+#
+# **Ступень одиннадцатая: на одну выше прилавка.** Лучшее, что лежит в
+# лавке клуба, — девятого уровня (линия вышибалы), и форма обязана
+# стоять выше неё: патруль приходит к разыскиваемому на пять уровней
+# старше, и вещи должны этому соответствовать. Но ниже армейской
+# двенадцатой и ниже формы начальника: солдат на базе и начальник
+# участка остаются сильнее городового, иначе должность и рейд ничего
+# не стоили бы.
+#
+# **Числа постоянные.** Набором форма не считается: набор даёт прибавку
+# за число вещей (`bot.game.sets`), а здесь числа выставлены под
+# задержание — прибавка сверху сделала бы патруль сильнее задуманного.
+VCPD_LEVEL = 11
+
+
+def _vcpd(
+    code: str,
+    title: str,
+    slot: Slot,
+    icon: str,
+    level: int = VCPD_LEVEL,
+    **gives,
+) -> Item:
+    """Вещь формы VCPD: картинка — по коду, числа — постоянные.
+
+    Уровень у формы один на всю линию, но не у всего: электрошокер
+    владелец опустил в начало игры, и уровень у него свой.
+    """
+    kind = gives.pop("kind", ItemKind.GEAR)
+    instrumental = str(gives.pop("instrumental", ""))
+    return Item(
+        code,
+        title,
+        slot,
+        icon,
+        kind=kind,
+        instrumental=instrumental,
+        level_required=level,
+        reward=True,
+        **gives,
+    )
+
+
+VCPD_KIT: tuple[Item, ...] = (
+    _vcpd(
+        "vcpd_peaked_cap", "Фуражка VCPD", Slot.HEAD, "🧢",
+        strength=3, agility=1, intuition=2, hp=62,
+        armor_min=12, armor_max=15, anticrit=0.2,
+    ),
+    # Дубинка сержанта: ровный удар и точность. Против дубинки
+    # начальника (22–37) она заметно скромнее — у начальника должность,
+    # а у сержанта смена
+    _vcpd(
+        "vcpd_baton", "Полицейская дубинка", Slot.WEAPON, "🏏",
+        kind=ItemKind.WEAPON, instrumental="дубинкой",
+        strength=5, damage_min=23, damage_max=28,
+        anticrit=0.4,
+        crit=0.3,
+        level=1,
+        for_classes=(WARRIOR, ROGUE, ASSASSIN, TANK),
+    ),
+    # Электрошокер патрульного: урона меньше, попаданий больше. Он не
+    # калечит, а валит — этим патрульный и берёт
+    _vcpd(
+        "vcpd_stun_device", "Электрошокер", Slot.WEAPON, "⚡",
+        kind=ItemKind.WEAPON, instrumental="шокером",
+        strength=4, damage_min=19, damage_max=25,
+        accuracy=0.45, crit=0.25,
+        level=1,
+        for_classes=(WARRIOR, ROGUE, ASSASSIN, TANK),
+    ),
+    _vcpd(
+        "vcpd_tunic", "Полицейский китель", Slot.JACKET, "🧥",
+        strength=4, agility=2, intuition=2, hp=92,
+        armor_min=15, armor_max=18, dodge=0.2,
+    ),
+    _vcpd(
+        "vcpd_holster_belt", "Пояс с кобурой", Slot.BELT, "🥋",
+        strength=3, agility=1, intuition=1, hp=34,
+        armor_min=12, armor_max=14, accuracy=0.25,
+    ),
+    _vcpd(
+        "vcpd_cuff_belt", "Пояс с наручниками", Slot.BELT, "🥋",
+        strength=2, agility=2, intuition=1, hp=34,
+        armor_min=12, armor_max=14, counter=0.05,
+    ),
+    _vcpd(
+        "vcpd_gloves", "Полицейские перчатки", Slot.GLOVES, "🧤",
+        strength=4, agility=2, intuition=1, hp=26, accuracy=0.2,
+    ),
+    # Щит патрульного: его дело — стоять, пока сержант работает
+    _vcpd(
+        "vcpd_riot_shield", "Полицейский щит", Slot.OFFHAND, "🛡",
+        kind=ItemKind.SHIELD,
+        strength=4, hp=90, armor_min=16, armor_max=19, anticrit=0.45,
+    ),
+    _vcpd(
+        "vcpd_uniform_trousers", "Форменные штаны", Slot.PANTS, "👖",
+        strength=2, agility=2, intuition=2, hp=48,
+        armor_min=12, armor_max=15,
+    ),
+    _vcpd(
+        "vcpd_duty_boots", "Полицейские ботинки", Slot.BOOTS, "🥾",
+        strength=4, agility=1, intuition=1, hp=38,
+        armor_min=13, armor_max=16, dodge=0.15,
+    ),
+)
+
+
 MILITARY_KIT: tuple[Item, ...] = (
     _army(
         "military_helmet", "Шлем с визором", Slot.HEAD, "🪖", "helmet",
@@ -1380,7 +1872,10 @@ MILITARY_KIT: tuple[Item, ...] = (
         "military_sword", "Армейский клинок", Slot.WEAPON, "⚔️", "weapon",
         kind=ItemKind.WEAPON, instrumental="армейским клинком",
         strength=5, damage_min=26, damage_max=38,
-        accuracy=0.6, anticrit=0.54,
+        crit=0.6,
+        anticrit=0.6,
+        requires=Stats(intuition=40),
+        for_classes=(ASSASSIN,),
     ),
     # Табельный пистолет: то, с чего караул начинает бой. Восемь
     # патронов в магазине, и дальше солдат берётся за клинок — он у
@@ -1405,7 +1900,11 @@ MILITARY_KIT: tuple[Item, ...] = (
         image=art.soldier_piece("pistol"),
         kind=ItemKind.FIREARM, instrumental="табельным пистолетом",
         strength=5, damage_min=150, damage_max=200,
-        accuracy=0.64, crit_pierce=1.0,
+        # Точность — ровно на главной доле кибернетической полки (60%),
+        # и ни пунктом выше: караул стоит на верхней ступени лестницы, а
+        # не над ней. Стол ступеней выше десятой долей не держит —
+        # призовой зоне числа назначает владелец
+        accuracy=0.6, crit_pierce=1.0,
         shots=8, spent_into="military_sword",
     ),
     _army(
@@ -1474,10 +1973,13 @@ MILITARY_KIT: tuple[Item, ...] = (
 # носят все, а бьёт он у каждого по-своему — это считает сам бой
 # (`weapon_in_hands`).
 #
-# Доли идут по полосе двенадцатой ступени (`weapon_share_cap`): шесть
-# десятых у главной. Пары при этом сходятся внутри ступени — уворот
-# трикстера отвечает точности воина, крит ассасина отвечает антикриту
-# танка, — и круг классов на трофее не переворачивается.
+# Доля у полки своя и назначена владельцем: шесть десятых у главной —
+# стол ступеней выше десятой долей не держит. Двум трофеям сделано
+# исключение: энергетической кувалде отдан антикрит 100%, а
+# энергетическому мечу оставлено 30% на все четыре доли. Пары при этом
+# сходятся внутри полки — уворот трикстера отвечает точности воина, крит
+# ассасина отвечает антикриту танка, — и круг классов на трофее не
+# переворачивается.
 CYBER_SHELF = "cyber"
 CYBER_LEVEL = MILITARY_LEVEL
 
@@ -1492,9 +1994,15 @@ def _cyber(
     title: str,
     instrumental: str,
     icon: str,
+    level: int = CYBER_LEVEL,
+    requires: Stats | None = None,
     **gives,
 ) -> Item:
-    """Кибернетический клинок: картинка по коду, уровень и полка — общие."""
+    """Кибернетический клинок: картинка по коду, полка общая.
+
+    Уровень у трофеев тоже общий, но не у всех: два клинка владелец
+    опустил ниже двенадцатого, и уровень у них свой.
+    """
     return Item(
         code,
         title,
@@ -1503,8 +2011,11 @@ def _cyber(
         image=art.energy_weapon(code),
         kind=ItemKind.WEAPON,
         instrumental=instrumental,
-        level_required=CYBER_LEVEL,
-        requires=Stats(endurance=CYBER_ENDURANCE),
+        level_required=level,
+        # Требование у трофея своё, когда владелец его назначил: сперва
+        # все просили выносливости, а теперь каждый просит ту
+        # характеристику, которой живёт его класс
+        requires=requires or Stats(endurance=CYBER_ENDURANCE),
         # Полка нужна призу: с неё его и берёт бросок рейда. На витрину
         # клуба она не попадает — там полка безымянная
         shelf=CYBER_SHELF,
@@ -1517,93 +2028,166 @@ CYBER_WEAPONS: tuple[Item, ...] = (
     # Воин: широкий урон и точность — его доля в круге
     _cyber(
         "warrior_energy_sword", "Энергетический меч", "энергетическим мечом",
-        "⚔️", strength=5, damage_min=24, damage_max=38, accuracy=0.6,
+        "⚔️", strength=5, damage_min=24, damage_max=38, accuracy=0.3,
+        anticrit=0.3,
+        crit=0.3,
+        dodge=0.3,
+        requires=Stats(intuition=40),
+        for_classes=(ASSASSIN,),
     ),
     _cyber(
         "warrior_energy_axe", "Энергетический топор",
         "энергетическим топором",
-        "🪓", strength=5, damage_min=26, damage_max=36, accuracy=0.6,
+        "🪓", strength=5, damage_min=26, damage_max=36,
+        dodge=0.6,
+        crit=0.6,
+        requires=Stats(strength=40),
+        for_classes=(WARRIOR,),
     ),
     _cyber(
         "warrior_energy_mace", "Энергетическая булава",
         "энергетической булавой",
         "🔨", strength=6, damage_min=28, damage_max=34, accuracy=0.6,
+        retired=True,
     ),
     _cyber(
         "warrior_energy_sabre", "Энергетическая сабля",
         "энергетической саблей",
         "🗡", strength=5, damage_min=22, damage_max=40, accuracy=0.6,
+        crit=0.6,
+        requires=Stats(intuition=40),
+        for_classes=(ASSASSIN,),
     ),
     # Танк: узкий урон и антикрит — он гасит чужой крит
     _cyber(
         "tank_energy_hammer", "Энергетический молот",
         "энергетическим молотом",
         "🔨", strength=6, damage_min=29, damage_max=33, anticrit=0.6,
+        crit=0.6,
+        requires=Stats(endurance=40),
+        for_classes=(TANK,),
     ),
     _cyber(
         "tank_energy_cleaver", "Энергетический тесак",
         "энергетическим тесаком",
-        "🪒", strength=5, damage_min=27, damage_max=35, anticrit=0.6,
+        "🪒", strength=5, damage_min=27, damage_max=35,
+        accuracy=0.6,
+        dodge=0.6,
+        requires=Stats(strength=40),
+        for_classes=(WARRIOR,),
     ),
     _cyber(
         "tank_energy_greataxe", "Энергетическая секира",
         "энергетической секирой",
         "🪓", strength=6, damage_min=28, damage_max=34, anticrit=0.6,
+        accuracy=0.6,
+        crit=0.6,
+        dodge=0.6,
+        requires=Stats(strength=40),
+        for_classes=(WARRIOR,),
     ),
     _cyber(
         "tank_energy_maul", "Энергетическая кувалда",
         "энергетической кувалдой",
-        "🔨", strength=6, damage_min=30, damage_max=32, anticrit=0.6,
+        "🔨", strength=6, damage_min=30, damage_max=32, anticrit=1.0,
+        accuracy=0.2,
+        crit=0.6,
+        dodge=0.6,
+        requires=Stats(endurance=40),
+        for_classes=(TANK,),
     ),
     # Трикстер: уворот — его доля, а урон средний
     _cyber(
         "trickster_energy_baton", "Энергетическая тонфа",
         "энергетической тонфой",
         "🏏", agility=5, damage_min=23, damage_max=37, dodge=0.6,
+        retired=True,
     ),
     _cyber(
         "trickster_energy_hookblade", "Энергетический крюковый клинок",
         "крюковым клинком",
         "🪝", agility=5, damage_min=24, damage_max=36, dodge=0.6,
+        retired=True,
     ),
     _cyber(
         "trickster_energy_staff", "Энергетический посох",
         "энергетическим посохом",
         "🥢", agility=6, damage_min=26, damage_max=34, dodge=0.6,
+        anticrit=0.6,
+        requires=Stats(endurance=40),
+        for_classes=(TANK,),
     ),
     _cyber(
         "trickster_energy_sickle", "Энергетический серп",
         "энергетическим серпом",
         "🌙", agility=5, damage_min=22, damage_max=38, dodge=0.6,
+        retired=True,
     ),
     # Ассасин: низкий порог и высокий потолок, и крит — его доля
     _cyber(
         "assassin_energy_dagger", "Энергетический кинжал",
         "энергетическим кинжалом",
-        "🗡", intuition=5, damage_min=14, damage_max=46, crit=0.6,
+        "🗡", intuition=5, damage_min=14, damage_max=46,
+        accuracy=0.6,
+        dodge=0.6,
+        requires=Stats(agility=40),
+        for_classes=(ROGUE,),
     ),
     _cyber(
         "assassin_energy_karambit", "Энергетический керамбит",
         "энергетическим керамбитом",
         "🪒", intuition=5, damage_min=16, damage_max=44, crit=0.6,
+        dodge=0.6,
+        requires=Stats(agility=40),
+        for_classes=(ROGUE,),
     ),
     _cyber(
         "assassin_energy_wakizashi", "Энергетический вакидзаси",
         "энергетическим вакидзаси",
-        "🔪", intuition=6, damage_min=18, damage_max=42, crit=0.6,
+        "🔪", intuition=6, damage_min=18, damage_max=42, accuracy=0.6,
+        dodge=0.6,
+        requires=Stats(intuition=40),
+        for_classes=(ASSASSIN,),
     ),
     _cyber(
         "assassin_energy_push_dagger", "Энергетический тычковый нож",
         "тычковым ножом",
         "🔪", intuition=5, damage_min=12, damage_max=48, crit=0.6,
+        retired=True,
     ),
 )
 
 
+def _armed(item: Item) -> Item:
+    """Дописать вещи её вид оружия и хват.
+
+    Разметка лежит таблицей в `bot.content.arming`, а не полем у каждой
+    вещи: размечать пришлось весь каталог разом, и таблицу видно
+    целиком — в ней сразу заметно, чего в линейке не хватает. Вещи, у
+    которой рук нет вовсе, разметка не нужна: одежда, щиты и огнестрел
+    обходятся без вида оружия.
+    """
+    if not item.is_weapon:
+        return item
+    return replace(item, family=family_of(item.code), hand=hand_of(item.code))
+
+
 ITEMS: tuple[Item, ...] = tuple(
-    replace(item, retired=True) if item.code in RETIRED_GEAR else item
+    _armed(replace(item, retired=True) if item.code in RETIRED_GEAR else item)
     for item in (
-    # ---------- с чего начинают: уровни 1–3 ----------
+    # ---------- витрина клуба ----------
+    #
+    # **Разделы ниже размечены по одежде, а не по оружию.** Уровни одежды
+    # не менялись: раздел «5 уровень» — это куртки, штаны и пояса пятого.
+    # Оружие же владелец переложил по всей игре 29–30 ноября, и теперь
+    # оно стоит не в том разделе, где лежит в файле: «Стилет» первой
+    # ступени сидит в разделе шестого уровня, «Деревянная бита» второй —
+    # в разделе четвёртого. Уровень вещи — только в её `level_required`,
+    # а числа ступени — в `bot/content/ladder.py`; раздел ничего о них не
+    # говорит. Переставлять семьдесят вещей по файлу незачем: порядок в
+    # нём не читают, читают лестницу и сверочный лист оружейной.
+    #
+    # ---------- с чего начинают: одежда 1–3 уровня ----------
     Item(
         "wraps",
         "Бинты",
@@ -1681,14 +2265,19 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Brass_knuckle_game_inventory_icon_202608280127.jpeg",
         instrumental="кастетом",
-        strength=1,
+        agility=1,
         damage_min=2,
-        damage_max=4,
-        accuracy=0.05,
-        level_required=3,
-        requires=Stats(strength=6),
+        damage_max=5,
+        # Колющее — вид трикстера, и доли у него трикстерские: уворот
+        # на потолке своей ступени, антикрит ответом на крит ассасина.
+        # Точности и крита на кастете нет вовсе: ими живут воин с
+        # ассасином
+        dodge=0.05,
+        anticrit=0.05,
+        level_required=1,
+        requires=Stats(agility=6),
         price=80,
-        for_classes=(WARRIOR,),
+        for_classes=(ROGUE,),
     ),
     Item(
         "leather_jacket",
@@ -1793,7 +2382,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=70,
         for_classes=(TANK,),
     ),
-    # ---------- 4 уровень: первое настоящее оружие ----------
+    # ---------- 4 уровень одежды ----------
     Item(
         "pipe",
         "Деревянная бита",
@@ -1805,12 +2394,20 @@ ITEMS: tuple[Item, ...] = tuple(
         strength=1,
         damage_min=4,
         damage_max=7,
-        accuracy=0.08,
-        anticrit=0.04,
-        level_required=4,
-        requires=Stats(strength=12),
-        price=150,
-        for_classes=(WARRIOR,),
+        # Единственное дробящее без антикрита: правкой 30 ноября
+        # владелец снял его вовсе и отдал бите крит. Вторая ступень,
+        # первая вещь после кастета, — цена ошибки тут невелика, и
+        # изъятие названо кодом в
+        # `test_a_crushing_weapon_leads_with_its_anticrit`
+        crit=0.1,
+        dodge=0.05,
+        level_required=2,
+        requires=Stats(endurance=10),
+        price=100,
+        # Дробящее — вид танка. Воину дубины предлагали, пока его
+        # рубящая лестница была дырявой: своего оружия у него не было
+        # до седьмого уровня. Теперь она сплошная с четвёртого
+        for_classes=(TANK,),
     ),
     Item(
         "switchblade",
@@ -1829,6 +2426,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=12),
         price=150,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "awl",
@@ -1838,15 +2436,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Utility_knife_game_inventory_icon_202608280152.jpeg",
         instrumental="строительным ножом",
-        intuition=1,
-        damage_min=2,
-        damage_max=9,
-        crit=0.04,
-        accuracy=0.08,
+        agility=1,
+        damage_min=3,
+        damage_max=11,
+        dodge=0.2,
+        accuracy=0.1,
         level_required=4,
-        requires=Stats(intuition=12),
+        requires=Stats(agility=15),
         price=150,
-        for_classes=(ASSASSIN,),
+        for_classes=(ROGUE,),
     ),
     Item(
         "crowbar",
@@ -1864,6 +2462,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=12),
         price=150,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "knife",
@@ -1879,6 +2478,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=110,
         # Ни процентов, ни требований: первое, что берут, когда не накопил
         # на своё. Дешевле классового оружия ровно потому, что голое.
+        retired=True,
     ),
     Item(
         "skull_tee",
@@ -1892,7 +2492,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=70,
         for_classes=(WARRIOR, TANK),
     ),
-    # ---------- 5 уровень: куртки, штаны, наручи, пояса ----------
+    # ---------- 5 уровень одежды: куртки, штаны, наручи, пояса ----------
     Item(
         "biker_jacket",
         "Клёпаная косуха",
@@ -2019,15 +2619,15 @@ ITEMS: tuple[Item, ...] = tuple(
         image=f"{ADDED_ART}/Game_inventory_steel_buckler_icon_202608280250.jpeg",
         agility=1,
         hp=6,
-        armor_min=4,
-        armor_max=7,
+        armor_min=7,
+        armor_max=10,
         dodge=0.03,
-        level_required=5,
-        requires=Stats(agility=13),
-        price=110,
+        level_required=6,
+        requires=Stats(agility=16),
+        price=150,
         for_classes=(ROGUE, WARRIOR, TANK),
     ),
-    # ---------- 6 уровень: оружие, головные уборы, обувь ----------
+    # ---------- 6 уровень одежды: головные уборы и обувь ----------
     Item(
         "bat",
         "Бита",
@@ -2036,15 +2636,20 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Bat_game_inventory_icon_202608280129.jpeg",
         instrumental="битой",
-        strength=2,
-        damage_min=7,
-        damage_max=11,
-        accuracy=0.22,
-        anticrit=0.18,
-        level_required=6,
-        requires=Stats(strength=16),
-        price=180,
-        for_classes=(WARRIOR,),
+        strength=1,
+        damage_min=5,
+        damage_max=9,
+        # Антикрит у дробящего — главная доля, а не вторая: этим танк и
+        # держит ассасина
+        anticrit=0.2,
+        crit=0.1,
+        level_required=4,
+        requires=Stats(endurance=15),
+        price=150,
+        # Дробящее — вид танка. Воину дубины предлагали, пока его
+        # рубящая лестница была дырявой: своего оружия у него не было
+        # до седьмого уровня. Теперь она сплошная с четвёртого
+        for_classes=(TANK,),
     ),
     Item(
         "machete",
@@ -2062,7 +2667,8 @@ ITEMS: tuple[Item, ...] = tuple(
         level_required=6,
         requires=Stats(agility=16),
         price=180,
-        for_classes=(ROGUE,),
+        for_classes=(ROGUE, ASSASSIN),
+        retired=True,
     ),
     Item(
         "stiletto",
@@ -2072,15 +2678,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Stiletto_game_inventory_icon_202608280134.jpeg",
         instrumental="стилетом",
-        intuition=2,
-        damage_min=4,
-        damage_max=14,
-        crit=0.18,
-        accuracy=0.22,
-        level_required=6,
-        requires=Stats(intuition=16),
-        price=180,
-        for_classes=(ASSASSIN,),
+        agility=1,
+        damage_min=2,
+        damage_max=5,
+        dodge=0.05,
+        crit=0.05,
+        level_required=1,
+        requires=Stats(agility=6),
+        price=80,
+        for_classes=(ROGUE,),
     ),
     Item(
         "sledge",
@@ -2090,13 +2696,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Sledgehammer_game_inventory_icon_202608280138.jpeg",
         instrumental="кувалдой",
-        damage_min=8,
-        damage_max=10,
-        accuracy=0.22,
-        anticrit=0.22,
+        damage_min=12,
+        damage_max=15,
+        accuracy=0.3,
+        anticrit=0.3,
+        crit=0.15,
+        dodge=0.15,
         level_required=6,
-        requires=Stats(endurance=16),
-        price=180,
+        requires=Stats(endurance=20),
+        price=200,
         for_classes=(TANK,),
     ),
     Item(
@@ -2173,7 +2781,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=100,
         for_classes=(ROGUE, ASSASSIN),
     ),
-    # ---------- 7 уровень: оружие, перчатки, щиты ----------
+    # ---------- 7 уровень одежды: перчатки и щиты ----------
     Item(
         "fire_axe",
         "Уличный топор",
@@ -2183,13 +2791,13 @@ ITEMS: tuple[Item, ...] = tuple(
         image=f"{WEAPON_ART}/Customized_street_axe_game_icon_202608280139.jpeg",
         instrumental="топором",
         strength=2,
-        damage_min=9,
-        damage_max=16,
-        accuracy=0.29,
-        anticrit=0.25,
-        level_required=7,
-        requires=Stats(strength=18),
-        price=240,
+        damage_min=6,
+        damage_max=12,
+        anticrit=0.15,
+        crit=0.3,
+        level_required=6,
+        requires=Stats(strength=20),
+        price=200,
         for_classes=(WARRIOR,),
     ),
     Item(
@@ -2209,6 +2817,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=18),
         price=240,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "ice_pick",
@@ -2218,15 +2827,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Karambit_knife_game_icon_202608280141.jpeg",
         instrumental="керамбитом",
-        intuition=2,
-        damage_min=5,
-        damage_max=20,
-        crit=0.25,
-        accuracy=0.29,
-        level_required=7,
-        requires=Stats(intuition=18),
-        price=240,
-        for_classes=(ASSASSIN,),
+        agility=1,
+        damage_min=3,
+        damage_max=11,
+        dodge=0.2,
+        crit=0.1,
+        level_required=4,
+        requires=Stats(agility=15),
+        price=150,
+        for_classes=(ROGUE,),
     ),
     Item(
         "chain",
@@ -2244,6 +2853,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=18),
         price=240,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "battered_gloves",
@@ -2294,15 +2904,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.SHIELD,
         image=f"{ADDED_ART}/Shield_made_from_road_sign_202608280250.jpeg",
         hp=22,
-        armor_min=7,
-        armor_max=11,
+        armor_min=4,
+        armor_max=7,
         anticrit=0.06,
-        level_required=7,
-        requires=Stats(strength=15, endurance=17),
-        price=160,
+        level_required=4,
+        requires=Stats(strength=12, endurance=13),
+        price=90,
         for_classes=(TANK,),
     ),
-    # ---------- 8 уровень: последнее оружие ----------
+    # ---------- 8 уровень одежды ----------
     Item(
         "cleaver",
         "Тесак",
@@ -2311,14 +2921,14 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Butcher_cleaver_game_icon_202608280140.jpeg",
         instrumental="тесаком",
-        strength=3,
-        damage_min=13,
-        damage_max=21,
-        accuracy=0.36,
-        anticrit=0.32,
-        level_required=8,
-        requires=Stats(strength=20),
-        price=300,
+        strength=1,
+        damage_min=5,
+        damage_max=9,
+        anticrit=0.1,
+        crit=0.2,
+        level_required=4,
+        requires=Stats(strength=15),
+        price=150,
         for_classes=(WARRIOR,),
     ),
     Item(
@@ -2338,6 +2948,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(agility=20),
         price=300,
         for_classes=(ROGUE,),
+        retired=True,
     ),
     Item(
         "needle",
@@ -2347,15 +2958,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Tactical_knife_game_inventory_icon_202608280151.jpeg",
         instrumental="тактическим ножом",
-        intuition=3,
-        damage_min=7,
-        damage_max=27,
-        crit=0.32,
-        accuracy=0.36,
-        level_required=8,
-        requires=Stats(intuition=20),
-        price=300,
-        for_classes=(ASSASSIN,),
+        agility=1,
+        damage_min=1,
+        damage_max=6,
+        dodge=0.05,
+        anticrit=0.05,
+        level_required=1,
+        requires=Stats(agility=6),
+        price=80,
+        for_classes=(ROGUE,),
     ),
     Item(
         "pry_bar",
@@ -2373,6 +2984,7 @@ ITEMS: tuple[Item, ...] = tuple(
         requires=Stats(endurance=20),
         price=300,
         for_classes=(TANK,),
+        retired=True,
     ),
     Item(
         "katana",
@@ -2388,7 +3000,8 @@ ITEMS: tuple[Item, ...] = tuple(
         level_required=8,
         requires=Stats(strength=18),
         price=260,
-        for_classes=(WARRIOR, ROGUE),
+        for_classes=(WARRIOR, ROGUE, ASSASSIN),
+        retired=True,
     ),
     Item(
         "greatsword",
@@ -2398,13 +3011,14 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Two-handed_sword_game_icon_202608280159.jpeg",
         instrumental="двуручным мечом",
-        strength=3,
-        damage_min=15,
-        damage_max=19,
+        strength=4,
+        damage_min=22,
+        damage_max=28,
         level_required=8,
         requires=Stats(strength=20),
         price=270,
-        for_classes=(WARRIOR, TANK),
+        for_classes=(WARRIOR, TANK, ASSASSIN),
+        retired=True,
     ),
     Item(
         "kevlar_tee",
@@ -2434,7 +3048,7 @@ ITEMS: tuple[Item, ...] = tuple(
         price=220,
         for_classes=(TANK, WARRIOR),
     ),
-    # ---------- 9 уровень: чем добивают на потолке ----------
+    # ---------- оружие верхних ступеней: чем добивают на потолке ----------
     # До этой ступени доходят единицы, поэтому цена кусается, а требования
     # рассчитаны на развитый билд своего класса, а не на универсала.
     Item(
@@ -2445,14 +3059,16 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Viking_battle_axe_game_icon_202608280222.jpeg",
         instrumental="секирой",
-        strength=4,
-        damage_min=17,
-        damage_max=25,
-        accuracy=0.43,
-        anticrit=0.39,
-        level_required=9,
-        requires=Stats(strength=22),
-        price=400,
+        strength=2,
+        damage_min=9,
+        damage_max=12,
+        accuracy=0.2,
+        anticrit=0.1,
+        crit=0.2,
+        dodge=0.1,
+        level_required=4,
+        requires=Stats(strength=15),
+        price=150,
         for_classes=(WARRIOR,),
     ),
     Item(
@@ -2464,15 +3080,19 @@ ITEMS: tuple[Item, ...] = tuple(
         image=f"{WEAPON_ART}/Game_inventory_icon_of_bat_202608280221.jpeg",
         instrumental="битой",
         strength=2,
-        agility=2,
-        damage_min=16,
-        damage_max=26,
-        dodge=0.39,
-        anticrit=0.2,
-        level_required=9,
-        requires=Stats(agility=22),
-        price=400,
-        for_classes=(ROGUE,),
+        damage_min=7,
+        damage_max=11,
+        # Бита с гвоздями приехала с девятой ступени с долями
+        # трикстера — уворот на потолке, антикрит вполовину. Дробящее
+        # же достаётся танку: это его вид урона, и доли у него свои.
+        # С уворотом на дробящем танк шестой ступени терял ассасину
+        # (29% побед), потому что гасить крит ему было нечем
+        anticrit=0.3,
+        crit=0.15,
+        level_required=6,
+        requires=Stats(endurance=20),
+        price=200,
+        for_classes=(TANK,),
     ),
     Item(
         "shiv",
@@ -2482,15 +3102,15 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{ADDED_ART}/Shiv_game_inventory_icon_202608280250.jpeg",
         instrumental="заточкой",
-        intuition=4,
-        damage_min=9,
-        damage_max=33,
-        crit=0.39,
-        accuracy=0.43,
-        level_required=9,
-        requires=Stats(intuition=22),
-        price=400,
-        for_classes=(ASSASSIN,),
+        agility=1,
+        damage_min=2,
+        damage_max=9,
+        dodge=0.1,
+        crit=0.05,
+        level_required=2,
+        requires=Stats(agility=10),
+        price=100,
+        for_classes=(ROGUE,),
     ),
     Item(
         "splitting_axe",
@@ -2500,15 +3120,19 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         image=f"{WEAPON_ART}/Splitting_axe_game_inventory_icon_202608280223.jpeg",
         instrumental="колуном",
-        strength=3,
-        damage_min=19,
-        damage_max=23,
-        accuracy=0.43,
-        anticrit=0.43,
-        level_required=9,
-        requires=Stats(endurance=24),
-        price=400,
-        for_classes=(TANK,),
+        strength=4,
+        damage_min=23,
+        damage_max=28,
+        accuracy=0.5,
+        anticrit=0.5,
+        crit=0.5,
+        dodge=0.5,
+        level_required=10,
+        # Рубящее — вид воина, и спрашивает оно его силу, а не чужую
+        # выносливость
+        requires=Stats(strength=30),
+        price=550,
+        for_classes=(WARRIOR,),
     ),
     # ---------- награды: их не покупают, их выдают ----------
     # Стилету не нашлось ступени на прилавке: на пятом уровне оружия нет
@@ -2519,19 +3143,23 @@ ITEMS: tuple[Item, ...] = tuple(
     # товар, а награда: приходит вместе с подпиской, как и клинок.
     Item(
         "assassin_stiletto",
-        "Стилет ассасина",
+        "Игла",
         Slot.WEAPON,
         "🗡️",
         kind=ItemKind.WEAPON,
-        instrumental="стилетом",
-        intuition=1,
-        damage_min=3,
-        damage_max=11,
-        crit=0.11,
-        accuracy=0.15,
-        level_required=5,
-        reward=True,
-        for_classes=(ASSASSIN,),
+        instrumental="иглой",
+        # Игла переехала с наградной полки на прилавок: владелец отдал
+        # её трикстеру восьмой ступени, и числа у неё теперь ступени, а
+        # не назначенные руками. Колющее рвано́е — этим оно и живёт
+        agility=2,
+        damage_min=7,
+        damage_max=18,
+        dodge=0.4,
+        crit=0.2,
+        level_required=8,
+        requires=Stats(agility=25),
+        price=350,
+        for_classes=(ROGUE,),
     ),
     # Кувалда Босса Казино. Не товар и не награда игроку: её носит один
     # боец на весь клуб, и купить её нельзя. Числа нарочно не похожи на
@@ -2547,16 +3175,18 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         instrumental="кувалдой",
         strength=3,
-        # Средний урон — ровно десятой ступени (у биты 22–28, тут 10–40), а
-        # «медленная и сокрушительная» живёт в разбросе, а не в слабой
-        # строке. Точность и антикрит взяты по лестнице: она у танкового
-        # оружия ровная, по 0.07 за ступень, и выбиваться из неё нечему
-        damage_min=10,
-        damage_max=40,
+        # Средний урон — ровно десятой ступени (у фанатской биты 19–25,
+        # тут 9–35), а «медленная и сокрушительная» живёт в разбросе, а
+        # не в слабой строке. Точность и антикрит стоят в полосе своей
+        # ступени (`bot/content/ladder.py`: потолок десятой — 75%), и
+        # выбиваться из неё нечему. Требование — то же, что на фанатской
+        # бите той же ступени
+        damage_min=9,
+        damage_max=35,
         accuracy=0.50,
         anticrit=0.50,
         level_required=10,
-        requires=Stats(endurance=26),
+        requires=Stats(endurance=30),
         reward=True,
         for_classes=(TANK,),
     ),
@@ -2731,7 +3361,8 @@ ITEMS: tuple[Item, ...] = tuple(
         level_required=1,
         requires=Stats(intuition=7),
         reward=True,
-        for_classes=(ASSASSIN,),
+        for_classes=(ASSASSIN, ROGUE),
+        retired=True,
     ),
     # ---------- стенд: вещи с ручными числами ----------
     # Их числа нарочно выше потолка — на них руками проверяют, как эффекты
@@ -2803,9 +3434,9 @@ ITEMS: tuple[Item, ...] = tuple(
     # эталонный комплект (а значит, и в балансную матрицу) не попадает —
     # оттого на пятом уровне танк держит его увереннее обычного.
     #
-    # Доли на оружии — по полосе своей ступени: нападение по низу, ответ
-    # по верху. Трость шулера уворачивается и не подставляется под крит,
-    # кувалда бьёт точно и терпит крит, дубинка точная и тоже терпит.
+    # Доли на оружии — в полосе своей ступени, главная по классу вещи.
+    # Трость шулера уворачивается и не подставляется под крит, кувалда
+    # бьёт точно и терпит крит, дубинка точная и тоже терпит.
     Item(
         "cardsharp_cane",
         "Трость шулера",
@@ -2813,14 +3444,14 @@ ITEMS: tuple[Item, ...] = tuple(
         "🦯",
         kind=ItemKind.WEAPON,
         instrumental="тростью",
-        agility=1,
-        damage_min=4,
-        damage_max=10,
-        dodge=0.11,
-        anticrit=0.06,
-        level_required=5,
-        requires=Stats(agility=13),
-        price=170,
+        agility=2,
+        damage_min=5,
+        damage_max=13,
+        dodge=0.3,
+        anticrit=0.15,
+        level_required=6,
+        requires=Stats(agility=20),
+        price=200,
         for_classes=(ROGUE,),
     ),
     Item(
@@ -2876,13 +3507,14 @@ ITEMS: tuple[Item, ...] = tuple(
         "🔨",
         kind=ItemKind.WEAPON,
         instrumental="кувалдой",
-        damage_min=6,
-        damage_max=8,
-        accuracy=0.15,
-        anticrit=0.15,
-        level_required=5,
-        requires=Stats(strength=13, endurance=14),
-        price=170,
+        damage_min=7,
+        damage_max=9,
+        accuracy=0.1,
+        anticrit=0.1,
+        crit=0.1,
+        level_required=2,
+        requires=Stats(endurance=10),
+        price=100,
         for_classes=(TANK,),
     ),
     Item(
@@ -2933,15 +3565,23 @@ ITEMS: tuple[Item, ...] = tuple(
         "🏏",
         kind=ItemKind.WEAPON,
         instrumental="дубинкой",
+        # Дробящее — вид танка, и спрашивает оно его характеристику:
+        # выносливость. Силу танк не растит вовсе — она у него третья
+        # по счёту, — и собственная бита четвёртой ступени оказывалась
+        # ему не по росту: сила 14 при его девяти. У наборных дубин
+        # требование стояло правильное с самого начала
         strength=1,
-        damage_min=5,
-        damage_max=9,
-        accuracy=0.15,
-        anticrit=0.11,
-        level_required=5,
-        requires=Stats(strength=14),
-        price=170,
-        for_classes=(WARRIOR,),
+        damage_min=2,
+        damage_max=4,
+        accuracy=0.05,
+        anticrit=0.05,
+        level_required=1,
+        requires=Stats(endurance=6),
+        price=80,
+        # Дробящее — вид танка. Воину дубины предлагали, пока его
+        # рубящая лестница была дырявой: своего оружия у него не было
+        # до седьмого уровня. Теперь она сплошная с четвёртого
+        for_classes=(TANK,),
     ),
     Item(
         "pit_fighter_jacket",
@@ -2995,12 +3635,14 @@ ITEMS: tuple[Item, ...] = tuple(
     # одну вещь, поэтому в эталонный комплект они не идут: эталон — это
     # осмысленно одетый боец, а не тот, кто копил семь тысяч. Числа при
     # этом держатся в тех же границах, что и витрина клуба: +4 плоских,
-    # 10% на одежде и полоса 45–50% на оружии десятого уровня.
+    # 10% на одежде и доли 50–75% на оружии десятой ступени.
     #
-    # Линий три, по фанатским ролям: тяжёлая «босса», средняя «воина» и
-    # лёгкая техничная. Лёгкую носят и ассасин, и трикстер, поэтому
-    # надевается она по выносливости — проворство с интуицией у этих двоих
-    # разные, и общее требование отсекло бы одного из них.
+    # Линий три, по фанатским ролям: тяжёлая «босса» — танку, средняя
+    # «воина» — воину, лёгкая техничная — трикстеру. Правкой 30 ноября
+    # владелец развёл их по характеристикам своих классов: тяжёлая просит
+    # выносливость, средняя силу, лёгкая проворство. Прежде вся полка
+    # цеплялась к выносливости, чтобы одна вещь годилась двоим, — и доли
+    # на ней были чужими своему виду.
     Item(
         "fan_boss_bat",
         "Бита с гвоздями",
@@ -3008,15 +3650,44 @@ ITEMS: tuple[Item, ...] = tuple(
         "🔨",
         kind=ItemKind.WEAPON,
         instrumental="битой с гвоздями",
-        strength=3,
-        damage_min=22,
-        damage_max=28,
-        accuracy=0.5,
+        strength=4,
+        damage_min=19,
+        damage_max=25,
         anticrit=0.5,
+        crit=0.5,
+        accuracy=0.5,
         level_required=10,
-        requires=Stats(strength=15, endurance=26),
+        requires=Stats(endurance=30),
         price=1600,
         for_classes=(TANK,),
+        shelf=FAN_SHELF,
+    ),
+    Item(
+        "fan_warrior_axe",
+        "Фанатский топор",
+        Slot.WEAPON,
+        "🪓",
+        kind=ItemKind.WEAPON,
+        instrumental="фанатским топором",
+        # Пришёл на место бейсбольной биты, уехавшей в клубную лавку.
+        # Воину в линии положено рубящее — это его вид урона, и в рейде
+        # гопник-воин выходит теперь с топором, а не с дробящей битой,
+        # которой он не владеет.
+        #
+        # Стоит он на десятой ступени, как и вся добыча стычки: с неё
+        # падает только то, что по её уровню. Числа фанатские — треть
+        # сверху над ступенью, — и бьёт гопник-воин ими заметно
+        # сильнее, чем прежней битой восьмой ступени
+        strength=4,
+        damage_min=18,
+        damage_max=27,
+        accuracy=0.5,
+        anticrit=0.25,
+        crit=0.25,
+        level_required=10,
+        requires=Stats(strength=30),
+        price=1500,
+        for_classes=(WARRIOR,),
         shelf=FAN_SHELF,
     ),
     Item(
@@ -3211,24 +3882,12 @@ ITEMS: tuple[Item, ...] = tuple(
         for_classes=(TANK,),
         shelf=FAN_SHELF,
     ),
-    Item(
-        "fan_warrior_bat",
-        "Бейсбольная бита",
-        Slot.WEAPON,
-        "🏏",
-        kind=ItemKind.WEAPON,
-        instrumental="бейсбольной битой",
-        strength=4,
-        damage_min=19,
-        damage_max=31,
-        accuracy=0.5,
-        anticrit=0.46,
-        level_required=10,
-        requires=Stats(strength=24),
-        price=1500,
-        for_classes=(WARRIOR,),
-        shelf=FAN_SHELF,
-    ),
+    # Бейсбольная бита с фанатской полки ушла в обычную лавку (ниже, в
+    # `LADDER_WEAPONS`): владелец поставил её на восьмую ступень
+    # прилавка. Код у неё остался фанатский — на коды ссылаются чужие
+    # рюкзаки, и переименовать его значит отнять вещь у владельцев. В
+    # рейде вместо неё у воина «Фанатский топор», и это правильнее: бита
+    # дробящая, а воину положено рубящее
     Item(
         "fan_warrior_tee",
         "Спортивная футболка",
@@ -3412,15 +4071,18 @@ ITEMS: tuple[Item, ...] = tuple(
         "🔪",
         kind=ItemKind.WEAPON,
         instrumental="складным ножом",
-        intuition=4,
-        damage_min=11,
-        damage_max=39,
-        crit=0.46,
-        accuracy=0.5,
+        # Добыча стычки, а стычка десятого уровня: всё, что с неё
+        # падает, стоит на её ступени. Числа фанатские — треть сверху
+        # над десятой, — а доли трикстерские, как у всего колющего
+        agility=4,
+        damage_min=14,
+        damage_max=31,
+        dodge=0.5,
+        crit=0.25,
         level_required=10,
-        requires=Stats(intuition=20),
+        requires=Stats(agility=30),
         price=1500,
-        for_classes=(ASSASSIN,),
+        for_classes=(ROGUE,),
         shelf=FAN_SHELF,
     ),
     Item(
@@ -3588,12 +4250,12 @@ ITEMS: tuple[Item, ...] = tuple(
         kind=ItemKind.WEAPON,
         instrumental="боевым зонтом",
         agility=4,
-        damage_min=17,
-        damage_max=31,
-        dodge=0.46,
-        anticrit=0.23,
+        damage_min=16,
+        damage_max=29,
+        dodge=0.5,
+        anticrit=0.25,
         level_required=10,
-        requires=Stats(agility=24),
+        requires=Stats(agility=30),
         price=1600,
         for_classes=(ROGUE,),
         shelf=FAN_SHELF,
@@ -3789,15 +4451,18 @@ ITEMS: tuple[Item, ...] = tuple(
         damage_max=15,
         dodge=0.35,
         counter=0.25,
-        level_required=2,
+        level_required=1,
         requires=Stats(strength=10),
         stars=250,
     ),
     *SET_PIECES,
     *SET_SHIELDS,
     *SET_WEAPONS,
+    *SET_HANDS,
+    *LADDER_WEAPONS,
     *JEWEL_PIECES,
     *CHIEF_KIT,
+    *VCPD_KIT,
     *MILITARY_KIT,
     *CYBER_WEAPONS,
     )

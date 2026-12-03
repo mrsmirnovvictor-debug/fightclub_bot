@@ -133,8 +133,15 @@ class Siege:
     won: bool = False
     # Сколько прежнему владельцу накапало за неполные сутки
     handed: int = 0
-    # Сколько выставленных на точке полегло насовсем
+    # Сколько бойцов с точки увезли в больницу в этой драке
     fallen: int = 0
+    # Кому заплатили опытом и сколько: гарнизону за отбитый штурм или
+    # нападавшим бойцам за взятую точку. В сводке это отдельная строка
+    paid: list = field(default_factory=list)
+    # Бойцы отряда, вышедшие на штурм: номер в бою → номер бойца.
+    # Номера свои, из тысячной сотни, чтобы не столкнуться ни с
+    # номерами гарнизона, ни с номерами выставленных на точке
+    squad: dict = field(default_factory=dict)
     timer: asyncio.Task | None = None
     started_at: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -417,6 +424,7 @@ class TurfWar:
         # На штурм идут те, кто стоит у дома и держится на ногах.
         # Ушедшего или добитого отряд не ждёт: он записывался, а не шёл
         party: dict[int, Fighter] = {}
+        siege_squad: dict[int, int] = {}
         for one in muster.members:
             player = await self.db.get_player(one)
             if player is None or not player.can_fight():
@@ -427,6 +435,24 @@ class TurfWar:
         if not party:
             self._drop_muster(muster)
             raise TurfError("Отряд разбежался — штурм отменён.")
+
+        # Бойцы отряда идут за хозяевами. Состав собирают люди: пустой
+        # отряд бойцами не добивают — это проверено выше, по людям.
+        # Номера свои, из тысячной сотни: у гарнизона номера от −1, а у
+        # выставленных на точке — от −100, и столкнуться с ними нельзя,
+        # иначе судья в разборе боя найдёт не того бойца
+        from bot.game.art import recruit_face
+        from bot.squad_service import companions
+
+        number = -1_000
+        for user_id in list(party):
+            for row, npc in await companions(self.db, user_id, moment):
+                fighter = Fighter.from_player(npc, armed=True)
+                fighter.user_id = number
+                fighter.picture = recruit_face(int(row["face"]))
+                party[number] = fighter
+                siege_squad[number] = npc.user_id
+                number -= 1
 
         rows = await survey(self.db, moment)
         here = next(one for one in rows if one.spot.code == muster.spot.code)
@@ -444,11 +470,15 @@ class TurfWar:
             # бойцами отряда ни в прицеле, ни в журнале
             wall={-(number + 1): one for number, one in enumerate(wall)},
             defender_title=await owner_title(self.db, here.owner),
+            squad=siege_squad,
         )
         self._drop_muster(muster)
         self._sieges[siege.id] = siege
         for one in party:
-            self._busy[one] = siege.id
+            # Занятость — про людей: боец занят ровно потому, что занят
+            # его хозяин, и своей записи ему не нужно
+            if one > 0:
+                self._busy[one] = siege.id
         logger.info(
             "Штурм точки %s: отряд %s против гарнизона %s",
             siege.spot.code, len(party), len(wall),
@@ -459,7 +489,40 @@ class TurfWar:
             await self._finish(siege, won=True)
             return siege
         self._open_wave(siege)
+        if await self._squad_acts(siege):
+            await self._close_wave(siege)
         return siege
+
+    async def _squad_acts(self, siege: Siege) -> bool:
+        """Ход бойцов отряда: бьют и закрываются наугад, все сразу.
+
+        Истина в ответе — волну пора сводить: либо штурм решён, либо
+        жать кнопки больше некому. Сводит её тот, кто волну открыл:
+        закрывать её отсюда значило бы войти в развязку из её же
+        середины.
+
+        Кнопок у них нет, и ждать от них нажатия некого: без этого
+        волна стояла бы до конца таймера, а бойцы простояли бы весь
+        штурм живым щитом, ни разу не ударив.
+
+        Замка здесь нет нарочно: сюда приходят из нажатия и из таймера,
+        а они держат замок штурма сами, и второй заход за ним встал бы
+        навсегда — `asyncio.Lock` не пускает дважды даже того, кто его и
+        держит. Третий вход — выход на штурм, и там штурма ещё никто,
+        кроме нас, не видел.
+        """
+        if siege.finished:
+            return False
+        mine = [
+            one for one in siege.alive_ids if one < 0 and one not in siege.acted
+        ]
+        if mine:
+            for one in mine:
+                self._exchange(siege, one, random_action(siege.party[one], self.rng))
+                if self._judge(siege) is not None:
+                    break
+            await count_deeds(self.db, siege.party)
+        return self._judge(siege) is not None or siege.wave_over
 
     def _open_wave(self, siege: Siege) -> None:
         """Начать волну: навести прицелы и дать всем право хода."""
@@ -611,7 +674,13 @@ class TurfWar:
         return {one: 0 for one in siege.party} | {one: 1 for one in siege.wall}
 
     def _judge(self, siege: Siege) -> bool | None:
-        """Кончился ли штурм. None — дерёмся дальше."""
+        """Кончился ли штурм. None — дерёмся дальше.
+
+        Бойцы отряда — такая же сторона, как люди: хозяина вынесли, а
+        его бойцы доигрывают штурм до взятой точки или до своей смерти.
+        Волны при этом идут сами — закрывать их некому, и об этом
+        знает сам цикл волн.
+        """
         if not siege.standing:
             return True
         if not siege.alive_ids:
@@ -619,19 +688,26 @@ class TurfWar:
         return None
 
     async def _close_wave(self, siege: Siege) -> None:
-        """Свести волну: либо исход, либо следующая.
+        """Свести волну и, пока закрывать её некому, открыть следующую.
+
+        Цикл, а не вызов изнутри вызова: волна, в которой жать кнопки
+        некому, закрывается сама, и такие волны идут одна за другой —
+        когда людей вынесли, а бойцы отряда доламывают гарнизон.
 
         Сорвалось что угодно — штурм всё равно закрываем: отряд,
         оставленный внутри сломанного штурма, не выйдет из него никогда.
         """
         try:
-            await self._wave_done(siege)
+            while await self._wave_done(siege):
+                self._open_wave(siege)
+                if not await self._squad_acts(siege):
+                    return
         except Exception:
             logger.exception("Волна штурма %s сорвалась", siege.id)
             await self._finish(siege, won=False)
 
-    async def _wave_done(self, siege: Siege) -> None:
-        """Сама развязка волны: либо исход, либо следующая."""
+    async def _wave_done(self, siege: Siege) -> bool:
+        """Сама развязка волны. Истина — пора открывать следующую."""
         done = self._judge(siege)
         if done is None and siege.wave >= MAX_WAVES:
             # Сорок волн — и судья разводит стороны: точка остаётся за
@@ -639,30 +715,31 @@ class TurfWar:
             # усталость замедлена впятеро и сама его не кончит
             done = False
         if done is None:
-            self._open_wave(siege)
-            return
+            return True
         await self._finish(siege, won=done)
+        return False
 
     async def _bury_the_fallen(self, siege: Siege) -> int:
-        """Снять с точки тех выставленных, кого убили в этой драке.
+        """Увезти в больницу тех из гарнизона, кого вынесли в драке.
 
         Номера гарнизона отрицательные и идут по порядку сборки: сперва
-        выставленные, потом городская охрана. По номеру и находим строку
-        в базе — городскую охрану в базе не держат, её хоронить нечем.
+        бойцы отряда, потом городская охрана. По тому же смещению
+        находим строку в базе — городскую охрану в базе не держат, и
+        увозить её некуда.
+
+        Хоронить здесь больше нечего: боец отряда не гибнет. Это и
+        меняет цену обороны — отбились, и отряд цел, пусть и с койками.
         """
-        rows = await self.db.hirelings_at(siege.spot.code)
-        gone = 0
-        for key, one in siege.wall.items():
-            number = -key - 1
-            if one.alive or number >= len(rows):
-                continue
-            await self.db.drop_hireling(int(rows[number]["id"]))
-            gone += 1
-        if gone:
+        from bot.squad_service import fallen_on_spot
+
+        hurt = await fallen_on_spot(
+            self.db, siege.spot.code, -1, siege.wall, now_ts()
+        )
+        if hurt:
             logger.info(
-                "На точке %s полегло выставленных: %s", siege.spot.code, gone
+                "С точки %s увезли бойцов: %s", siege.spot.code, hurt
             )
-        return gone
+        return hurt
 
     async def _finish(self, siege: Siege, won: bool) -> None:
         """Свести штурм: записать точку и разложить итог по бойцам.
@@ -697,7 +774,15 @@ class TurfWar:
 
     async def _settle(self, siege: Siege, won: bool) -> None:
         """Сама развязка: точка, казна, павшие и строки итога."""
+        from bot.squad_service import pay_the_party
+
         moment = now_ts()
+        # Бойцы, ходившие на штурм: здоровье им запишут в любом случае,
+        # а опыт — только за взятую точку. В больницу они не попадают:
+        # это цена охраны, а не штурма
+        attackers = await pay_the_party(
+            self.db, siege.squad, siege.party, won, moment
+        )
         if won:
             # Прежнего владельца рассчитываем за неполные сутки: своего
             # следующего расчёта у него уже не будет
@@ -708,10 +793,16 @@ class TurfWar:
                 siege.handed = await hand_over(
                     self.db, siege.spot, siege.defender, row.paid_until,
                     moment,
-                    guarded=bool(await self.db.hirelings_at(siege.spot.code)),
+                    guarded=bool(await self.db.squad_at(siege.spot.code)),
                 )
-            # Отбили точку — выставленные на ней гибнут насовсем
-            siege.fallen = await self.db.clear_spot(siege.spot.code)
+            # Точку взяли — весь гарнизон уезжает в больницу. Бойцы не
+            # гибнут: цена проигранной точки в том, что за ними надо
+            # дойти, а точка уже чужая
+            from bot.squad_service import all_to_hospital
+
+            siege.fallen = await all_to_hospital(
+                self.db, siege.spot.code, moment
+            )
             # Часы прежнего хозяина дописываем до смены вывески: с
             # этой минуты часы пойдут уже новому
             await accrue(self.db, moment)
@@ -728,6 +819,15 @@ class TurfWar:
             # Уцелевшие выходят на следующую драку целыми — гарнизон
             # собирается заново, и здоровье у него своё
             siege.fallen = await self._bury_the_fallen(siege)
+            # Отстояли — бойцам платят опытом. Платят за отбитый штурм,
+            # а не за стояние: доход точки идёт хозяину, а бойцу платят
+            # боем. Уложенные в этой же драке не получают ничего — они
+            # её не отстояли
+            from bot.squad_service import pay_the_guard
+
+            siege.paid = await pay_the_guard(self.db, siege.spot.code, moment)
+        if won:
+            siege.paid = attackers
         siege.summary = [
             # Волн ноль — драки не было вовсе: точка стояла пустая
             f"{siege.spot.title} взят без боя: охраны на нём не было."
@@ -739,10 +839,17 @@ class TurfWar:
         ]
         if siege.fallen:
             siege.summary.append(
-                f"Выставленных полегло: {siege.fallen}. Насовсем."
+                f"Бойцов увезли в больницу: {siege.fallen}. "
+                "Забрать их может только хозяин."
             )
         if not won and not siege.fallen:
             siege.summary.append("Гарнизон цел: ни один не выбыл.")
+        if siege.paid:
+            got = sum(one for _, one in siege.paid)
+            siege.summary.append(
+                f"Бойцы отряда получили опыт за {'штурм' if won else 'оборону'}"
+                f": {got}."
+            )
         if siege.handed:
             siege.summary.append(
                 f"Прежним в казну ушло {siege.handed} 💰 за время владения."

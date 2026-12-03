@@ -14,7 +14,9 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="static/card.css">
 </head>
-<body>
+<!-- Адрес графики сцены боя: сервер подставляет его из bot.game.art,
+     страница бакета не знает -->
+<body data-combat="{{combat}}" data-ui="{{ui}}">
   <!-- Экран загрузки: картина во весь экран, а внизу, в оставленном под
        них месте, колесо и строка. Адрес картинки подставляет сервер —
        она нужна раньше, чем приедет первый ответ -->
@@ -41,7 +43,15 @@
       <img class="interior-pic" id="club-pic" alt="">
     </figure>
 
-    <header class="screen-head">
+    <!-- Подложка справочной. Показывается, только если картинка
+         действительно загрузилась: без неё над меню просто ничего нет,
+         и страница остаётся страницей. Своего имени ей не нужно —
+         логотип на ней повторяет подпись вкладки внизу -->
+    <figure class="club-top hidden" id="club-top">
+      <img class="club-top-pic" id="club-top-pic" alt="">
+    </figure>
+
+    <header class="screen-head" id="club-head">
       <button type="button" class="back" id="club-back">← На карту</button>
       <span class="screen-count" id="club-count"></span>
     </header>
@@ -125,6 +135,14 @@
       <div id="battle-body"></div>
     </section>
 
+    <!-- Тренировки: Тренер и свои бойцы. Бои против города стоят
+         отдельно от живых заявок: это разные дела, и смешанные в один
+         список они путали одно с другим -->
+    <section id="club-training" class="hidden">
+      <p class="screen-note" id="training-note"></p>
+      <div id="training-body"></div>
+    </section>
+
     <!-- Статистика игрока: бои по дням, с провалом в разбор одного боя.
          Сверху поиск: чужую статистику смотрят по нику, и искать его по
          рейтингу нельзя — в рейтинге только верхние полсотни -->
@@ -139,6 +157,10 @@
       </div>
       <div class="seek-found hidden" id="stats-found"></div>
       <p class="screen-note" id="stats-note"></p>
+      <!-- Ключевые числа плитками, под ними полоса долей. Считается
+           всё из того, что прислал сервер: выдуманных показателей тут
+           нет, и пустых декоративных диаграмм тоже -->
+      <div class="tiles hidden" id="stats-sum"></div>
       <div id="stats-body"></div>
     </section>
   </main>
@@ -955,6 +977,33 @@
          ошибка, а не как напоминание -->
     <section class="panel xp-panel" id="progress"></section>
 
+    <!-- Рейтинг строкой во всю ширину: число и место рядом с ним.
+         Стоит сразу под уровнем, а не внутри характеристик: это не
+         показатель бойца, который он себе раздаёт, а его место в
+         клубе, и спрашивают о нём так же часто, как об уровне —
+         за кнопку раздела его прятать незачем.
+
+         Рядом с ним, в тот же ряд, — награда за вход. Раньше она была
+         четвёртой кнопкой в ряду разделов, и там её не читали: она
+         стояла среди вкладок, хотя не вкладка — открывает окно и
+         ничего в карточке не переключает. Значок говорит сам: рука с
+         подарком — есть что забрать, пустая — на сегодня всё -->
+    <div class="hero-rating-row">
+      <div class="hero-box hero-rating" id="hero-rating">
+        <span class="hero-head">Рейтинг</span>
+        <span class="hero-rating-side" id="hero-rating-side"></span>
+      </div>
+      <!-- Показывается только на своей карточке и только когда есть
+           что показать: чужие входы в клуб — не наше дело -->
+      <button type="button" class="hero-box hero-daily hidden" id="hero-daily">
+        <img class="hero-daily-pic hidden" id="hero-daily-pic" alt="">
+        <!-- Пока картинка не приехала — слово. Бакет может не
+             ответить, а вход в календарь терять нельзя: награда за
+             ним лежит настоящая -->
+        <span class="hero-daily-word" id="hero-daily-word">Награды</span>
+      </button>
+    </div>
+
     <!-- Приёмы — про самого бойца, а не про его поклажу, и стоят рядом с
          характеристиками. В инвентаре их видел только хозяин карточки:
          рюкзак чужим не показывают, а приёмы соперника — то, что стоит
@@ -965,25 +1014,83 @@
       <p class="screen-note" id="skills-note"></p>
     </section>
 
-    <!-- Три входа в нижнюю половину карточки, и все три одной кнопкой:
-         «Характеристики» — то, что тут было всегда, «Документы» — то, что
-         боец получает в конторах города, «Награды» — календарь входа.
-         Наверху не делим ничего: имя, здоровье, кукла и приёмы нужны при
-         любом выборе, и прятать их значило бы заставить переключаться
-         туда-обратно, чтобы посмотреть на бойца.
+    <!-- Четыре входа в нижнюю половину карточки, и все одной кнопкой:
+         «Характеристики» — то, что тут было всегда, «Квесты» — журнал
+         заданий, «Документы» — то, что боец получает в конторах города,
+         «Отряды» — его бойцы. Наверху не делим ничего: имя, здоровье,
+         кукла и приёмы нужны при любом выборе, и прятать их значило бы
+         заставить переключаться туда-обратно, чтобы посмотреть на бойца.
 
-         Собираются они на стороне страницы: третья кнопка появляется
-         только когда календарь есть что показать, а у второй на счётчике
-         число документов. -->
+         Награды из этого ряда ушли к рейтингу: они не вкладка, а окно,
+         и среди разделов читались как пятый раздел. -->
     <div class="hero-acts" id="hero-tabs"></div>
 
-    <section class="panel" id="hero-stats">
-      <ul class="rows" id="stats"></ul>
-      <div id="upgrade" class="upgrade hidden"></div>
-      <hr class="rule">
-      <ul class="rows" id="combat"></ul>
-      <hr class="rule">
-      <ul class="rows" id="record"></ul>
+    <!-- Раздел бойца разложен по коробкам, а не одним списком в
+         столбик: сорок строк подряд читались как ведомость, и найти в
+         ней нужное число можно было только сверху вниз. Коробка —
+         это вопрос, с которым сюда заходят: «что у меня по бою»,
+         «сколько я выиграл», «чем я бью», «чем закрываюсь» -->
+    <section id="hero-stats" class="hero-sheet">
+      <div class="hero-duo">
+        <div class="hero-box">
+          <div class="hero-sub">Характеристики</div>
+          <div id="stats"></div>
+          <!-- Раздача очков живёт во всплывашке: на экране от неё
+               остаётся кнопка, и только когда раздавать есть что -->
+          <button type="button" class="hero-up hidden" id="hero-up"></button>
+        </div>
+
+        <div class="hero-box">
+          <div class="hero-sub">Бои</div>
+          <div id="record"></div>
+        </div>
+      </div>
+
+      <!-- Владение: два столбца, как атака с защитой. Вид оружия и
+           навык боя — разные очки, и раздаются они порознь, так что у
+           каждого столбца своя кнопка и своя всплывашка. Одна кнопка
+           на оба пула складывала два счёта в одно число, и по нему
+           нельзя было понять, чего именно свободно. Вкладывают очки
+           во всплывашке, а на экране — что уже вложено -->
+      <div class="hero-box hero-fight hero-mastery" id="hero-mastery">
+        <div class="hero-split">
+          <div>
+            <div class="hero-sub">Владение оружием</div>
+            <div class="mastery-list" id="mastery-families"></div>
+            <button type="button" class="hero-up hidden"
+                    id="mastery-up-family"></button>
+          </div>
+          <div>
+            <div class="hero-sub guard">Навыки боя</div>
+            <div class="mastery-list" id="mastery-holds"></div>
+            <button type="button" class="hero-up hidden"
+                    id="mastery-up-hold"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-box hero-fight">
+        <div class="hero-split">
+          <div>
+            <div class="hero-sub">Атака</div>
+            <div id="hero-attack"></div>
+          </div>
+          <div>
+            <div class="hero-sub guard">Защита</div>
+            <div id="hero-guard"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-box hero-fight">
+        <div class="hero-sub">Модификаторы</div>
+        <div class="hero-split">
+          <div id="hero-mods-left"></div>
+          <div id="hero-mods-right"></div>
+        </div>
+      </div>
+
+      <p class="hero-born" id="hero-born"></p>
     </section>
 
     <!-- Квесты: список заданий бармена. Он же журнал — боец носит его с
@@ -998,6 +1105,16 @@
     <section id="hero-papers" class="hidden">
       <div class="papers" id="papers-list"></div>
       <p class="screen-note" id="papers-note"></p>
+    </section>
+
+    <!-- Отряды: бойцы, которых игрок водит с собой. Раздел пока пустой
+         и заведён под то, что будет: своих бойцов в нём ещё нет ни у
+         кого. Пустую вкладку показываем, а не прячем, — по ней видно,
+         что отряд вообще бывает -->
+    <section id="hero-squad" class="hidden">
+      <h2 class="bag-head">🥋 Отряд <span class="bag-count" id="squad-count"></span></h2>
+      <div class="squad-list" id="squad-list"></div>
+      <p class="screen-note" id="squad-note"></p>
     </section>
 
     <footer class="foot" id="foot"></footer>
@@ -1018,7 +1135,11 @@
     </p>
   </main>
 
-  <nav class="bar hidden" id="bar">
+  <!-- Нижняя навигация. Значок в ячейке — эмодзи, и он же остаётся,
+       если нарисованная иконка не приехала: панель обязана работать и
+       без картинок. Подменяет его `dressTabs` в card.js, и только на
+       успешную загрузку -->
+  <nav class="bar hidden" id="bar" aria-label="Разделы">
     <button type="button" class="bar-tab" id="tab-club">
       <span class="bar-icon">🥊</span><span class="bar-label">Клуб</span>
     </button>
@@ -1096,8 +1217,11 @@
   </div>
 
   <!-- Сцена боя идёт первой: карточка зовёт её разбор событий,
-       и к этому моменту он должен быть объявлен -->
+       и к этому моменту он должен быть объявлен. Загрузчик графики —
+       ещё раньше: сцена берёт кадры у него -->
+  <script src="static/fightassets.js"></script>
   <script src="static/fightscene.js"></script>
+  <script src="static/fightrender.js"></script>
   <script src="static/card.js"></script>
 </body>
 </html>

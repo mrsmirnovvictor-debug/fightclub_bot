@@ -6,6 +6,7 @@ import contextlib
 import time
 import hashlib
 import logging
+import random
 from pathlib import Path
 
 from aiohttp import web
@@ -15,11 +16,17 @@ from bot.abilities_service import AbilityError, ensure_starter
 from bot.daily_service import DailyError, check_in, claim, ladder_view
 from bot.abilities_service import learn as learn_ability
 from bot.database import Database
-from bot.game.art import LOADING
+from bot.game.art import LOADING, REDESIGN, combat_base, daily_icon
 from bot.battle_service import BattleError
-from bot.duel_service import DuelError
+from bot.duel_service import DuelError, DuelService
+from bot.game.trainer import TRAINER_ID
+from bot.trainer_service import ensure_trainer, shaped_for
 from bot.raid_service import RaidError
-from bot.game.classes import ALL_STATS, Stat
+from bot.game.classes import ALL_STATS, ALL_ZONES, FIGHTER_CLASSES, Stat, Zone
+from bot.game.combat import Fighter, Outcome, RoundResult, Strike
+from bot.game.fightlog import OUTCOME_TITLES, turn_payload
+from bot.game.narrator import strike_lines
+from bot.webapp.fight import fighter_payload
 from bot.game.equipment import Slot
 from bot.game.modes import mode_of
 from bot.game.potions import get_potion
@@ -39,12 +46,18 @@ from bot.pro_service import (
     promo_taken,
     redeem_code,
 )
+from bot.mastery_service import MasteryError, spend as mastery_spend
 from bot.store_service import StoreError, StoreService
 from bot.upgrade_service import UpgradeError, spend_points
 from bot.webapp.auth import AuthError, check_avatar_token, parse_init_data
 from bot.market_service import MarketError, buy_lot, sell_lot, withdraw_lot
 from bot.webapp.battle import build_battle
-from bot.webapp.fight import build_fight_log, build_fights, build_history
+from bot.webapp.fight import (
+    build_fight_log,
+    build_fights,
+    build_history,
+    trainer_row,
+)
 from bot.webapp.raid import build_raid, gate_payload, plates_payload, raid_row
 from bot.webapp.hospital import build_hospital
 from bot.game.gym import MAX_UPGRADES, moscow_day, schedule_from
@@ -107,11 +120,6 @@ from bot.estate_service import (
     withdraw as flat_withdraw,
 )
 from bot.turf_service import TurfError, release as turf_release
-from bot.hire_service import (
-    HireError,
-    hire as hire_one,
-    post as post_one,
-)
 from bot.study_service import (
     StudyError,
     attend as study_attend,
@@ -222,7 +230,13 @@ from bot.police_service import (
     take_from_thief,
     settle_week as police_settle,
 )
-from bot.ladder_service import live_week, my_week, settle_due
+from bot.ladder_service import (
+    live_week,
+    my_week,
+    settle_due,
+    week_place_of,
+)
+from bot.patrol_service import officer_card, patrol_marks
 from bot.robbery_service import RobberyError, RobberyService
 from bot.turf_war import TurfWar
 from bot.webapp.driving import build_police, build_school
@@ -242,12 +256,44 @@ logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Файлы, из которых собирается метка версии страницы. Сцена боя живёт
-# отдельным файлом нарочно: карточка и без неё под двадцать тысяч
-# строк, а у сцены свой разбор событий и свои проверки
-ASSETS = ("card.css", "fightscene.js", "card.js")
+# отдельными файлами нарочно: карточка и без неё под двадцать тысяч
+# строк, а у сцены свой разбор событий, свой загрузчик графики, своя
+# раскадровка и свои проверки. Порядок не случаен: загрузчик и
+# раскадровка объявлены раньше, чем карточка их зовёт
+ASSETS = (
+    "card.css",
+    "fightassets.js",
+    "fightscene.js",
+    "fightrender.js",
+    "card.js",
+    "scene.js",
+)
+
+# Какая страница какие файлы подключает. Страниц две: карточка и стенд
+# сцены. Общего у них вся сцена боя — стенд на то и стенд, чтобы гонять
+# тот же код, а не его копию
+PAGES = {
+    "card.html": (
+        "card.css", "fightassets.js", "fightscene.js", "fightrender.js",
+        "card.js",
+    ),
+    "scene.html": (
+        "card.css", "fightassets.js", "fightscene.js", "fightrender.js",
+        "scene.js",
+    ),
+}
 
 # Место в странице, куда встаёт адрес картинки экрана загрузки
 LOADING_SLOT = "{{loading}}"
+# И адрес, от которого сцена боя считает фон и атласы. Он нужен ей до
+# первого ответа сервера — пока грузятся картинки, панель уже стоит, —
+# и прописывать бакет в вёрстке нельзя: все адреса картинок живут в
+# `bot.game.art`
+COMBAT_SLOT = "{{combat}}"
+# И адрес папки редизайна: от него страница считает подложку
+# справочной и медали призёров. Та же причина, что у сцены, — бакет в
+# вёрстке не пишется
+REDESIGN_SLOT = "{{ui}}"
 
 # Типизированные ключи приложения — так рекомендует aiohttp
 BOT_KEY: web.AppKey = web.AppKey("bot")
@@ -326,10 +372,12 @@ def asset_stamp() -> str:
     digest = hashlib.sha1()
     for name in ASSETS:
         digest.update((STATIC_DIR / name).read_bytes())
+    for name in sorted(PAGES):
+        digest.update((STATIC_DIR / name).read_bytes())
     return digest.hexdigest()[:8]
 
 
-def stamped_page(stamp: str) -> str:
+def stamped_page(stamp: str, page: str = "card.html") -> str:
     """Страница со ссылками вида static/card.css?v=метка.
 
     Telegram держит мини-апп в вебвью и кеширует стили со скриптами намертво:
@@ -342,10 +390,84 @@ def stamped_page(stamp: str) -> str:
     json поздно, а прописывать бакет в вёрстке нельзя: все адреса
     картинок в игре живут в одном месте, `bot.game.art`.
     """
-    html = (STATIC_DIR / "card.html").read_text(encoding="utf-8")
-    for name in ASSETS:
+    html = (STATIC_DIR / page).read_text(encoding="utf-8")
+    for name in PAGES[page]:
         html = html.replace(f"static/{name}", f"static/{name}?v={stamp}")
-    return html.replace(LOADING_SLOT, LOADING)
+    html = html.replace(LOADING_SLOT, LOADING)
+    html = html.replace(REDESIGN_SLOT, REDESIGN)
+    return html.replace(COMBAT_SLOT, combat_base())
+
+
+async def scene_page(request: web.Request) -> web.Response:
+    """Стенд сцены боя. Отдаётся всем: внутри только синтетика."""
+    return web.Response(
+        text=stamped_page(request.app[STAMP_KEY], "scene.html"),
+        content_type="text/html",
+    )
+
+
+# Чем закрыть кеш у страниц, которые обязаны показывать этот выкат, а
+# не прошлый. Три заголовка вместо одного — потому что встроенные
+# браузеры читают их вразнобой: `no-store` для нынешних, `no-cache` с
+# нулевым сроком для тех, что помнят прошлый век
+NO_STORE = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+async def arsenal_page(request: web.Request) -> web.Response:
+    """Сверочный лист оружейной. Отдаётся всем: внутри только каталог.
+
+    Та же дверь, что у стенда сцены боя: бойца, его денег и его вещей
+    здесь нет вовсе, а числа и картинки каталога игрок и так видит на
+    прилавке. Нужен лист владельцу — сверять арт с названиями.
+
+    **Лист не кешируется.** Он нужен ровно одним: показать каталог
+    этого выката. Прежде он уезжал без запрета на кеш, и браузер —
+    особенно встроенный в Telegram — отдавал прежнюю копию: выкат уже
+    новый, а на листе прежние вещи и прежний порядок, и объяснить это
+    глядящему нечем. Разметка листа весит килобайты, перечитать её
+    дешевле, чем один раз обмануть.
+    """
+    return web.Response(
+        text=(STATIC_DIR / "arsenal.html").read_text(encoding="utf-8"),
+        content_type="text/html",
+        headers=NO_STORE,
+    )
+
+
+async def api_arsenal(request: web.Request) -> web.Response:
+    """Весь арсенал одной выдачей: всё, что боец берёт в руки.
+
+    Тоже без кеша, и по той же причине: выдача и есть каталог выката,
+    а старая копия её означала бы лист, который врёт о содержимом.
+    """
+    from bot.webapp.arsenal import arsenal_payload
+
+    return web.json_response(arsenal_payload(), headers=NO_STORE)
+
+
+async def steps_page(request: web.Request) -> web.Response:
+    """Лестница ступеней. Та же дверь, что у сверочного листа.
+
+    Внутри один каталог: ступени со своими числами и вещи, которые на
+    них стоят. Бойца, его денег и его вещей здесь нет, и кеша тоже —
+    страница нужна ровно одним: показать лестницу этого выката.
+    """
+    return web.Response(
+        text=(STATIC_DIR / "steps.html").read_text(encoding="utf-8"),
+        content_type="text/html",
+        headers=NO_STORE,
+    )
+
+
+async def api_steps(request: web.Request) -> web.Response:
+    """Двенадцать ступеней с их вещами, и отдельно всё, что вне стола."""
+    from bot.webapp.steps import steps_payload
+
+    return web.json_response(steps_payload(), headers=NO_STORE)
 
 
 async def index(request: web.Request) -> web.Response:
@@ -426,6 +548,8 @@ async def _city(request: web.Request, player) -> dict:
         ),
         # Машины у этого здания: счётчик в углу карты, рядом с людьми
         cars=await here_rows(request.app[DB_KEY], player),
+        # Где стоят патрули: по ним разыскиваемый и прокладывает дорогу
+        patrols=patrol_marks(now_ts()),
     )
 
 
@@ -451,6 +575,41 @@ async def api_travel(request: web.Request) -> web.Response:
     )
 
 
+async def _squad_card(
+    db, viewer_id: int, player: Player, bot_token: str
+) -> dict[str, Any] | None:
+    """Карточка бойца отряда — та же, что в разделе «Отряд». Иначе пусто.
+
+    Значок ℹ️ в клубе открывает ту же всплывашку, что и список отряда, и
+    открывать она должна то же самое. Своей сборкой здесь она показывала
+    бы классовый аватар: лицо, с которым бойца наняли, лежит в строке
+    отряда, и `build_card` про него не знает — купленный боец оказывался
+    бы в клубе другим человеком, чем в отряде.
+
+    Чужому бойцу достаётся только лицо: звёзды, место службы и кнопки
+    хозяина — это хозяйское дело, а лицо он носит и в бою, и в толпе, и
+    прятать его от соперника незачем.
+
+    Отрицательный номер — ещё не боец отряда: под ними же ходят Тренер,
+    городская охрана и патруль. Не отряд — пусто, и карточка собирается
+    обычным порядком.
+    """
+    from bot.webapp.squad import build_fighter, wear_hired_face
+
+    if player.user_id >= 0:
+        return None
+    row = await db.squad_row(player.user_id)
+    if row is None:
+        return None
+    if row["owner_id"] == viewer_id:
+        owner = await db.get_player(viewer_id)
+        if owner is not None:
+            return await build_fighter(db, owner, player.user_id, bot_token)
+    card = build_card(player, bot_token, viewer_id)
+    wear_hired_face(card, player, row["face"])
+    return card
+
+
 async def api_card(request: web.Request) -> web.Response:
     viewer = await _viewer(request)
     db = request.app[DB_KEY]
@@ -463,6 +622,18 @@ async def api_card(request: web.Request) -> web.Response:
 
     player = await db.get_player(target_id)
     if player is None:
+        # Городовой: записи в базе у него нет вовсе, и карточка
+        # собирается от того, кто смотрит, — это тот патрульный, который
+        # выйдет против него. Смотрящему без персонажа показывать
+        # некого: уровень считать не от кого
+        me = await db.get_player(viewer.user_id)
+        cop = (
+            officer_card(target_id, me.level, config.bot_token)
+            if me is not None
+            else None
+        )
+        if cop is not None:
+            return web.json_response(cop)
         return web.json_response(
             {
                 "error": "no_character",
@@ -471,6 +642,14 @@ async def api_card(request: web.Request) -> web.Response:
             },
             status=404,
         )
+    if player.user_id == TRAINER_ID and viewer.user_id != TRAINER_ID:
+        # Карточка Тренера — это тот Тренер, который выйдет против
+        # смотрящего, а не запись из таблицы. Выходит он отражением, и
+        # числа его собственного тела на ринге не встречаются вовсе:
+        # показывать их значило бы готовить бойца не к тому бою
+        me = await db.get_player(viewer.user_id)
+        if me is not None:
+            player = shaped_for(player, me)
     # Классовый приём выдаётся при первом же взгляде на карточку. Так он
     # доходит и до тех, кто завёл бойца до появления приёмов: догонять их
     # отдельной разовой раздачей пришлось бы ровно один раз, а забыть о
@@ -492,7 +671,16 @@ async def api_card(request: web.Request) -> web.Response:
         if verdict:
             player = await db.get_player(player.user_id) or player
             said = f"{said} {verdict}".strip()
-    card = build_card(player, config.bot_token, viewer.user_id)
+    card = await _squad_card(db, viewer.user_id, player, config.bot_token)
+    if card is None:
+        card = build_card(player, config.bot_token, viewer.user_id)
+    # Место в недельном рейтинге живёт не в карточке, а в рейтинге, и
+    # считается по всей неделе сразу. Кладём его сюда, и только здесь:
+    # эта ручка открывается раз за заход, а карточка приезжает ещё и в
+    # ответ на каждое действие — считать ради одного числа недельный
+    # рейтинг по десятку раз в минуту незачем. Страница место помнит
+    if player.user_id == viewer.user_id:
+        card["record"]["week_place"] = await week_place_of(db, player.user_id)
     if said:
         card["said"] = said
     if visit is not None:
@@ -777,6 +965,12 @@ def daily_payload(visit) -> dict:
         "days": visit.days,
         "month": visit.month,
         "fresh": visit.fresh,
+        # Есть ли что забрать и каким значком это сказать на карточке.
+        # Адрес считает `art`, а не страница: все адреса картинок в
+        # игре живут в одном месте. Два состояния — два файла, и
+        # выбирает между ними сервер: он один знает про входы
+        "ready": visit.has_gift,
+        "icon": daily_icon(visit.has_gift),
         "next_day": visit.next_day,
         "resets_at": int(visit.resets_at),
         "ladder": ladder_view(visit),
@@ -1014,6 +1208,29 @@ async def api_upgrade(request: web.Request) -> web.Response:
             "card": build_card(player, config.bot_token, player.user_id),
             "spent": {stat.value: gain.get(stat) for stat in ALL_STATS},
             "left": player.free_points,
+        }
+    )
+
+
+async def api_mastery(request: web.Request) -> web.Response:
+    """Разложить очки владения оружием.
+
+    Заявка приходит пачкой: боец раскладывает очки на экране, видит
+    итог и подтверждает. Сервер считает остаток заново — страница тоже
+    считает, но только чтобы не рисовать мёртвых кнопок.
+    """
+    data = await _payload(request)
+    try:
+        player = await _own_player(request)
+        spent = await mastery_spend(request.app[DB_KEY], player, data)
+    except (InventoryError, MasteryError) as error:
+        return web.json_response({"error": str(error)}, status=409)
+
+    config = request.app[CONFIG_KEY]
+    return web.json_response(
+        {
+            "card": build_card(player, config.bot_token, player.user_id),
+            "spent": spent,
         }
     )
 
@@ -1277,6 +1494,44 @@ async def _fighter(request: web.Request):
     return player
 
 
+async def _trainer_call(
+    request: web.Request, player: Player, duels: DuelService | None
+) -> dict[str, Any] | None:
+    """Заявка Тренера для вкладки «Бои», если её есть кому показать.
+
+    Здоровье Тренера лежит в базе и затягивается часами клуба, поэтому
+    заявку нельзя собрать из одной сессии боёв: за ней нужно сходить к
+    его записи. Записи может ещё не быть — она и заводится здесь, при
+    первом взгляде на ринг.
+
+    Кому заявку видно, решает `trainer_row`, а не эта ручка: правило
+    одно, и второй его копией они однажды разошлись бы.
+    """
+    if duels is None:
+        return None
+    trainer = await ensure_trainer(request.app[DB_KEY])
+    return trainer_row(trainer, player, busy=duels.is_busy(TRAINER_ID))
+
+
+async def _squad_calls(
+    request: web.Request, player: Player, duels: DuelService | None
+) -> list[dict[str, Any]]:
+    """Строки своих бойцов для вкладки «Бои».
+
+    Отряд живёт в базе, а не в сессии боёв, поэтому за ним ходят сюда.
+    Пустой отряд — пустой список: у большинства новичков его и нет.
+    """
+    from bot.squad_service import fighters
+    from bot.webapp.fight import spar_row
+
+    if duels is None:
+        return []
+    return [
+        spar_row(row, npc, player, busy=bool(duels.is_busy(npc.user_id)))
+        for row, npc in await fighters(request.app[DB_KEY], player.user_id)
+    ]
+
+
 async def api_fights(request: web.Request) -> web.Response:
     """Состояние вкладки «Бои» целиком: вызовы, свой вызов или идущий бой.
 
@@ -1284,7 +1539,15 @@ async def api_fights(request: web.Request) -> web.Response:
     полный: по нему видно, что рисовать, и не нужно помнить, что было.
     """
     player = await _fighter(request)
-    return web.json_response(build_fights(player, request.app.get(DUELS_KEY)))
+    duels = request.app.get(DUELS_KEY)
+    return web.json_response(
+        build_fights(
+            player,
+            duels,
+            await _trainer_call(request, player, duels),
+            await _squad_calls(request, player, duels),
+        )
+    )
 
 
 async def api_fight(request: web.Request) -> web.Response:
@@ -1305,6 +1568,14 @@ async def api_fight(request: web.Request) -> web.Response:
             await duels.withdraw_challenge(player.user_id)
         elif action == "join":
             await duels.accept_challenge(_int_field(data, "challenge_id"), player)
+        elif action == "spar":
+            # Спарринг со своим бойцом. Живого вызова за ним тоже нет:
+            # зовут своего, и он выходит сразу
+            await duels.start_spar(player, _int_field(data, "npc"))
+        elif action == "lesson":
+            # Урок у Тренера. Живого вызова за ним нет: заявка следует из
+            # его состояния, и принять её — значит сразу встать на ринг
+            await duels.start_trainer_duel(player)
         elif action == "go":
             # Гонг даёт тот, кто звал: соперник вышел, и его надо разглядеть
             duel = duels.duel_of_user(player.user_id)
@@ -1337,6 +1608,15 @@ async def api_fight(request: web.Request) -> web.Response:
                     duel.id, player.user_id, "attack", zone, hand
                 )
             await duels.handle_choice(duel.id, player.user_id, "block", block)
+        elif action == "auto":
+            # Автобой: кнопка одна и на включение, и на выключение.
+            # Включение бьёт сразу — за этим его и жмут, — а каждый
+            # следующий ход автобой берёт через свою задержку, и это
+            # окно для «дальше сам». Разбор — в `bot/game/autofight.py`
+            duel = duels.duel_of_user(player.user_id)
+            if duel is None:
+                raise DuelError("Ты сейчас не на ринге.")
+            await duels.auto.switch(duel, player.user_id)
         elif action == "ability":
             duel = duels.duel_of_user(player.user_id)
             if duel is None:
@@ -1357,7 +1637,10 @@ async def api_fight(request: web.Request) -> web.Response:
         return web.json_response({"error": str(error)}, status=409)
 
     fresh = await request.app[DB_KEY].get_player(player.user_id)
-    return web.json_response(build_fights(fresh or player, duels))
+    whom = fresh or player
+    return web.json_response(
+        build_fights(whom, duels, await _trainer_call(request, whom, duels))
+    )
 
 
 # ---------- комиссионка ----------
@@ -2085,12 +2368,6 @@ async def api_trade_action(request: web.Request) -> web.Response:
     except TradeError as error:
         return web.json_response({"error": str(error)}, status=409)
 
-    # Непустая своя часть стола — событие для бармена: одно из его
-    # заданий ровно в том и состоит, чтобы занять стол и что-нибудь на
-    # него положить. Контрагент и сам обмен для этого не нужны
-    mine = trades.trade_of(player.user_id)
-    if mine is not None and not mine.side(player.user_id).empty:
-        await notice(request.app[DB_KEY], player, QuestGoal.TRADE.value)
     # Кредиты и вещи могли только что переехать: перечитываем бойца, чтобы
     # на столе и в рюкзаке было то же, что в базе
     fresh = await request.app[DB_KEY].get_player(player.user_id)
@@ -2198,6 +2475,11 @@ async def api_raid_action(request: web.Request) -> web.Response:
                     session.id, player.user_id, "attack", zone, hand
                 )
             await raids.handle_choice(session.id, player.user_id, "block", block)
+        elif action == "auto":
+            session = raids.raid_of_user(player.user_id)
+            if session is None:
+                raise RaidError("Ты сейчас не в рейде.")
+            await raids.auto.switch(session, player.user_id)
         elif action == "ability":
             session = raids.raid_of_user(player.user_id)
             if session is None:
@@ -2222,7 +2504,11 @@ async def api_raid_action(request: web.Request) -> web.Response:
 async def api_battle(request: web.Request) -> web.Response:
     """Состояние раздела «Отряд»: сбор, идущий раунд или итог."""
     player = await _fighter(request)
-    return web.json_response(build_battle(player, request.app.get(BATTLES_KEY)))
+    return web.json_response(
+        await build_battle(
+            request.app[DB_KEY], player, request.app.get(BATTLES_KEY)
+        )
+    )
 
 
 async def api_battle_action(request: web.Request) -> web.Response:
@@ -2261,6 +2547,17 @@ async def api_battle_action(request: web.Request) -> web.Response:
             if lobby is None:
                 raise BattleError("Ты никуда не записан.")
             await battles.leave(lobby.id, player.user_id)
+        elif action in ("take", "bench"):
+            # Свой столбец хозяин переигрывает, пока гонга нет: бойца
+            # отряда можно оставить дома и взять обратно. Чужого не
+            # трогает никто — служба смотрит на номер записавшегося
+            lobby = battles.lobby_of_user(player.user_id)
+            if lobby is None:
+                raise BattleError("Ты никуда не записан.")
+            await battles.set_party(
+                lobby.id, player.user_id, _int_field(data, "npc"),
+                take=action == "take",
+            )
         elif action == "turn":
             # Ход целиком: удар каждой рукой и блок уходят одной кнопкой
             session = battles.battle_of_user(player.user_id)
@@ -2277,6 +2574,11 @@ async def api_battle_action(request: web.Request) -> web.Response:
                     session.id, player.user_id, "attack", zone, hand
                 )
             await battles.handle_choice(session.id, player.user_id, "block", block)
+        elif action == "auto":
+            session = battles.battle_of_user(player.user_id)
+            if session is None:
+                raise BattleError("Ты сейчас не в групповом бою.")
+            await battles.auto.switch(session, player.user_id)
         elif action == "ability":
             session = battles.battle_of_user(player.user_id)
             if session is None:
@@ -2292,7 +2594,9 @@ async def api_battle_action(request: web.Request) -> web.Response:
         return web.json_response({"error": str(error)}, status=409)
 
     fresh = await request.app[DB_KEY].get_player(player.user_id)
-    return web.json_response(build_battle(fresh or player, battles))
+    return web.json_response(
+        await build_battle(request.app[DB_KEY], fresh or player, battles)
+    )
 
 
 async def api_raids_history(request: web.Request) -> web.Response:
@@ -3548,6 +3852,238 @@ async def api_dojo_action(request: web.Request) -> web.Response:
     return await _dojo_state(request, fresh, said)
 
 
+# ---------- отряд ----------
+#
+# Дверей две, и стоят они в разных домах. Отряд боец носит с собой, как
+# рюкзак: его видно из карточки, где бы хозяин ни стоял. А нанимают и
+# меняют бойцов ногами — в Школе боевых искусств, и туда надо дойти.
+
+
+async def _squad_state(request: web.Request, player, said: str = "") -> web.Response:
+    from bot.webapp.squad import build_squad
+
+    db = request.app[DB_KEY]
+    config = request.app[CONFIG_KEY]
+    body = await build_squad(db, player, now_ts())
+    body["said"] = said
+    body["card"] = build_card(player, config.bot_token, player.user_id)
+    return web.json_response(body)
+
+
+async def api_squad(request: web.Request) -> web.Response:
+    """Отряд бойца. Места нет: своих людей помнят везде."""
+    player = await _own_player(request)
+    return await _squad_state(request, player)
+
+
+async def api_squad_action(request: web.Request) -> web.Response:
+    """Дела отряда: открыть карточку, забрать из больницы, уволить.
+
+    Здесь же решают, кого хозяин берёт с собой в групповой бой и в
+    рейд: состав там собирают кнопками в чате, и выбирать бойца на
+    ходу уже поздно.
+    """
+    from bot.squad_service import (
+        SquadError,
+        discharge,
+        dismiss,
+        hand_over,
+        leave_behind,
+        strip,
+        take_along,
+        take_back,
+        wear,
+    )
+    from bot.webapp.squad import build_fighter, build_gear
+
+    data = await _payload(request)
+    action = str(data.get("action") or "")
+    db = request.app[DB_KEY]
+    config = request.app[CONFIG_KEY]
+    player = await _own_player(request)
+    try:
+        npc_id = int(data.get("npc") or 0)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Непонятный ответ."}, status=400)
+
+    try:
+        if action == "open":
+            card = await build_fighter(
+                db, player, npc_id, config.bot_token, now_ts()
+            )
+            if card is None:
+                return web.json_response({"error": "Это не твой боец."}, status=404)
+            return web.json_response({"fighter": card})
+        # Вещи бойца живут своим экраном, и отвечает он тем же куском,
+        # что и после каждой правки: иначе страница рисовала бы
+        # надетое по своей памяти, а не по тому, что в базе
+        if action in ("gear", "hand", "take_back", "wear", "strip"):
+            if action != "gear":
+                item_id = _int_field(data, "item_id") if action != "strip" else 0
+                slot = _slot_field(data, "slot")
+                if action == "hand":
+                    await hand_over(db, player, npc_id, item_id)
+                elif action == "take_back":
+                    await take_back(db, player, npc_id, item_id)
+                elif action == "wear":
+                    await wear(db, player, npc_id, item_id, slot)
+                else:
+                    if slot is None:
+                        raise web.HTTPBadRequest(text="нет поля slot")
+                    await strip(db, player, npc_id, slot)
+                player = await db.get_player(player.user_id) or player
+            gear = await build_gear(db, player, npc_id, now_ts())
+            if gear is None:
+                return web.json_response({"error": "Это не твой боец."}, status=404)
+            return web.json_response({"gear": gear})
+        if action == "discharge":
+            npc = await discharge(db, player, npc_id)
+            said = f"{npc.nickname} снова на ногах."
+        elif action == "dismiss":
+            npc = await dismiss(db, player, npc_id)
+            said = f"{npc.nickname} больше не в отряде. Его вещи в рюкзаке."
+        elif action == "take_along":
+            npc = await take_along(db, player, npc_id)
+            said = f"{npc.nickname} идёт с тобой в бой."
+        elif action == "leave_behind":
+            npc = await leave_behind(db, player, npc_id)
+            said = f"{npc.nickname} остаётся дома."
+        else:
+            return web.json_response({"error": "Непонятное действие."}, status=400)
+    except SquadError as error:
+        return web.json_response({"error": str(error)}, status=409)
+
+    fresh = await db.get_player(player.user_id) or player
+    return await _squad_state(request, fresh, said)
+
+
+async def _hire_state(request: web.Request, player, said: str = "") -> web.Response:
+    from bot.webapp.squad import build_hire, build_squad
+
+    db = request.app[DB_KEY]
+    config = request.app[CONFIG_KEY]
+    body = await build_hire(db, player, now_ts())
+    body["said"] = said
+    body["held"] = await build_squad(db, player, now_ts())
+    body["card"] = build_card(player, config.bot_token, player.user_id)
+    return web.json_response(body)
+
+
+async def api_hire(request: web.Request) -> web.Response:
+    """Витрина найма в школе: трое на неделю."""
+    player = await _at(request, Service.DOJO)
+    return await _hire_state(request, player)
+
+
+async def api_hire_action(request: web.Request) -> web.Response:
+    """Дела у витрины: нанять кандидата или посмотреть других."""
+    from bot.squad_service import SquadError, hire, reroll
+
+    data = await _payload(request)
+    action = str(data.get("action") or "")
+    db = request.app[DB_KEY]
+    player = await _at(request, Service.DOJO)
+    try:
+        if action == "hire":
+            npc = await hire(db, player, int(data.get("slot") or 0), now_ts())
+            said = f"{npc.nickname} теперь в твоём отряде."
+        elif action == "reroll":
+            await reroll(db, player, now_ts())
+            said = "Школа показала других бойцов."
+        else:
+            return web.json_response({"error": "Непонятное действие."}, status=400)
+    except SquadError as error:
+        return web.json_response({"error": str(error)}, status=409)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Непонятный ответ."}, status=400)
+
+    fresh = await db.get_player(player.user_id) or player
+    return await _hire_state(request, fresh, said)
+
+
+async def _transfers_state(request: web.Request, player, said: str = "") -> web.Response:
+    from bot.webapp.squad import build_market
+
+    db = request.app[DB_KEY]
+    config = request.app[CONFIG_KEY]
+    body = await build_market(db, player, now_ts())
+    body["said"] = said
+    body["card"] = build_card(player, config.bot_token, player.user_id)
+    return web.json_response(body)
+
+
+async def api_transfers(request: web.Request) -> web.Response:
+    """Трансферный рынок школы: кого продают и что предлагают."""
+    player = await _at(request, Service.DOJO)
+    return await _transfers_state(request, player)
+
+
+async def api_transfers_action(request: web.Request) -> web.Response:
+    """Дела на рынке: выставить, снять, купить, предложить, ответить.
+
+    Семь действий в одной ручке, потому что все они возвращают один и
+    тот же экран: разделённые, они повторяли бы сборку рынка семь раз.
+    """
+    from bot.transfer_service import (
+        TransferError,
+        accept,
+        buy,
+        decline,
+        offer,
+        put_up,
+        take_down,
+        withdraw,
+    )
+
+    data = await _payload(request)
+    action = str(data.get("action") or "")
+    db = request.app[DB_KEY]
+    player = await _at(request, Service.DOJO)
+    try:
+        npc_id = int(data.get("npc") or 0)
+        bid_id = int(data.get("bid") or 0)
+        price = int(data.get("price") or 0)
+        give_id = int(data.get("give") or 0)
+        extra = int(data.get("extra") or 0)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Непонятный ответ."}, status=400)
+
+    try:
+        if action == "put_up":
+            await put_up(db, player, npc_id, price, now_ts())
+            said = f"Боец выставлен за {price} 💰."
+        elif action == "take_down":
+            await take_down(db, player, npc_id)
+            said = "Лот снят с рынка."
+        elif action == "buy":
+            npc = await buy(db, player, npc_id, now_ts())
+            said = f"{npc.nickname} теперь в твоём отряде."
+        elif action == "offer":
+            await offer(db, player, npc_id, give_id, extra, now_ts())
+            said = "Предложение отправлено хозяину."
+        elif action == "accept":
+            deal = await accept(db, player, bid_id, now_ts())
+            got = deal["got"]
+            said = (
+                f"{deal['gave'].nickname} уходит, {got.nickname} приходит."
+                if got
+                else f"{deal['gave'].nickname} продан."
+            )
+        elif action == "decline":
+            await decline(db, player, bid_id)
+            said = "Предложение отклонено."
+        elif action == "withdraw":
+            await withdraw(db, player, bid_id)
+            said = "Предложение отозвано."
+        else:
+            return web.json_response({"error": "Непонятное действие."}, status=400)
+    except TransferError as error:
+        return web.json_response({"error": str(error)}, status=409)
+
+    fresh = await db.get_player(player.user_id) or player
+    return await _transfers_state(request, fresh, said)
+
+
 async def api_prison(request: web.Request) -> web.Response:
     """Тюрьма: свой срок и все, кто сидит сейчас.
 
@@ -3797,25 +4333,30 @@ async def api_turf_action(request: web.Request) -> web.Response:
             said = await war.use_ability(
                 siege.id, player.user_id, str(data.get("code") or "")
             )
-        elif action == "hire":
-            # Нанятый выходит из кармана того, кто его взял
-            done = await hire_one(db, player, str(data.get("grade") or ""))
-            said = (
-                f"{done['grade'].title} нанят. На руках ещё место: "
-                f"{done['left']}."
-            )
         elif action == "post":
-            done = await post_one(
-                db, player, _int_field(data, "hire_id"), player.where(now_ts())
-            )
+            # Охрану больше не покупают: на точку ставят своего бойца
+            from bot.squad_service import SquadError, post as post_guard
+
+            try:
+                done = await post_guard(
+                    db, player, _int_field(data, "npc"), player.where(now_ts())
+                )
+            except SquadError as error:
+                return web.json_response({"error": str(error)}, status=409)
             said = f"Охрана выставлена: {done['total']} из {done['max']}."
+        elif action == "recall":
+            from bot.squad_service import SquadError, recall
+
+            try:
+                await recall(db, player, _int_field(data, "npc"))
+            except SquadError as error:
+                return web.json_response({"error": str(error)}, status=409)
+            said = "Боец снят с точки."
         elif action == "done":
             war.forget_result(player.user_id)
             said = ""
         else:
             return web.json_response({"error": "Непонятное действие."}, status=400)
-    except HireError as error:
-        return web.json_response({"error": str(error)}, status=409)
     except TurfError as error:
         return web.json_response({"error": str(error)}, status=409)
     except (TypeError, ValueError):
@@ -4022,6 +4563,138 @@ async def travel_guard(request: web.Request, handler):
         return web.json_response({"error": str(error)}, status=409)
 
 
+# ---------- стенд сцены боя ----------
+
+
+# Стенд собирает ход настоящим движком и настоящим сериализатором. Так
+# и задумано: показывать сцене выдуманный json значило бы проверять её
+# против моего представления о сервере, а не против сервера. Расходится
+# форма — стенд ломается первым, а не игрок в бою.
+SCENE_LEFT = 1
+SCENE_RIGHT = 2
+# Урон по умолчанию, если не задан. Числа взяты правдоподобные, чтобы
+# шкала двигалась заметно, а бой не кончался с первого удара
+SCENE_DAMAGE = {
+    "hit": 19,
+    "crit": 36,
+    "break": 24,
+    "counter": 14,
+}
+
+
+def _scene_fighter(user_id: int, name: str, code: str) -> Fighter:
+    """Боец стенда: настоящий класс, его же базовые характеристики."""
+    one = FIGHTER_CLASSES[code]
+    fighter = Fighter(user_id=user_id, name=name, fclass=one, stats=one.base_stats)
+    fighter.hp = fighter.max_hp
+    return fighter
+
+
+def _scene_strike(
+    asked: dict[str, Any], fighters: dict[int, Fighter], hp: dict[int, int]
+) -> Strike:
+    """Один удар стенда. Исход выбирает человек, остальное — движок."""
+    by_left = asked.get("by", "left") == "left"
+    attacker = SCENE_LEFT if by_left else SCENE_RIGHT
+    defender = SCENE_RIGHT if by_left else SCENE_LEFT
+    outcome = Outcome(asked.get("outcome", "hit"))
+    zone_code = asked.get("zone") or "chest"
+    zone = None if outcome is Outcome.SKIP else Zone(zone_code)
+
+    damage = int(asked.get("damage") or SCENE_DAMAGE.get(outcome.value, 0))
+    if outcome in (Outcome.BLOCK, Outcome.DODGE, Outcome.SKIP, Outcome.COUNTER):
+        damage = 0
+    counter = (
+        int(asked.get("counter") or SCENE_DAMAGE["counter"])
+        if outcome is Outcome.COUNTER
+        else 0
+    )
+
+    hp[defender] = max(0, hp[defender] - damage)
+    hp[attacker] = max(0, hp[attacker] - counter)
+    return Strike(
+        attacker_id=attacker,
+        defender_id=defender,
+        zone=zone,
+        outcome=outcome,
+        block=(Zone(zone_code),) if outcome is not Outcome.SKIP else (),
+        damage=damage,
+        counter_damage=counter,
+        ability=str(asked.get("ability") or ""),
+        defence_ability=str(asked.get("defence_ability") or ""),
+        missed_turn=outcome is Outcome.SKIP,
+        defender_hp_after=hp[defender],
+        attacker_hp_after=hp[attacker],
+    )
+
+
+async def api_scene(request: web.Request) -> web.Response:
+    """Ход для стенда сцены: собран движком, сериализован как в бою."""
+    # Та же дверь, что у остального мини-аппа: стенд не заводит
+    # отдельного входа без проверки
+    await _viewer(request)
+    asked = await request.json()
+
+    left_code = str(asked.get("left") or "warrior")
+    right_code = str(asked.get("right") or "tank")
+    if left_code not in FIGHTER_CLASSES or right_code not in FIGHTER_CLASSES:
+        raise web.HTTPBadRequest(text="нет такого класса", content_type="text/plain")
+
+    fighters = {
+        SCENE_LEFT: _scene_fighter(SCENE_LEFT, str(asked.get("left_name") or "Слева"), left_code),
+        SCENE_RIGHT: _scene_fighter(SCENE_RIGHT, str(asked.get("right_name") or "Справа"), right_code),
+    }
+    before = {uid: one.hp for uid, one in fighters.items()}
+    hp = dict(before)
+
+    strikes: list[Strike] = []
+    for one in asked.get("strikes") or []:
+        try:
+            strikes.append(_scene_strike(one, fighters, hp))
+        except ValueError as error:  # чужая зона или исход
+            raise web.HTTPBadRequest(
+                text=str(error), content_type="text/plain"
+            ) from error
+
+    for uid, one in fighters.items():
+        one.hp = hp[uid]
+
+    dead = [uid for uid, left in hp.items() if left <= 0]
+    result = RoundResult(
+        number=int(asked.get("number") or 1),
+        strikes=strikes,
+        hp_after=dict(hp),
+        hp_before=before,
+        simultaneous=asked.get("resolution") == "simultaneous",
+        finished=bool(dead),
+        winner_id=(
+            next((uid for uid in hp if uid not in dead), None) if dead else None
+        ),
+    )
+    said = strike_lines(result, fighters, random.Random(7))
+    return web.json_response(
+        {
+            "fighters": [
+                fighter_payload(one, ready=True, you=uid == SCENE_LEFT)
+                for uid, one in fighters.items()
+            ],
+            "turn": turn_payload(result, said),
+            "zones": [
+                {"code": zone.value, "title": zone.title} for zone in ALL_ZONES
+            ],
+            "classes": [
+                {"code": code, "title": one.title, "emoji": one.emoji}
+                for code, one in FIGHTER_CLASSES.items()
+            ],
+            "outcomes": [
+                {"code": outcome.value, "title": OUTCOME_TITLES[outcome][1],
+                 "emoji": OUTCOME_TITLES[outcome][0]}
+                for outcome in Outcome
+            ],
+        }
+    )
+
+
 def create_app(
     bot,
     db: Database,
@@ -4062,6 +4735,18 @@ def create_app(
     app.add_routes(
         [
             web.get("/", index),
+            # Стенд сцены боя: выбрать бойцов, задать размен и увидеть,
+            # как его покажет игра. Тот же конвейер, что в бою
+            web.get("/scene", scene_page),
+            web.post("/api/scene", api_scene),
+            # Сверочный лист оружейной: вся сотня вещей в руках с
+            # картинками, числами и полем для пометок. Владельцу, не игре
+            web.get("/arsenal", arsenal_page),
+            web.get("/api/arsenal", api_arsenal),
+            # Лестница ступеней: стол на двенадцать строк и вещи по
+            # ступеням, с пустыми ступенями и дырами по видам урона
+            web.get("/steps", steps_page),
+            web.get("/api/steps", api_steps),
             web.get("/api/card", api_card),
             web.get("/api/map", api_map),
             web.post("/api/travel", api_travel),
@@ -4081,6 +4766,7 @@ def create_app(
             web.post("/api/buy", api_buy),
             web.post("/api/use", api_use),
             web.post("/api/upgrade", api_upgrade),
+            web.post("/api/mastery", api_mastery),
             web.get("/api/club", api_club),
             web.get("/api/ladder", api_ladder),
             web.post("/api/seen", api_seen),
@@ -4088,8 +4774,8 @@ def create_app(
             web.get("/api/fights", api_fights),
             web.post("/api/fight", api_fight),
             web.get("/api/history", api_history),
-            web.get("/api/market", api_market),
-            web.post("/api/market", api_market_action),
+            web.get("/api/transfers", api_transfers),
+            web.post("/api/transfers", api_transfers_action),
             web.get("/api/bank", api_bank),
             web.post("/api/bank", api_bank_action),
             web.post("/api/purse", api_purse),
@@ -4144,6 +4830,12 @@ def create_app(
             web.post("/api/casino", api_casino_action),
             web.get("/api/dojo", api_dojo),
             web.post("/api/dojo", api_dojo_action),
+            web.get("/api/squad", api_squad),
+            web.post("/api/squad", api_squad_action),
+            web.get("/api/hire", api_hire),
+            web.post("/api/hire", api_hire_action),
+            web.get("/api/market", api_market),
+            web.post("/api/market", api_market_action),
             web.get("/api/charge", api_charge),
             web.post("/api/charge", api_charge_action),
             web.get("/api/wash", api_wash),
