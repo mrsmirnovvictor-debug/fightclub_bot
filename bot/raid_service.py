@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.board_service import RAID, Board, Pin
 from bot.config import Config
 from bot.database import Database
@@ -393,6 +394,7 @@ class RaidService:
         self.voice = Announcer(bot)
         self.board = Board(db, self.voice)
         self.rng = rng or random.Random()
+        self.auto = AutoFight(self.handle_choice, RaidError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._lobbies: dict[int, RaidLobby] = {}
         self._raids: dict[int, RaidSession] = {}
@@ -850,6 +852,8 @@ class RaidService:
             return False
 
         session.timer = asyncio.create_task(self._wave_timer(session, session.wave))
+        # Волна открыта — автобой берёт её через свою задержку
+        self.auto.arm(session)
         return True
 
     async def _squad_acts(self, session: RaidSession) -> None:
@@ -1395,6 +1399,7 @@ class RaidService:
             timer.cancel()
 
     def _forget_raid(self, session: RaidSession) -> None:
+        self.auto.forget(session.id)
         self._raids.pop(session.id, None)
         if session.key is not None and self._by_chat.get(session.key) == session.id:
             self._by_chat.pop(session.key, None)

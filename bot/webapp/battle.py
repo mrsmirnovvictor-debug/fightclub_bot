@@ -131,12 +131,22 @@ def member_payload(
     }
 
 
-def battle_payload(session: BattleSession, viewer_id: int) -> dict[str, Any]:
+def battle_payload(
+    session: BattleSession,
+    viewer_id: int,
+    auto: bool = False,
+    auto_delay: int = 0,
+) -> dict[str, Any]:
     """Панель раунда: пары, что уже нажато и чем всё кончилось."""
     mine = session.choices.get(viewer_id)
     fighter = session.fighters.get(viewer_id)
     return {
         "id": session.id,
+        # Автобой: игра нажимает за того, кто его включил. Флаг нужен
+        # кнопке — она же и выключатель, и показывать ей надо текущее
+        # состояние, а не последнее нажатие
+        "auto": auto,
+        "auto_delay": auto_delay,
         "kind": session.kind.value,
         "kind_title": KIND_TITLES[session.kind],
         "emoji": KIND_EMOJI[session.kind],
@@ -306,7 +316,12 @@ async def build_battle(
         player.user_id
     )
     if session is not None:
-        body["battle"] = battle_payload(session, player.user_id)
+        body["battle"] = battle_payload(
+            session,
+            player.user_id,
+            auto=service.auto.is_on(session.id, player.user_id),
+            auto_delay=service.auto.delay,
+        )
         return body
 
     own = service.lobby_of_user(player.user_id)

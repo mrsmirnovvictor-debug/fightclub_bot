@@ -14,6 +14,7 @@ from uuid import uuid4
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.board_service import ARMED, FIST, Board, Pin
 from bot.config import Config
 from bot.database import Database
@@ -302,6 +303,9 @@ class DuelService:
         self.voice = Announcer(bot)
         self.board = Board(db, self.voice)
         self.rng = rng or random.Random()
+        # Автобой: игра нажимает за того, кто его включил. Разбор — в
+        # `bot/game/autofight.py`, сам нажим — в `bot.autofight`
+        self.auto = AutoFight(self.handle_choice, DuelError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._challenges: dict[int, Challenge] = {}
         self._duels: dict[int, DuelSession] = {}
@@ -618,6 +622,9 @@ class DuelService:
         return session
 
     def _forget(self, session: DuelSession) -> None:
+        # Автобой живёт при бое: кончился бой — забыт и он. Иначе
+        # включённый однажды нажимал бы за игрока и в следующем бою
+        self.auto.forget(session.id)
         self._duels.pop(session.id, None)
         if session.key is not None:
             self._duel_by_chat.pop(session.key, None)
@@ -761,6 +768,9 @@ class DuelService:
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
+        # Ход открыт — автобой берёт его через свою задержку: она и
+        # есть то окно, в которое игрок успевает его выключить
+        self.auto.arm(session)
 
     def _move_npc(self, session: DuelSession) -> None:
         """Сделать ход за того, кто дерётся сам."""

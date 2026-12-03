@@ -4834,6 +4834,51 @@ async def test_the_turn_panel_fits_the_screen_without_wrapping(server):
                 await browser.close()
 
 
+async def test_the_autofight_button_turns_on_and_says_what_it_does(server):
+    """Автобой включается кнопкой на ринге и ею же выключается.
+
+    Надпись говорит, что сделает нажатие, — как и всюду в городе, —
+    а состояние объясняет строка под кнопкой: включённый автобой надо
+    видеть, а не угадывать по цвету. Число в строке приходит с
+    сервера: поменяется задержка там — поменяется и здесь.
+    """
+    sent = []
+    state = ring_with_duel()
+    state["duel"]["auto"] = False
+    state["duel"]["auto_delay"] = 10
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            body = route.request.post_data_json
+            sent.append(body)
+            answer = json.loads(json.dumps(state))
+            if body.get("action") == "auto":
+                answer["duel"]["auto"] = True
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/fight", catch)
+
+        # Выключенный: надпись зовёт включить, строка обещает первый
+        # удар сразу
+        said = await page.locator(".auto-said").inner_text()
+        assert "этот ход сразу" in said and "10 сек" in said, said
+        assert await page.get_by_role("button", name="🤖 Автобой").count() == 1
+
+        await page.get_by_role("button", name="🤖 Автобой").click()
+        await page.wait_for_selector(".auto-row button >> text=Бить самому")
+
+        assert sent == [{"action": "auto"}]
+        # Включённый: нажатие вернёт ход себе, строка говорит о задержке
+        said = await page.locator(".auto-said").inner_text()
+        assert "Игра бьёт за тебя" in said and "10 сек" in said, said
+        await browser.close()
+
+
 async def test_the_turn_goes_to_the_judge_in_one_press(server):
     """Выбор живёт на странице, судья узнаёт о нём один раз — по «Вперёд!»."""
     sent = []

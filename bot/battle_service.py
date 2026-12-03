@@ -20,6 +20,7 @@ from uuid import uuid4
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from bot.autofight import AutoFight
 from bot.config import Config
 from bot.database import Database
 from bot.game.battle import (
@@ -301,6 +302,7 @@ class BattleService:
         self.config = config
         self.voice = Announcer(bot)
         self.rng = rng or random.Random()
+        self.auto = AutoFight(self.handle_choice, BattleError, delay=config.auto_delay, rng=self.rng)
         self._ids = itertools.count(1)
         self._lobbies: dict[int, Lobby] = {}
         self._battles: dict[int, BattleSession] = {}
@@ -679,6 +681,11 @@ class BattleService:
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
+        # Ход открыт — автобой берёт его через свою задержку. Жмёт он
+        # только за тех, кому в этом ходу достался соперник: остальным
+        # нажимать нечего
+        self.auto.arm(session, [one for one in session.fighters
+                                if session.is_fighting(one)])
 
     def _prompt_text(self, session: BattleSession) -> str:
         lines = [f"<b>🔔 Раунд {session.round_number}. Пары этого хода:</b>", ""]
@@ -1156,6 +1163,7 @@ class BattleService:
             timer.cancel()
 
     def _forget_battle(self, session: BattleSession) -> None:
+        self.auto.forget(session.id)
         self._battles.pop(session.id, None)
         if session.key is not None and self._by_chat.get(session.key) == session.id:
             self._by_chat.pop(session.key, None)

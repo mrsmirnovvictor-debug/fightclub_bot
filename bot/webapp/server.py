@@ -1608,6 +1608,15 @@ async def api_fight(request: web.Request) -> web.Response:
                     duel.id, player.user_id, "attack", zone, hand
                 )
             await duels.handle_choice(duel.id, player.user_id, "block", block)
+        elif action == "auto":
+            # Автобой: кнопка одна и на включение, и на выключение.
+            # Включение бьёт сразу — за этим его и жмут, — а каждый
+            # следующий ход автобой берёт через свою задержку, и это
+            # окно для «дальше сам». Разбор — в `bot/game/autofight.py`
+            duel = duels.duel_of_user(player.user_id)
+            if duel is None:
+                raise DuelError("Ты сейчас не на ринге.")
+            await duels.auto.switch(duel, player.user_id)
         elif action == "ability":
             duel = duels.duel_of_user(player.user_id)
             if duel is None:
@@ -2466,6 +2475,11 @@ async def api_raid_action(request: web.Request) -> web.Response:
                     session.id, player.user_id, "attack", zone, hand
                 )
             await raids.handle_choice(session.id, player.user_id, "block", block)
+        elif action == "auto":
+            session = raids.raid_of_user(player.user_id)
+            if session is None:
+                raise RaidError("Ты сейчас не в рейде.")
+            await raids.auto.switch(session, player.user_id)
         elif action == "ability":
             session = raids.raid_of_user(player.user_id)
             if session is None:
@@ -2560,6 +2574,11 @@ async def api_battle_action(request: web.Request) -> web.Response:
                     session.id, player.user_id, "attack", zone, hand
                 )
             await battles.handle_choice(session.id, player.user_id, "block", block)
+        elif action == "auto":
+            session = battles.battle_of_user(player.user_id)
+            if session is None:
+                raise BattleError("Ты сейчас не в групповом бою.")
+            await battles.auto.switch(session, player.user_id)
         elif action == "ability":
             session = battles.battle_of_user(player.user_id)
             if session is None:

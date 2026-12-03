@@ -4938,6 +4938,7 @@ function turnForm(data) {
     fightAction(move);
   });
   box.appendChild(go);
+  box.appendChild(autoRow(data.duel, fightAction));
   return box;
 }
 
@@ -6228,6 +6229,7 @@ function raidTurnForm(data) {
     raidAction(move);
   });
   box.appendChild(go);
+  box.appendChild(autoRow(data.raid, raidAction));
 
   // Разбор повадок — под кнопками и свёрнутый. Он длинный, а место над
   // кнопками занято тем, ради чего сюда смотрят: шкалами и советом.
@@ -6882,6 +6884,7 @@ function battleTurnForm(data) {
     battleAction(move);
   });
   box.appendChild(go);
+  box.appendChild(autoRow(data.battle, battleAction));
   return box;
 }
 
@@ -11871,6 +11874,40 @@ function renderFighterGear(gear, said) {
       list.appendChild(box);
     });
   });
+}
+
+// ---------- автобой ----------
+//
+// Одна кнопка на три боя — дуэль, рейд и групповой бой: ход в них
+// устроен одинаково, и выключатель у него один. Надпись говорит, что
+// сделает нажатие, как и всюду в городе («Взять в бой» — «Оставить
+// дома»), а состояние объясняет строка под кнопкой: включённый автобой
+// надо не угадывать, а видеть.
+//
+// Числа в строке не придуманы: задержку присылает сервер
+// (`auto_delay`), и поменяется она там — поменяется и здесь.
+
+function autoRow(state, send) {
+  const box = document.createElement("div");
+  box.className = "auto-row";
+  const on = Boolean(state && state.auto);
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn wide" + (on ? "" : " secondary");
+  btn.textContent = on ? "✊ Бить самому" : "🤖 Автобой";
+  btn.addEventListener("click", () => send({ action: "auto" }));
+  box.appendChild(btn);
+
+  const said = document.createElement("div");
+  said.className = "auto-said";
+  const delay = (state && state.auto_delay) || 0;
+  said.textContent = on
+    ? "Игра бьёт за тебя" + (delay ? ": каждый ход через " + delay + " сек" : "")
+    : "Игра будет выбирать удар за тебя"
+      + (delay ? ": этот ход сразу, дальше через " + delay + " сек" : "");
+  box.appendChild(said);
+  return box;
 }
 
 // ---------- страховая компания ----------

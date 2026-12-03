@@ -265,11 +265,22 @@ def spar_row(row: dict, npc: Player, owner: Player, busy: bool) -> dict[str, Any
     }
 
 
-def duel_payload(session: DuelSession, viewer_id: int) -> dict[str, Any]:
+def duel_payload(
+    session: DuelSession,
+    viewer_id: int,
+    auto: bool = False,
+    auto_delay: int = 0,
+) -> dict[str, Any]:
     """Панель боя: кто с кем, чей ход, что уже нажато и чем всё кончилось."""
     mine = session.choices.get(viewer_id)
     return {
         "id": session.id,
+        # Автобой: игра нажимает за того, кто его включил. Флаг нужен
+        # кнопке — она же и выключатель, и показывать ей надо текущее
+        # состояние, а не последнее нажатие
+        "auto": auto,
+        "auto_delay": auto_delay,
+
         "mode": mode_payload(session.mode),
         "in_app": session.in_app,
         "started": session.started,
@@ -463,7 +474,12 @@ def build_fights(
         player.user_id
     )
     if duel is not None:
-        body["duel"] = duel_payload(duel, player.user_id)
+        body["duel"] = duel_payload(
+            duel,
+            player.user_id,
+            auto=service.auto.is_on(duel.id, player.user_id),
+            auto_delay=service.auto.delay,
+        )
         return body
 
     body["challenge"] = None

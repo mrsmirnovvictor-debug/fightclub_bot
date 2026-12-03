@@ -7621,3 +7621,14 @@ body.dark .hero-split > div + div {
 @media (prefers-reduced-motion: reduce) {
   .hero-up:active { transform: none; }
 }
+
+/* Автобой: кнопка во всю ширину и строка-объяснение под ней. Строка
+   нужна не для красоты — включённый автобой надо видеть, а не
+   угадывать по цвету кнопки */
+.auto-row { margin-top: 10px; }
+.auto-said {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 4px;
+  text-align: center;
+}
