@@ -7622,10 +7622,24 @@ body.dark .hero-split > div + div {
   .hero-up:active { transform: none; }
 }
 
-/* Автобой: кнопка во всю ширину и строка-объяснение под ней. Строка
+/* Автобой: знак в строке удара и строка-объяснение под ней. Строка
    нужна не для красоты — включённый автобой надо видеть, а не
    угадывать по цвету кнопки */
 .auto-row { margin-top: 10px; }
+/* Удар и автобой — на одном уровне. Автобой нажимает тот же ход, и
+   строкой ниже он читался бы как другое дело; рядом с «Вперёд!» он
+   читается тем, чем и является: «нажимай сам» или «нажимай за меня».
+   Кнопка удара забирает строку, автобою хватает знака проигрывателя */
+.go-row { display: flex; align-items: stretch; gap: 8px; }
+.go-row > .btn { margin: 0; }
+.go-row > .btn:first-child { flex: 1 1 auto; width: auto; padding: 11px 10px; }
+.btn.auto-btn {
+  flex: 0 0 auto;
+  min-width: 52px;
+  padding: 11px 12px;
+  font-size: 16px;
+  line-height: 1;
+}
 .auto-said {
   color: var(--muted);
   font-size: 12.5px;

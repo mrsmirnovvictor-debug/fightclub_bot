@@ -4834,18 +4834,24 @@ async def test_the_turn_panel_fits_the_screen_without_wrapping(server):
                 await browser.close()
 
 
-async def test_the_autofight_button_turns_on_and_says_what_it_does(server):
-    """Автобой включается кнопкой на ринге и ею же выключается.
+async def test_the_autofight_button_stands_in_the_strike_row(server):
+    """Автобой — знак рядом с «Вперёд!», на одном с ней уровне.
 
-    Надпись говорит, что сделает нажатие, — как и всюду в городе, —
-    а состояние объясняет строка под кнопкой: включённый автобой надо
-    видеть, а не угадывать по цвету. Число в строке приходит с
-    сервера: поменяется задержка там — поменяется и здесь.
+    Автобой нажимает тот же ход, только за игрока, поэтому кнопка
+    стоит в строке удара, а не под ней. Знак говорит, что сделает
+    нажатие (▶ — «играй за меня», ⏹ — «стоп, дальше сам»), а строка
+    под рядом — что происходит сейчас: включённый автобой надо видеть,
+    а не угадывать по цвету. Число в строке приходит с сервера:
+    поменяется задержка там — поменяется и здесь.
+
+    И ещё одно: кнопка удара гаснет, пока ход не собран, а автобой не
+    гаснет никогда — ход он собирает сам, и погасший автобой нечем
+    было бы включить.
     """
     sent = []
     state = ring_with_duel()
     state["duel"]["auto"] = False
-    state["duel"]["auto_delay"] = 10
+    state["duel"]["auto_delay"] = 2
 
     async with async_playwright() as pw:
         browser, page = await open_ring(pw, server, state)
@@ -4863,19 +4869,33 @@ async def test_the_autofight_button_turns_on_and_says_what_it_does(server):
 
         await page.route("**/api/fight", catch)
 
-        # Выключенный: надпись зовёт включить, строка обещает первый
-        # удар сразу
-        said = await page.locator(".auto-said").inner_text()
-        assert "этот ход сразу" in said and "10 сек" in said, said
-        assert await page.get_by_role("button", name="🤖 Автобой").count() == 1
+        # Кнопка удара и автобой — одна строка и один уровень
+        go = page.locator("#turn-go")
+        auto = page.locator(".go-row .auto-btn")
+        assert await auto.count() == 1
+        here = await go.bounding_box()
+        there = await auto.bounding_box()
+        assert abs(here["y"] - there["y"]) <= 2, (here, there)
+        assert there["x"] >= here["x"] + here["width"] - 2, (here, there)
+        # Ход не собран: удар погас, автобой — нет
+        assert await go.is_disabled()
+        assert await auto.is_enabled()
 
-        await page.get_by_role("button", name="🤖 Автобой").click()
-        await page.wait_for_selector(".auto-row button >> text=Бить самому")
+        # Выключенный: знак зовёт включить, строка обещает первый удар
+        # сразу
+        said = await page.locator(".auto-said").inner_text()
+        assert "этот ход сразу" in said and "2 сек" in said, said
+        assert await auto.inner_text() == "▶"
+        assert await page.get_by_role("button", name="Автобой").count() == 1
+
+        await auto.click()
+        await page.wait_for_selector(".go-row .auto-btn >> text=⏹")
 
         assert sent == [{"action": "auto"}]
         # Включённый: нажатие вернёт ход себе, строка говорит о задержке
         said = await page.locator(".auto-said").inner_text()
-        assert "Игра бьёт за тебя" in said and "10 сек" in said, said
+        assert "Игра бьёт за тебя" in said and "2 сек" in said, said
+        assert await page.get_by_role("button", name="Бить самому").count() == 1
         await browser.close()
 
 

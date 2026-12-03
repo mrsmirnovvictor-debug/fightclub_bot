@@ -4937,8 +4937,7 @@ function turnForm(data) {
     turnDraft = { attacks: {}, block: null };
     fightAction(move);
   });
-  box.appendChild(go);
-  box.appendChild(autoRow(data.duel, fightAction));
+  box.appendChild(autoRow(go, data.duel, fightAction));
   return box;
 }
 
@@ -6228,8 +6227,7 @@ function raidTurnForm(data) {
     raidDraft = { attacks: {}, block: null };
     raidAction(move);
   });
-  box.appendChild(go);
-  box.appendChild(autoRow(data.raid, raidAction));
+  box.appendChild(autoRow(go, data.raid, raidAction));
 
   // Разбор повадок — под кнопками и свёрнутый. Он длинный, а место над
   // кнопками занято тем, ради чего сюда смотрят: шкалами и советом.
@@ -6883,8 +6881,7 @@ function battleTurnForm(data) {
     battleDraft = { attacks: {}, block: null };
     battleAction(move);
   });
-  box.appendChild(go);
-  box.appendChild(autoRow(data.battle, battleAction));
+  box.appendChild(autoRow(go, data.battle, battleAction));
   return box;
 }
 
@@ -11879,25 +11876,43 @@ function renderFighterGear(gear, said) {
 // ---------- автобой ----------
 //
 // Одна кнопка на три боя — дуэль, рейд и групповой бой: ход в них
-// устроен одинаково, и выключатель у него один. Надпись говорит, что
-// сделает нажатие, как и всюду в городе («Взять в бой» — «Оставить
-// дома»), а состояние объясняет строка под кнопкой: включённый автобой
-// надо не угадывать, а видеть.
+// устроен одинаково, и выключатель у него один. Стоит она рядом с
+// «Вперёд!», на одном с ней уровне: автобой нажимает тот же ход,
+// только за игрока, и место ему там же, где кнопке удара, — строкой
+// ниже он читался бы как другое дело.
+//
+// Знаки на ней те же, что у всякого проигрывателя: ▶ — «пусть играет
+// за меня», ⏹ — «стоп, дальше сам». Знак говорит, что сделает
+// нажатие, а строка под рядом — что происходит сейчас: включённый
+// автобой надо не угадывать, а видеть. Кнопка удара может быть
+// погасшей (ход ещё не собран), автобой — никогда: он собирает ход
+// сам, и в этом вся его работа.
 //
 // Числа в строке не придуманы: задержку присылает сервер
 // (`auto_delay`), и поменяется она там — поменяется и здесь.
 
-function autoRow(state, send) {
+function autoRow(go, state, send) {
   const box = document.createElement("div");
   box.className = "auto-row";
   const on = Boolean(state && state.auto);
 
+  // Удар и автобой — одна строка: «Вперёд!» забирает её всю, автобою
+  // хватает знака
+  const row = document.createElement("div");
+  row.className = "go-row";
+  go.classList.remove("wide");
+  row.appendChild(go);
+
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "btn wide" + (on ? "" : " secondary");
-  btn.textContent = on ? "✊ Бить самому" : "🤖 Автобой";
+  btn.className = "btn auto-btn" + (on ? "" : " secondary");
+  btn.textContent = on ? "⏹" : "▶";
+  const what = on ? "Бить самому" : "Автобой";
+  btn.title = what;
+  btn.setAttribute("aria-label", what);
   btn.addEventListener("click", () => send({ action: "auto" }));
-  box.appendChild(btn);
+  row.appendChild(btn);
+  box.appendChild(row);
 
   const said = document.createElement("div");
   said.className = "auto-said";
