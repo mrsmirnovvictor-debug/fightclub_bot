@@ -1611,12 +1611,20 @@ async def api_fight(request: web.Request) -> web.Response:
         elif action == "auto":
             # Автобой: кнопка одна и на включение, и на выключение.
             # Включение бьёт сразу — за этим его и жмут, — а каждый
-            # следующий ход автобой берёт через свою задержку, и это
-            # окно для «дальше сам». Разбор — в `bot/game/autofight.py`
+            # следующий ход берёт экран, досмотрев размен. Разбор — в
+            # `bot/game/autofight.py`
             duel = duels.duel_of_user(player.user_id)
             if duel is None:
                 raise DuelError("Ты сейчас не на ринге.")
             await duels.auto.switch(duel, player.user_id)
+        elif action == "auto_turn":
+            # Экран досмотрел размен, выждал задержку и просит ударить.
+            # Выключенный автобой не бьёт: отсчёт мог начаться до того,
+            # как игрок нажал «стоп», и прийти уже после
+            duel = duels.duel_of_user(player.user_id)
+            if duel is None:
+                raise DuelError("Ты сейчас не на ринге.")
+            await duels.auto.play_if_on(duel, player.user_id)
         elif action == "ability":
             duel = duels.duel_of_user(player.user_id)
             if duel is None:
@@ -2480,6 +2488,12 @@ async def api_raid_action(request: web.Request) -> web.Response:
             if session is None:
                 raise RaidError("Ты сейчас не в рейде.")
             await raids.auto.switch(session, player.user_id)
+        elif action == "auto_turn":
+            # Экран досмотрел волну, выждал задержку и просит ударить
+            session = raids.raid_of_user(player.user_id)
+            if session is None:
+                raise RaidError("Ты сейчас не в рейде.")
+            await raids.auto.play_if_on(session, player.user_id)
         elif action == "ability":
             session = raids.raid_of_user(player.user_id)
             if session is None:
@@ -2579,6 +2593,12 @@ async def api_battle_action(request: web.Request) -> web.Response:
             if session is None:
                 raise BattleError("Ты сейчас не в групповом бою.")
             await battles.auto.switch(session, player.user_id)
+        elif action == "auto_turn":
+            # Экран досмотрел раунд, выждал задержку и просит ударить
+            session = battles.battle_of_user(player.user_id)
+            if session is None:
+                raise BattleError("Ты сейчас не в групповом бою.")
+            await battles.auto.play_if_on(session, player.user_id)
         elif action == "ability":
             session = battles.battle_of_user(player.user_id)
             if session is None:

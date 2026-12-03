@@ -4166,6 +4166,9 @@ function stopWatchingFights() {
   if (!fightsTimer) return;
   clearInterval(fightsTimer);
   fightsTimer = null;
+  // Ушли с экрана — отсчитывать автобой некому. Ход за него возьмёт
+  // страховка сервера, а не забытый таймер закрытой страницы
+  autoForget();
 }
 
 function pickClubSection(name) {
@@ -4937,7 +4940,9 @@ function turnForm(data) {
     turnDraft = { attacks: {}, block: null };
     fightAction(move);
   });
-  box.appendChild(autoRow(go, data.duel, fightAction));
+  box.appendChild(
+    autoRow(go, data.duel, fightAction, "duel:" + data.duel.id + ":" + data.duel.number)
+  );
   return box;
 }
 
@@ -4992,6 +4997,10 @@ function duelPanel(data) {
     wait.className = "fight-line";
     wait.textContent = "Выбор принят. Ждём соперника.";
     box.appendChild(wait);
+    // Выключатель остаётся на виду и после удара: автобой нажимает
+    // быстро, и если кнопку убирать на время ожидания, выключить его
+    // будет негде — он снова ударит раньше, чем она вернётся
+    box.appendChild(autoRow(null, duel, fightAction));
   } else if (duel.resting) {
     const rest = document.createElement("p");
     rest.className = "fight-line";
@@ -5458,6 +5467,7 @@ function stopWatchingRaid() {
   if (!raidTimer) return;
   clearInterval(raidTimer);
   raidTimer = null;
+  autoForget();
   raidRate = 0;
   if (raidClock) clearInterval(raidClock);
   raidClock = null;
@@ -5924,12 +5934,16 @@ function raidPanel(data) {
     rest.className = "fight-line";
     rest.textContent = "Отряд переводит дух. Следующая волна вот-вот.";
     box.appendChild(rest);
+    box.appendChild(autoRow(null, raid, raidAction));
     box.appendChild(restingTricks(raid));
   } else if (raid.acted) {
     const wait = document.createElement("p");
     wait.className = "fight-line";
     wait.textContent = "Удар засчитан. Ждём остальных.";
     box.appendChild(wait);
+    // Выключатель остаётся на виду и после удара: иначе выключить
+    // автобой будет негде — он снова ударит раньше, чем вернётся ряд
+    box.appendChild(autoRow(null, raid, raidAction));
     // Шкала остаётся на виду: в рейде между ходом и разменом проходит вся
     // волна, и если панель убрать, боец так и не увидит, куда делась
     // энергия и сработала ли заготовка
@@ -6227,7 +6241,9 @@ function raidTurnForm(data) {
     raidDraft = { attacks: {}, block: null };
     raidAction(move);
   });
-  box.appendChild(autoRow(go, data.raid, raidAction));
+  box.appendChild(
+    autoRow(go, data.raid, raidAction, "raid:" + data.raid.id + ":" + data.raid.wave)
+  );
 
   // Разбор повадок — под кнопками и свёрнутый. Он длинный, а место над
   // кнопками занято тем, ради чего сюда смотрят: шкалами и советом.
@@ -6306,6 +6322,7 @@ function stopWatchingBattle() {
   if (!battleTimer) return;
   clearInterval(battleTimer);
   battleTimer = null;
+  autoForget();
 }
 
 async function loadBattle() {
@@ -6747,11 +6764,15 @@ function battlePanel(data) {
     idle.className = "fight-line";
     idle.textContent = "В этом ходу пары не досталось — ждём следующий раунд.";
     box.appendChild(idle);
+    box.appendChild(autoRow(null, battle, battleAction));
   } else if (battle.acted) {
     const wait = document.createElement("p");
     wait.className = "fight-line";
     wait.textContent = "Ход засчитан. Ждём остальных.";
     box.appendChild(wait);
+    // Выключатель остаётся на виду и после хода: иначе выключить
+    // автобой будет негде — он снова ударит раньше, чем вернётся ряд
+    box.appendChild(autoRow(null, battle, battleAction));
     box.appendChild(restingTricks(battle));
   } else {
     box.appendChild(battleTurnForm(data));
@@ -6881,7 +6902,12 @@ function battleTurnForm(data) {
     battleDraft = { attacks: {}, block: null };
     battleAction(move);
   });
-  box.appendChild(autoRow(go, data.battle, battleAction));
+  box.appendChild(
+    autoRow(
+      go, data.battle, battleAction,
+      "battle:" + data.battle.id + ":" + data.battle.round
+    )
+  );
   return box;
 }
 
@@ -11891,7 +11917,41 @@ function renderFighterGear(gear, said) {
 // Числа в строке не придуманы: задержку присылает сервер
 // (`auto_delay`), и поменяется она там — поменяется и здесь.
 
-function autoRow(go, state, send) {
+// Отсчёт автобоя живёт здесь, а не на сервере: ждать он обязан не
+// «ход открылся», а «размен доигран», и это знает только экран. Сервер
+// увидел бы ход открытым в тот миг, как сошёлся предыдущий, и ударил
+// бы в середине анимации — кнопка «стоп» не успевала бы появиться.
+//
+// Ключ — это ход: опрос перерисовывает панель каждые две секунды, и
+// без ключа отсчёт начинался бы заново на каждой перерисовке и не
+// доходил до конца никогда. Отсчитанный ход помним тем же ключом с
+// пустым таймером: второй раз за один ход автобой не просит.
+let autoWait = null;
+
+function autoLater(key, state, send) {
+  if (!state || !state.auto || !key) {
+    autoForget();
+    return;
+  }
+  if (autoWait && autoWait.key === key) return;
+  autoForget();
+  const delay = Math.max(0, Number(state.auto_delay) || 0) * 1000;
+  autoWait = {
+    key,
+    timer: setTimeout(() => {
+      autoWait = { key, timer: null };
+      send({ action: "auto_turn" });
+    }, delay),
+  };
+}
+
+function autoForget() {
+  if (!autoWait) return;
+  if (autoWait.timer) clearTimeout(autoWait.timer);
+  autoWait = null;
+}
+
+function autoRow(go, state, send, key) {
   const box = document.createElement("div");
   box.className = "auto-row";
   const on = Boolean(state && state.auto);
@@ -11900,8 +11960,18 @@ function autoRow(go, state, send) {
   // хватает знака
   const row = document.createElement("div");
   row.className = "go-row";
-  go.classList.remove("wide");
-  row.appendChild(go);
+  if (go) {
+    go.classList.remove("wide");
+    row.appendChild(go);
+    // Ряд с кнопкой удара собирается ровно тогда, когда ход открыт и
+    // досмотрен: сцена доиграла, панель перерисовалась. Отсюда и
+    // начинается отсчёт автобоя
+    autoLater(key, state, send);
+  } else {
+    // Ход уже сделан или ещё не наш: считать нечего, а выключатель
+    // всё равно нужен — иначе автобой не выключить до конца боя
+    autoForget();
+  }
 
   const btn = document.createElement("button");
   btn.type = "button";

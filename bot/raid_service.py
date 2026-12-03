@@ -394,7 +394,13 @@ class RaidService:
         self.voice = Announcer(bot)
         self.board = Board(db, self.voice)
         self.rng = rng or random.Random()
-        self.auto = AutoFight(self.handle_choice, RaidError, delay=config.auto_delay, rng=self.rng)
+        self.auto = AutoFight(
+            self.handle_choice,
+            RaidError,
+            delay=config.auto_delay,
+            net=config.auto_net,
+            rng=self.rng,
+        )
         self._ids = itertools.count(1)
         self._lobbies: dict[int, RaidLobby] = {}
         self._raids: dict[int, RaidSession] = {}
@@ -852,7 +858,8 @@ class RaidService:
             return False
 
         session.timer = asyncio.create_task(self._wave_timer(session, session.wave))
-        # Волна открыта — автобой берёт её через свою задержку
+        # Волна открыта. Обычный ход автобой берёт с экрана; здесь
+        # — страховка на случай, что экран промолчал
         self.auto.arm(session)
         return True
 

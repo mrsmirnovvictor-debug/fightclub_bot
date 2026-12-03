@@ -1,13 +1,14 @@
 """Автобой: игра нажимает за того, кто его включил.
 
 Проверяется то, из чего правило и состоит: включение бьёт сразу,
-каждый следующий ход берётся через задержку, выключение эту задержку
-снимает, а конец боя снимает и сам автобой. Разбор правила — в
-`bot/game/autofight.py`, нажим — в `bot.autofight`.
+следующий ход берётся по просьбе экрана, выключенный автобой не бьёт,
+чем бы его ни звали, а ушедший экран не оставляет ход пустым — его
+берёт страховка сервера. Разбор правила — в `bot/game/autofight.py`,
+нажим — в `bot.autofight`.
 
-Задержку в проверках ставим нулевой или очень малой: пауза перед
-ходом — окно для живого человека, а не для теста. Само число
-проверяется отдельно, по умолчанию настроек.
+Задержки в проверках ставим нулевыми или очень малыми: секунды здесь —
+окно для живого человека, а не для теста. Сами числа проверяются
+отдельно, по умолчанию настроек.
 """
 
 import asyncio
@@ -18,7 +19,7 @@ import pytest
 from bot.autofight import AutoFight
 from bot.config import Config
 from bot.duel_service import DuelService
-from bot.game.autofight import AUTO_DELAY, auto_choice
+from bot.game.autofight import AUTO_DELAY, AUTO_NET, auto_choice
 from bot.game.classes import Zone
 from tests.test_duel_flow import CHAT_ID, THREAD_ID, FakeBot, make_player
 
@@ -28,8 +29,12 @@ def bot():
     return FakeBot()
 
 
-def quick_service(bot, db, delay: int = 0) -> DuelService:
-    """Служба боёв с коротким автобоем: ждать в тесте нечего."""
+def quick_service(bot, db, delay: int = 0, net: int = 600) -> DuelService:
+    """Служба боёв с коротким автобоем: ждать в тесте нечего.
+
+    Страховку по умолчанию уводим далеко: почти все проверки — про
+    экран, и сервер в них не должен бить сам.
+    """
     config = Config(
         bot_token="test",
         db_path=":memory:",
@@ -37,6 +42,7 @@ def quick_service(bot, db, delay: int = 0) -> DuelService:
         challenge_timeout=600,
         round_break=0,
         auto_delay=delay,
+        auto_net=net,
     )
     return DuelService(bot=bot, db=db, config=config, rng=random.Random(7))
 
@@ -95,6 +101,33 @@ def test_the_default_delay_is_two_seconds():
     assert Config(bot_token="x").auto_delay == AUTO_DELAY
 
 
+def test_the_safety_net_waits_longer_than_the_screen_but_less_than_the_turn():
+    """Страховка сервера — между задержкой экрана и таймером хода.
+
+    Раньше экрана она бить не вправе: ударила бы в середине анимации и
+    отняла окно для «стоп». Позже таймера хода — бессмысленна: ход уже
+    засчитан пропуском.
+    """
+    assert AUTO_NET > AUTO_DELAY
+    assert AUTO_NET < Config(bot_token="x").turn_timeout
+    assert Config(bot_token="x").auto_net == AUTO_NET
+
+
+def test_the_net_is_never_shorter_than_the_delay():
+    """Как бы ни настроили страховку, она не обгоняет экран.
+
+    Иначе сервер ударил бы раньше, чем игрок успел досмотреть размен,
+    и настройка в окружении тихо отменяла бы кнопку «стоп».
+    """
+    class Refused(Exception):
+        pass
+
+    async def knock(*args, **kwargs):  # pragma: no cover - не зовётся
+        return None
+
+    assert AutoFight(knock, Refused, delay=30, net=1).net == 30
+
+
 # ---------- включение и выключение ----------
 
 
@@ -122,10 +155,10 @@ async def test_switching_the_autofight_on_strikes_at_once(bot, db):
 async def test_switching_it_off_leaves_the_turn_to_the_player(bot, db):
     """Выключили — больше за игрока не нажимают.
 
-    Снимается и отложенный ход: иначе выключенный автобой ударил бы ещё
+    Снимается и страховка: иначе выключенный автобой ударил бы ещё
     раз, уже после того, как игрок решил бить сам.
     """
-    service = quick_service(bot, db, delay=30)
+    service = quick_service(bot, db)
     session, first, _ = await ring(service, db)
 
     await service.auto.switch(session, first.user_id)
@@ -138,25 +171,66 @@ async def test_switching_it_off_leaves_the_turn_to_the_player(bot, db):
     await service.shutdown()
 
 
-async def test_the_next_turn_waits_for_the_delay(bot, db):
-    """Следующий ход автобой берёт не сразу, а через свою задержку.
+# ---------- ход по просьбе экрана ----------
 
-    Это и есть окно для «дальше сам». Проверяем обе стороны: до
-    задержки ход не тронут, после — сделан.
+
+async def test_the_screen_asks_for_the_next_turn_and_the_autofight_strikes(bot, db):
+    """Экран досмотрел размен, выждал задержку — и просит ударить.
+
+    Отсчёт живёт на экране, потому что ждать автобой обязан не «ход
+    открылся», а «размен доигран»: кнопки появляются только тогда,
+    когда сцене нечего доигрывать, и сервер этого мига не видит.
     """
-    service = quick_service(bot, db, delay=30)
-    session, first, second = await ring(service, db)
-    # Ставим автобой руками, без немедленного удара: проверяем именно
-    # отложенный ход
+    service = quick_service(bot, db)
+    session, first, _ = await ring(service, db)
     service.auto._on.add((session.id, first.user_id))
-    service.auto._delay = 0.05
+
+    struck = await service.auto.play_if_on(session, first.user_id)
+
+    assert struck is True
+    assert session.is_ready(first.user_id)
+    await service.shutdown()
+
+
+async def test_a_switched_off_autofight_does_not_strike_when_the_screen_asks(bot, db):
+    """Нажал «стоп» — и опоздавшая просьба экрана ничего не делает.
+
+    Отсчёт на экране мог начаться до того, как игрок выключил автобой,
+    и прийти уже после. Состояние проверяется в момент удара, а не в
+    момент отсчёта: это и есть обещание кнопки.
+    """
+    service = quick_service(bot, db)
+    session, first, _ = await ring(service, db)
+    assert not service.auto.is_on(session.id, first.user_id)
+
+    struck = await service.auto.play_if_on(session, first.user_id)
+
+    assert struck is False
+    assert not session.is_ready(first.user_id), "ход должен был остаться игроку"
+    await service.shutdown()
+
+
+async def test_the_server_strikes_itself_when_the_screen_goes_quiet(bot, db):
+    """Экран ушёл — ход всё равно сделан, его берёт страховка.
+
+    Свернули игру, перешли на другую вкладку, пропала связь:
+    отсчитывать стало некому. Без страховки включённый автобой
+    простоял бы ход, и таймер засчитал бы пропуск.
+    """
+    service = quick_service(bot, db)
+    session, first, _ = await ring(service, db)
+    service.auto._on.add((session.id, first.user_id))
+    # Страховка ждёт своё время, а не задержку экрана: эти числа
+    # разные, и путать их нельзя
+    service.auto._delay = 5
+    service.auto._net = 0.05
     service.auto.arm(session)
 
     await asyncio.sleep(0)
-    assert not session.is_ready(first.user_id), "до задержки ход не трогают"
+    assert not session.is_ready(first.user_id), "до срока страховка не бьёт"
 
     await asyncio.sleep(0.2)
-    assert session.is_ready(first.user_id), "после задержки ход сделан"
+    assert session.is_ready(first.user_id), "после срока ход сделан"
     await service.shutdown()
 
 

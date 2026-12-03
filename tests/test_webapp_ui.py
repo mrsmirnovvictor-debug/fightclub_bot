@@ -4899,6 +4899,124 @@ async def test_the_autofight_button_stands_in_the_strike_row(server):
         await browser.close()
 
 
+async def test_the_screen_counts_the_pause_and_asks_for_the_turn(server):
+    """Отсчёт задержки ведёт экран и начинает его с появления кнопок.
+
+    Ход на экране сперва показывают, и кнопки приходят только тогда,
+    когда сцене нечего доигрывать. Сервер этого мига не видит: для
+    него ход открылся, как только сошёлся предыдущий, — и, считая
+    оттуда, он бил бы в середине показа. Поэтому задержку отсчитывает
+    экран и сам просит сервер ударить.
+
+    Просит он один раз на ход: опрос перерисовывает панель каждые
+    пару секунд, и отсчёт, начинающийся заново на каждой
+    перерисовке, не дошёл бы до конца никогда.
+    """
+    sent = []
+    state = ring_with_duel()
+    state["duel"]["auto"] = True
+    # Секунды — окно для человека, а не для теста. Но и не мгновение:
+    # отсчёт должен быть длиннее, чем проверка заводит перерисовки
+    state["duel"]["auto_delay"] = 0.6
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            sent.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(state),
+            )
+
+        await page.route("**/api/fight", catch)
+
+        await page.wait_for_timeout(100)
+        assert sent == [], "до срока экран сервер не трогает"
+
+        # Панель перерисовывается на каждом опросе. Отсчёт это
+        # переживает: иначе он начинался бы заново чаще, чем доходит
+        # до конца, и автобой не ударил бы никогда
+        await page.evaluate(
+            "window.__repaint = setInterval(() => renderFights(fightsData), 50)"
+        )
+        await page.wait_for_timeout(900)
+        await page.evaluate("clearInterval(window.__repaint)")
+
+        assert sent == [{"action": "auto_turn"}], sent
+        await browser.close()
+
+
+async def test_pressing_stop_calls_off_the_pause(server):
+    """Нажал «стоп» — и отсчёт снимается, удара не будет.
+
+    Это и есть обещание кнопки: дальше сам. Отсчёт, начатый до
+    нажатия, не имеет права дожить до удара.
+    """
+    sent = []
+    state = ring_with_duel()
+    state["duel"]["auto"] = True
+    state["duel"]["auto_delay"] = 0.6
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            body = route.request.post_data_json
+            sent.append(body)
+            answer = json.loads(json.dumps(state))
+            if body.get("action") == "auto":
+                answer["duel"]["auto"] = False
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/fight", catch)
+
+        await page.locator(".go-row .auto-btn").click()
+        await page.wait_for_selector(".go-row .auto-btn >> text=\u25b6")
+
+        await page.wait_for_timeout(900)
+        assert sent == [{"action": "auto"}], sent
+        await browser.close()
+
+
+async def test_the_stop_button_stays_while_the_rival_is_thinking(server):
+    """Выключатель виден и после удара, пока ждём соперника.
+
+    Без этого автобой нельзя было бы выключить вовсе: он бьёт быстро,
+    и кнопка возвращалась бы на экран уже после следующего удара.
+    Считать здесь нечего — ход сделан, и экран сервер не трогает.
+    """
+    sent = []
+    state = ring_with_duel(chosen={"attack": "head", "block": "head"})
+    state["duel"]["auto"] = True
+    state["duel"]["auto_delay"] = 0.2
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            sent.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(state),
+            )
+
+        await page.route("**/api/fight", catch)
+
+        assert await page.locator("#turn-go").count() == 0, "ход уже сделан"
+        stop = page.locator(".auto-row .auto-btn")
+        assert await stop.count() == 1
+        assert await stop.inner_text() == "\u23f9"
+        assert await stop.is_enabled()
+
+        await page.wait_for_timeout(600)
+        assert sent == [], "ход сделан — считать нечего"
+        await browser.close()
+
+
 async def test_the_turn_goes_to_the_judge_in_one_press(server):
     """Выбор живёт на странице, судья узнаёт о нём один раз — по «Вперёд!»."""
     sent = []

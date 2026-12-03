@@ -302,7 +302,13 @@ class BattleService:
         self.config = config
         self.voice = Announcer(bot)
         self.rng = rng or random.Random()
-        self.auto = AutoFight(self.handle_choice, BattleError, delay=config.auto_delay, rng=self.rng)
+        self.auto = AutoFight(
+            self.handle_choice,
+            BattleError,
+            delay=config.auto_delay,
+            net=config.auto_net,
+            rng=self.rng,
+        )
         self._ids = itertools.count(1)
         self._lobbies: dict[int, Lobby] = {}
         self._battles: dict[int, BattleSession] = {}
@@ -681,9 +687,10 @@ class BattleService:
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
-        # Ход открыт — автобой берёт его через свою задержку. Жмёт он
-        # только за тех, кому в этом ходу достался соперник: остальным
-        # нажимать нечего
+        # Ход открыт. Обычный ход автобой берёт с экрана; здесь —
+        # страховка на случай, что экран промолчал. Ставим её только
+        # тем, кому в этом ходу достался соперник: остальным нажимать
+        # нечего
         self.auto.arm(session, [one for one in session.fighters
                                 if session.is_fighting(one)])
 

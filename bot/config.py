@@ -17,7 +17,7 @@ load_dotenv()
 # Вернуть — поставить False: прежние числа стоят рядом, в тех же строках.
 # Переменные окружения сильнее этого флага, так что на Railway любое из
 # чисел можно поправить и не трогая код.
-from bot.game.autofight import AUTO_DELAY
+from bot.game.autofight import AUTO_DELAY, AUTO_NET
 
 RAID_NO_WAITS = True
 
@@ -28,9 +28,13 @@ class Config:
     db_path: str = "fightclub.db"
     turn_timeout: int = 30
     # Сколько автобой ждёт перед каждым ходом, кроме первого: это окно,
-    # в которое игрок успевает его выключить и ударить сам. Разбор — в
+    # в которое игрок успевает его выключить и ударить сам. Отсчитывает
+    # его экран — от конца анимации размена. Разбор — в
     # `bot/game/autofight.py`
     auto_delay: int = AUTO_DELAY
+    # Страховка на случай ушедшего экрана: через сколько сервер ударит
+    # сам, не дождавшись просьбы
+    auto_net: int = AUTO_NET
     challenge_timeout: int = 180
     # Сколько ждём состав на групповой бой; набрался раньше — начинаем сразу
     lobby_timeout: int = 180
@@ -142,6 +146,7 @@ def load_config() -> Config:
         db_path=os.getenv("DB_PATH", "fightclub.db").strip() or "fightclub.db",
         turn_timeout=int(os.getenv("TURN_TIMEOUT", "30")),
         auto_delay=int(os.getenv("AUTO_DELAY", str(AUTO_DELAY))),
+        auto_net=int(os.getenv("AUTO_NET", str(AUTO_NET))),
         challenge_timeout=int(os.getenv("CHALLENGE_TIMEOUT", "180")),
         lobby_timeout=int(os.getenv("LOBBY_TIMEOUT", "180")),
         tournament_registration=int(

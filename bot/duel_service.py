@@ -305,7 +305,13 @@ class DuelService:
         self.rng = rng or random.Random()
         # Автобой: игра нажимает за того, кто его включил. Разбор — в
         # `bot/game/autofight.py`, сам нажим — в `bot.autofight`
-        self.auto = AutoFight(self.handle_choice, DuelError, delay=config.auto_delay, rng=self.rng)
+        self.auto = AutoFight(
+            self.handle_choice,
+            DuelError,
+            delay=config.auto_delay,
+            net=config.auto_net,
+            rng=self.rng,
+        )
         self._ids = itertools.count(1)
         self._challenges: dict[int, Challenge] = {}
         self._duels: dict[int, DuelSession] = {}
@@ -768,8 +774,9 @@ class DuelService:
         session.timer = asyncio.create_task(
             self._round_timer(session, session.round_number)
         )
-        # Ход открыт — автобой берёт его через свою задержку: она и
-        # есть то окно, в которое игрок успевает его выключить
+        # Ход открыт. Обычный ход автобой берёт с экрана: тот
+        # досматривает размен и просит сам. Здесь — только страховка
+        # на случай, что экран промолчал
         self.auto.arm(session)
 
     def _move_npc(self, session: DuelSession) -> None:
