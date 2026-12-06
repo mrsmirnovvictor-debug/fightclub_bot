@@ -197,12 +197,17 @@ async def take_stored(
 def office_of(player: Player) -> str:
     """Чей кабинет у этого бойца. Пусто — кабинета у него нет.
 
-    Кабинет открывает должность, а не значок: в дежурную часть ходят
-    все сотрудники, за склад и казну отвечает один.
+    Кабинет открывает кресло, а не форма: служебное выдают и смене —
+    патрульному шокер, офицеру дубинку, — а склад и казна остаются за
+    тем, кого на это кресло назначил мэр. Пока кабинет узнавался по
+    наличию служебной вещи, первая же выдача оружия на смену открывала
+    патрульному чужие полки.
     """
     from bot.game.services import service_of_job
+    from bot.game.work import get_vacancy
 
-    if not kit_for(player.job_code):
+    seat = get_vacancy(player.job_code) if player.job_code else None
+    if seat is None or not seat.appointed:
         return ""
     service = service_of_job(player.job_code)
     return service.code if service else ""

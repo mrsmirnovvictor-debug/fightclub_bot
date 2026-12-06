@@ -104,9 +104,11 @@ def test_a_thing_whose_numbers_the_owner_sets_stands_apart():
 
     # Слова у прилавков одни на обе страницы: лист оружейной пишет их
     # в карточке, лестница — в разделе «вне стола»
-    assert apart["vcpd_stun_device"]["apart"] == "награда"
+    # Шокер патрульного теперь выдаёт должность: его берут со склада
+    # участка, а не покупают и не выигрывают
+    assert apart["vcpd_stun_device"]["apart"] == "выдаёт должность"
     assert apart["lightsaber"]["apart"] == "за звёзды"
-    assert apart["chief_baton"]["apart"] == "форма должности"
+    assert apart["chief_baton"]["apart"] == "выдаёт должность"
     assert apart["fan_boss_bat"]["apart"] == "добыча: фанаты"
     assert apart["tank_energy_maul"]["apart"] == "добыча: база"
     for row in payload["apart"]:

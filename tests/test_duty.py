@@ -105,6 +105,20 @@ def test_the_kit_is_a_fifth_above_the_fan_counter():
                 assert now <= round(was * 1.3), f"{ours}: {field} слишком высоко"
 
 
+def test_the_whole_kit_counts_as_one_set():
+    """Все тринадцать вещей формы знают свой набор.
+
+    По этому полю считается комплект на бойце: вещь, не знающая набора,
+    тихо перестаёт в него входить, и собранная форма перестаёт
+    поднимать дубинку. Служебное оружие смены набора не знает — его
+    выдают по одной вещи, и складывать её не с чем.
+    """
+    from bot.content.items import CHIEF_KIT_CODE
+
+    assert all(one.kit == CHIEF_KIT_CODE for one in kit_for(CHIEF))
+    assert all(not one.kit for one in kit_for(PATROL_JOB) + kit_for(OFFICER_JOB))
+
+
 def test_the_kit_wears_its_own_pictures():
     """Картинки — те, что нарисовали: своя папка на службу и кресло."""
     for one in kit_for(CHIEF):
@@ -302,6 +316,136 @@ async def test_the_office_store_belongs_to_the_post(db):
     ring = next(one for one in boss.gear if one.code == "chief_ring")
     with pytest.raises(DutyError, match="числится за кабинетом"):
         await stash(db, boss, ring.id, NOW)
+
+
+# ---------- оружейка участка ----------
+#
+# Форма начальника числится за креслом, а оружие смены — за должностью
+# на этой смене. Механизм тот же, и проверяется он тем же: выдают по
+# должности, продать нельзя, с уходом возвращается.
+
+PATROL_JOB = "police_patrol"
+OFFICER_JOB = "police_officer"
+
+
+async def officer(db, user_id: int = 86, nickname: str = "Офицер"):
+    """Сотрудник в должности офицера полиции."""
+    one = make_player(user_id, nickname, where=VCPD)
+    one.job_code = OFFICER_JOB
+    one.job_since = NOW
+    await db.save_player(one)
+    return await db.get_player(user_id)
+
+
+def test_the_station_arms_the_shift_by_the_post():
+    """Патрульному — шокер, офицеру — дубинка, и обоим с первого уровня.
+
+    Это те же руки, что у городовых на улице, и так задумано: кто
+    выходит на задержание, не должен быть слабее того, за кем пришёл.
+    Уровень первый, потому что служба не ждёт, пока сотрудник вырастет.
+    """
+    patrol = kit_for(PATROL_JOB)
+    officers = kit_for(OFFICER_JOB)
+
+    assert [one.code for one in patrol] == ["vcpd_stun_device"]
+    assert [one.code for one in officers] == ["vcpd_baton"]
+    for one in patrol + officers:
+        assert one.is_duty, "служебное оружие — не покупка"
+        assert one.level_required == 1
+        assert one.kind.value == "weapon"
+
+
+async def test_the_shift_takes_its_own_weapon_and_not_the_neighbours(db):
+    """Выдают по должности, а не по просьбе.
+
+    Патрульный и офицер стоят в одном участке, и склад у них один.
+    Поэтому отказ здесь — не придирка: дубинка числится за офицером, и
+    взявший её патрульный унёс бы чужое со службы.
+    """
+    patrol = await patrolman(db, 85, "Патрульный")
+    said = await take(db, patrol, "vcpd_stun_device")
+
+    assert "Электрошокер" in said
+    assert [one.code for one in patrol.gear] == ["vcpd_stun_device"]
+    with pytest.raises(DutyError, match="под должность"):
+        await take(db, patrol, "vcpd_baton")
+
+    cop_in_charge = await officer(db)
+    await take(db, cop_in_charge, "vcpd_baton")
+    assert [one.code for one in cop_in_charge.gear] == ["vcpd_baton"]
+    with pytest.raises(DutyError, match="под должность"):
+        await take(db, cop_in_charge, "vcpd_stun_device")
+
+
+async def test_the_weapon_goes_back_with_the_service(db):
+    """Ушёл со службы — оружие вернулось на склад, даже надетое."""
+    from bot.inventory_service import equip
+    from bot.work_service import quit_job
+
+    patrol = await patrolman(db, 87, "Патрульный")
+    await take(db, patrol, "vcpd_stun_device")
+    await equip(db, patrol, patrol.gear[0].id, Slot.WEAPON)
+
+    await quit_job(db, patrol, NOW)
+
+    assert patrol.job_code == ""
+    assert await db.list_gear(patrol.user_id) == []
+
+
+async def test_the_service_weapon_asks_no_mastery(db):
+    """Служебное надевает тот, кому его выдали, а не тот, кто вложил очки.
+
+    Владение раскладывают под свой путь, а служебное приходит не по
+    выбору: патрульному выдают шокер, офицеру дубинку. Оружие, которое
+    выдали и носить некому, — не вооружение службы, а насмешка над ней.
+    Злоупотребить этим нельзя: служебное не продать, не переслать и не
+    спрятать, а с уходом со службы оно уходит само.
+    """
+    from bot.inventory_service import equip
+
+    patrol = await patrolman(db, 92, "Патрульный")
+    assert not patrol.mastery, "очков владения боец никуда не вкладывал"
+    assert CATALOGUE["vcpd_stun_device"].mastery_required == 0
+    await take(db, patrol, "vcpd_stun_device")
+
+    await equip(db, patrol, patrol.gear[0].id, Slot.WEAPON)
+
+    worn = [one.code for one in patrol.gear if one.is_equipped]
+    assert worn == ["vcpd_stun_device"]
+    # А покупное той же семьи по-прежнему спрашивает владение
+    assert CATALOGUE["switchblade"].mastery_required > 0
+
+
+async def test_the_armoury_opens_for_the_shift_and_not_for_the_chief(db):
+    """Склад видит тот, кому выдают: смена. У кресла своя стойка.
+
+    Начальнику сюда ходить незачем — его дубинка часть формы кабинета,
+    и лежит она за своей дверью. Постороннему без службы склада не
+    видно вовсе.
+    """
+    from bot.webapp.police import build_police_board
+
+    patrol = await patrolman(db, 88, "Патрульный")
+    body = await build_police_board(db, patrol, NOW)
+    armoury = body["armoury"]
+
+    assert armoury["post"] == "Патрульный"
+    assert [one["code"] for one in armoury["rack"]] == ["vcpd_stun_device"]
+    assert armoury["taken"] == 0
+    assert armoury["rack"][0]["where"] == "на складе"
+
+    await take(db, patrol, "vcpd_stun_device")
+    body = await build_police_board(db, patrol, NOW)
+    assert body["armoury"]["taken"] == 1
+    assert body["armoury"]["rack"][0]["where"] == "на руках"
+
+    boss = await chief(db, 89, "Ragnar")
+    assert (await build_police_board(db, boss, NOW))["armoury"] == {}
+
+    plain = make_player(91, "Прохожий", where=VCPD)
+    await db.save_player(plain)
+    body = await build_police_board(db, await db.get_player(91), NOW)
+    assert body.get("armoury", {}) == {}
 
 
 async def test_the_office_opens_for_the_chief_alone(db):

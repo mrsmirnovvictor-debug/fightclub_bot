@@ -808,9 +808,12 @@ def test_every_thing_of_a_set_knows_its_set():
             assert item.kit, f"{item.code}: вещь набора без набора"
             assert item.code.startswith(f"set_{item.kit}_"), item.code
             assert item.kit in SET_TITLES, f"{item.kit}: набор без названия"
-        elif item.is_duty:
+        elif item.is_duty and item.kit:
             # Служебная форма — тоже набор, но код у неё свой: она не с
-            # прилавка, и приставка `set_` разводила бы её с покупными
+            # прилавка, и приставка `set_` разводила бы её с покупными.
+            # Набором служебное бывает не всегда: форма начальника — это
+            # тринадцать вещей и общая лестница, а патрульному выдают
+            # одну вещь, и складывать её не с чем
             assert item.kit in SET_TITLES, f"{item.kit}: набор без названия"
         else:
             assert not item.kit, f"{item.code}: набор у вещи вне наборов"

@@ -14020,14 +14020,20 @@ async def test_the_chiefs_office_holds_the_budget_the_rack_and_the_garage(
         assert await free.locator(".btn").inner_text() == "Получить"
         await browser.close()
 
-    # А у патрульного кабинета нет вовсе: ни вкладки, ни стойки
+    # А у патрульного кабинета нет вовсе: ни вкладки, ни стойки. Склад
+    # со своим оружием у него при этом есть: кресло и смена ходят в
+    # разные двери
     patrol = await patrolman(db)
     plain = build_police(patrol)
     plain.update(await build_police_board(db, patrol, now_ts()))
     async with async_playwright() as pw:
         browser, page = await open_station(pw, server, patrol, plain)
         chips = await page.locator("#police-tabs .chip").all_inner_texts()
-        assert chips == ["🚩 Территории"]
+        assert chips == ["🚓 Дежурная часть", "🧰 Склад", "🚩 Территории"]
+        assert not any("Кабинет" in one for one in chips)
+        assert await page.locator(
+            "#police-body .shelf", has_text="Форма начальника"
+        ).count() == 0
         await browser.close()
 
 
@@ -14084,6 +14090,60 @@ async def test_the_station_shows_the_weekly_pool_to_every_officer(server, db):
         box = page.locator("#police-body .shelf", has_text="Бонусы недели")
         assert "Сделано 7 задержаний" in await box.inner_text()
         assert await box.locator(".bonus-split .chip").count() == 0
+        await browser.close()
+
+
+async def test_the_armoury_hands_the_shift_its_weapon(server, db):
+    """Склад участка: вкладка у смены, и оружие на ней по должности.
+
+    Кабинет открывает кресло, склад — смена: патрульный приходит за
+    своим шокером, и дубинки офицера на его складе нет. Служебное
+    выдают по должности, а не по просьбе, и строка под заголовком
+    говорит, чем это кончится при уходе со службы.
+    """
+    from bot.webapp.driving import build_police
+    from bot.webapp.police import build_police_board
+    from tests.test_duty import patrolman
+
+    patrol = await patrolman(db)
+    sheet = build_police(patrol)
+    sheet.update(await build_police_board(db, patrol, now_ts()))
+    sent: list[dict] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_station(pw, server, patrol, sheet)
+
+        chips = await page.locator("#police-tabs .chip").all_inner_texts()
+        assert chips == ["🚓 Дежурная часть", "🧰 Склад", "🚩 Территории"]
+
+        async def catch(route):
+            if route.request.method == "POST":
+                sent.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(sheet),
+            )
+
+        await page.route("**/api/police", catch)
+        await page.locator("#police-tabs .chip", has_text="Склад").click()
+
+        shelf = page.locator("#police-body .shelf").first
+        assert await shelf.locator(".shelf-head").inner_text() == (
+            "Склад · Патрульный"
+        )
+        said = await shelf.inner_text()
+        assert "Электрошокер" in said
+        assert "на складе" in said
+        assert "вернётся на склад" in said, "чем кончится уход — сказано"
+        assert "Полицейская дубинка" not in said, "дубинка не этой должности"
+
+        await shelf.get_by_role("button", name="Получить").click()
+        for _ in range(50):
+            if sent:
+                break
+            await page.wait_for_timeout(20)
+
+        assert sent == [{"action": "take_kit", "item": "vcpd_stun_device"}]
         await browser.close()
 
 
@@ -20248,7 +20308,7 @@ async def test_the_sheet_says_which_counter_a_thing_came_from(server):
     """Прилавок виден на карточке, и по нему же идёт отбор.
 
     На листе рядом лежат вещи пяти прилавков: лавка клуба, фанатская
-    полка, кибернетика, награда и форма должности. По числам их не
+    полка, кибернетика, награда и служебное. По числам их не
     различить — фанатская бита и клубная кувалда одинаково стоят
     кредиты, — а править их приходится порознь: числа лавки считает
     стол ступеней, числа всех прочих назначает владелец.
@@ -20488,7 +20548,9 @@ async def test_the_ladder_page_draws_the_steps_and_their_holes(server):
             "#apart-section .card", has=page.get_by_text("Электрошокер", exact=True)
         )
         said = await shocker.inner_text()
-        assert "награда" in said and "от ступени" in said, said
+        # Шокер со склада участка: его выдаёт должность, а не лавка и
+        # не рейд, — и причина эта написана рядом с расхождением
+        assert "выдаёт должность" in said and "от ступени" in said, said
         assert "far" in (await shocker.get_attribute("class") or ""), said
 
         # И по ширине телефона страница не разъезжается

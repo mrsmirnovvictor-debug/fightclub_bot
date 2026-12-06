@@ -1792,6 +1792,14 @@ def _vcpd(
     )
 
 
+# Должности, которым участок выдаёт оружие. Служебное оружие устроено
+# как форма начальника: оно числится за креслом, а не за бойцом, —
+# поэтому у него стоит `duty`, а не цена. Патрульный берёт шокер,
+# офицер — дубинку: те же руки, что у городовых на улице, и по тем же
+# правилам. Ушёл со службы — оружие вернулось на склад участка.
+PATROL_JOB = "police_patrol"
+OFFICER_JOB = "police_officer"
+
 VCPD_KIT: tuple[Item, ...] = (
     _vcpd(
         "vcpd_peaked_cap", "Фуражка VCPD", Slot.HEAD, "🧢",
@@ -1808,6 +1816,7 @@ VCPD_KIT: tuple[Item, ...] = (
         anticrit=0.4,
         crit=0.3,
         level=1,
+        duty=OFFICER_JOB,
         for_classes=(WARRIOR, ROGUE, ASSASSIN, TANK),
     ),
     # Электрошокер патрульного: урона меньше, попаданий больше. Он не
@@ -1818,6 +1827,7 @@ VCPD_KIT: tuple[Item, ...] = (
         strength=4, damage_min=19, damage_max=25,
         accuracy=0.45, crit=0.25,
         level=1,
+        duty=PATROL_JOB,
         for_classes=(WARRIOR, ROGUE, ASSASSIN, TANK),
     ),
     _vcpd(

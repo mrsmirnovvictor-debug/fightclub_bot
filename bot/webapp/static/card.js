@@ -13390,7 +13390,7 @@ async function takeLicence() {
   }
 }
 
-// Какую половину участка смотрим: дежурную часть или кабинет
+// Какую часть участка смотрим: дежурную часть, оружейку или кабинет
 // начальника. У кабинета своя лента, как у вкладок семьи в особняке
 let policeTab = "duty";
 
@@ -13409,19 +13409,31 @@ function renderPolice(data) {
   if (data.jail && data.jail.left) body.appendChild(jailBox(data.jail));
 
   const office = data.office || {};
-  if (!office.post) policeTab = "duty";
-  // Лента вверху: дежурная часть, кабинет начальника и вход в войну.
-  // Кабинет открывает должность, а не значок: в дежурную часть ходят
-  // все сотрудники, за форму и казну отвечает один
+  const armoury = data.armoury || {};
+  const armed = Boolean((armoury.rack || []).length);
+  if (!office.post && policeTab === "office") policeTab = "duty";
+  if (!armed && policeTab === "armoury") policeTab = "duty";
+  // Лента вверху: дежурная часть, оружейка, кабинет начальника и вход
+  // в войну. Кабинет открывает должность, а не значок: в дежурную
+  // часть ходят все сотрудники, за форму и казну отвечает один.
+  // Оружейка — тоже по должности: оружие выдают тому, кто на смене
   if (data.badge) {
     const tabs = document.createElement("div");
     tabs.className = "bubbles";
     tabs.id = "police-tabs";
-    if (office.post) {
+    if (office.post || armed) {
       tabs.appendChild(
         chip("🚓 Дежурная часть", policeTab === "duty",
              () => pickPoliceTab("duty"))
       );
+    }
+    if (armed) {
+      tabs.appendChild(
+        chip("🧰 Склад", policeTab === "armoury",
+             () => pickPoliceTab("armoury"))
+      );
+    }
+    if (office.post) {
       tabs.appendChild(
         chip("🗄 Кабинет", policeTab === "office",
              () => pickPoliceTab("office"))
@@ -13429,6 +13441,11 @@ function renderPolice(data) {
     }
     tabs.appendChild(chip("🚩 Территории", false, () => openTurf("police")));
     body.appendChild(tabs);
+  }
+
+  if (policeTab === "armoury" && armed) {
+    body.appendChild(armouryBox(armoury));
+    return;
   }
 
   if (policeTab === "office" && office.post) {
@@ -13781,6 +13798,31 @@ function officeRackBox(office) {
     );
     box.appendChild(buttons);
   }
+  return box;
+}
+
+/** Склад участка: оружие, которое выдают под должность.
+
+    Стойка та же, что у формы начальника, и слова на ней те же: это не
+    покупка, а служебное — числится за должностью и возвращается вместе
+    с ней. Разница одна: за формой ходит кресло, а за оружием — смена. */
+function armouryBox(armoury) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "Склад · " + (armoury.post || "служба");
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = "Оружие выдают под должность: продать, переслать или "
+    + "спрятать его нельзя, а при уходе со службы оно вернётся на склад "
+    + "само.";
+  box.appendChild(note);
+
+  (armoury.rack || []).forEach((one) => box.appendChild(rackRow(one)));
   return box;
 }
 

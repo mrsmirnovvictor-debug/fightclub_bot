@@ -246,6 +246,9 @@ async def build_police_board(
     body["officers"] = sheet["officers"]
     body["week"] = sheet["week"]
     body["office"] = await office_payload(db, player, sheet)
+    # Оружейка: служебное оружие выдают по должности, и ходят за ним
+    # все сотрудники, а не одно кресло
+    body["armoury"] = armoury_payload(player)
     # Гараж участка: две патрульные и машина начальника. Видят его все
     # сотрудники — машины выдают им, а не кабинету, — и стоит он на
     # экране дежурной части, а не за дверью начальника
@@ -288,6 +291,36 @@ async def garage_shelf(db, player: Player, now: int) -> list[dict[str, Any]]:
         await garage_row(db, car, player, now, own)
         for car in garage_of(POLICE_PLACE)
     ]
+
+
+def armoury_payload(player: Player) -> dict[str, Any]:
+    """Оружейка участка: что выдают этой должности. Пусто — выдавать нечего.
+
+    **Выдают по должности, а не по значку.** Патрульному — оружие
+    патрульного, офицеру — оружие офицера: те же руки, что у городовых
+    на улице. Служба вооружает своих хорошо, и это намеренно: тот, кто
+    выходит на задержание, не должен быть слабее того, за кем пришёл.
+
+    **Это не покупка.** Оружие числится за должностью, как форма
+    начальника: продать, переслать и спрятать его нельзя, а при уходе
+    со службы оно возвращается на склад само.
+
+    Начальник сюда не ходит: его дубинка — часть формы кабинета и лежит
+    на своей стойке, за своей дверью.
+    """
+    from bot.duty_service import kit_for, rack_rows
+    from bot.game.work import get_vacancy
+
+    job = player.job_code
+    if not job or job == CHIEF_JOB or not kit_for(job):
+        return {}
+    vacancy = get_vacancy(job)
+    rack = rack_rows(player, job)
+    return {
+        "post": vacancy.title if vacancy else "Служба",
+        "rack": rack,
+        "taken": sum(1 for one in rack if one["taken"]),
+    }
 
 
 async def office_payload(

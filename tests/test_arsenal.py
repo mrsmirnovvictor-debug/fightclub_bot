@@ -172,8 +172,10 @@ def test_every_row_says_which_counter_it_came_from():
     # вся ли она по уровню своего рейда
     assert rows["fan_boss_bat"]["counter"] == "добыча: фанаты"
     assert rows["tank_energy_maul"]["counter"] == "добыча: база"
-    assert rows["vcpd_stun_device"]["counter"] == "награда"
-    assert rows["chief_baton"]["counter"] == "форма должности"
+    # Должность выдаёт не только форму: шокер патрульного со склада
+    # участка и дубинка начальника с кабинетной стойки — обе служебные
+    assert rows["vcpd_stun_device"]["counter"] == "выдаёт должность"
+    assert rows["chief_baton"]["counter"] == "выдаёт должность"
     assert rows["lightsaber"]["counter"] == "за звёзды"
 
     for row in payload["items"]:
