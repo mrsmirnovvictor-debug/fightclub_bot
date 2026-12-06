@@ -31,6 +31,7 @@ from bot.models import Player
 from bot.webapp.fight import (
     ATTACK_BUTTONS,
     abilities_payload,
+    art_line_of,
     BLOCK_BUTTONS,
     block_buttons,
     hands_payload,
@@ -116,6 +117,11 @@ def member_payload(
         "name": fighter.name,
         "level": fighter.level,
         "emoji": fighter.fclass.emoji,
+        # Папка образов — для сцены своей пары: в групповом бою игрок
+        # видит только свою дуэль, но пару ему меняют каждый раунд, и
+        # кто выйдет следующим, заранее не известно. Поэтому имя папки
+        # едет у каждого, а не у двоих выбранных
+        "art_line": art_line_of(fighter),
         "hp": fighter.hp,
         "max_hp": fighter.max_hp,
         "percent": round(fighter.hp_percent * 100),

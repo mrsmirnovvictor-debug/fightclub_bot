@@ -382,6 +382,32 @@ async def test_a_turn_is_sent_as_one_move(club):
     assert battle["round"] == 1
 
 
+async def test_every_fighter_in_the_party_knows_his_art_line(club):
+    """Каждый в составе едет с папкой образов — для сцены своей пары.
+
+    На сцене игрок видит только свою дуэль, но пару ему меняют каждый
+    раунд, и кто выйдет следующим, заранее неизвестно: поэтому имя
+    папки едет у всех, а не у двоих выбранных. Выбирает её одно место
+    на весь город — `art_line_of`, — и второй копии правила в браузере
+    быть не должно: разъедется, и сцена молча начнёт грузить не того
+    бойца.
+    """
+    from bot.webapp.fight import art_line_of
+
+    client, battles, _ = club
+    await start_team(client, battles)
+    session = battles.battle_of_user(42)
+
+    body = await state(client, 42)
+
+    party = body["battle"]["party"]
+    assert party, "состав пуст"
+    for row in party:
+        fighter = session.fighters[row["user_id"]]
+        assert row["art_line"] == art_line_of(fighter), row["name"]
+        assert row["art_line"], row["name"]
+
+
 async def test_half_a_turn_is_refused(club):
     client, battles, _ = club
     await start_team(client, battles)

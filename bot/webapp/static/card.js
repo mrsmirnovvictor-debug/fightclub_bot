@@ -4146,9 +4146,9 @@ async function showFighter(fighter) {
 // драться можно откуда удобнее — экран и чат ведут один и тот же бой.
 
 let fightsData = null;
-// Ответ опроса, который ждёт конца анимации: панель перерисуем, как
-// только сцене станет нечего доигрывать
-let fightAwaits = false;
+// Ответ опроса, который ждёт конца анимации, живёт при самой сцене
+// (`ringScene.awaits`): панель перерисуем, как только сцене станет
+// нечего доигрывать
 let fightsTimer = null;
 // Итог прошлого ответа: по нему видно, что бой только что кончился
 let fightWasOver = false;
@@ -4386,14 +4386,14 @@ function renderFights(data) {
   // её. Порядок решает всё: опрос приносит и свежий размен, и его
   // итог разом, и до подкладывания раскадровке нечего доигрывать —
   // она скажет «доиграла», а размен так и не покажет
-  if (data.duel && fightShow && fightShow.duelId === data.duel.id) {
-    fightShowFeed(data.duel);
+  if (data.duel && ringScene.show && ringScene.show.key === data.duel.id) {
+    sceneFeed(ringScene, data.duel.log || [], fightSides(data.duel));
   }
-  if (data.duel && scenePlaying()) {
-    fightAwaits = true;
+  if (data.duel && scenePlaying(ringScene)) {
+    ringScene.awaits = true;
     return;
   }
-  fightAwaits = false;
+  ringScene.awaits = false;
   // Новый ход — намётки прошлого сбрасываем: иначе на экран вернётся
   // подсвеченным то, что уже ушло судье
   const turn = data.duel ? data.duel.id + ":" + data.duel.round + ":" + data.duel.turn : null;
@@ -4980,9 +4980,9 @@ function duelPanel(data) {
   // не делось: оно же откат, если графика не приехала
   const code = duel.mode ? duel.mode.code : null;
   if (duel.started && SCENE_MODES.indexOf(code) >= 0) {
-    box.appendChild(fightSceneBox(data, board));
+    box.appendChild(ringSceneBox(data, board));
   } else {
-    fightShowStop();
+    sceneStop(ringScene);
     box.appendChild(board);
   }
 
@@ -5013,10 +5013,39 @@ function duelPanel(data) {
 }
 
 // ---------- сцена кулачного боя ----------
-
+//
+// Сцена одна, а экранов с ней два: ринг и групповой бой. На ринге
+// показывают свою дуэль; в групповом бою — свою пару, и только её.
+// В зале дерутся шестеро, а смотреть человек может лишь туда, где
+// дерётся он сам: чужие размены остаются словами в журнале.
+//
+// Общее у двух экранов всё, кроме того, откуда берётся ход и кто
+// выходит друг против друга: холст, атласы, очередь ходов, кадры,
+// прелоадер и откат на табло. Поэтому машинка одна, а мест для показа
+// два. Каждое место помнит свой показ и своё «опрос ждёт конца
+// анимации»: бой на ринге и бой в зале идут независимо.
+//
 // Показ живёт вне панели: панель пересобирается на каждом опросе, а
-// сцена не должна из-за этого начинаться заново
-var fightShow = null;
+// сцена не должна из-за этого начинаться заново.
+
+var ringScene = { show: null, awaits: false, paint: paintRing };
+var partyScene = {
+  show: null,
+  awaits: false,
+  paint: paintParty,
+  // Какой бой смотрим и какой его размен уже показан: по этому видно,
+  // что в журнале свежее, а что было до того, как человек открыл экран
+  battle: null,
+  seen: 0,
+};
+
+function paintRing() {
+  if (fightsData) renderFights(fightsData);
+}
+
+function paintParty() {
+  if (battleData) renderBattle(battleData);
+}
 
 // Сцена пока нарисована только для кулаков. Остальные режимы остаются
 // на табло, и это не заглушка: у ножа и биты своя анимация, своих
@@ -5030,39 +5059,44 @@ const SCENE_MODES = ["fist"];
  * Выложить это сразу значит рассказать конец раньше самого боя — а
  * бой для того и рисуют, чтобы на него смотреть.
  */
-function scenePlaying() {
+function scenePlaying(screen) {
+  const show = screen.show;
   return Boolean(
-    fightShow && fightShow.stage && fightShow.box && fightShow.box.isConnected
-      && !fightShow.stage.done()
+    show && show.stage && show.box && show.box.isConnected && !show.stage.done()
   );
 }
 
-function fightShowStop() {
-  if (!fightShow) return;
-  if (fightShow.frame) cancelAnimationFrame(fightShow.frame);
-  fightShow = null;
+/** То же, но не спрашивая, висит ли полотно на странице.
+ *
+ * Нужно там, где решают, кого ставить напротив: показ, только что
+ * открытый и ещё не попавший в панель, — это тоже идущий бой, и
+ * менять ему пару нельзя.
+ */
+function sceneBusy(screen) {
+  const show = screen.show;
+  return Boolean(show && (!show.stage || !show.stage.done()));
 }
 
-// Свой боец всегда слева — так просил владелец. Зрителю слева тот, кто
-// вызвал: иначе одна и та же пара выглядела бы по-разному у разных
-// зрителей
-function fightSides(duel) {
-  const sides = (duel.fighters || []).slice(0, 2);
-  if (sides.length === 2 && sides[1].you) {
-    return [sides[1], sides[0]];
-  }
-  return sides;
+function sceneStop(screen) {
+  const show = screen.show;
+  if (!show) return;
+  if (show.frame) cancelAnimationFrame(show.frame);
+  screen.show = null;
 }
 
-function fightShowTick(now) {
-  const show = fightShow;
+function sceneTick(screen, now) {
+  const show = screen.show;
   if (!show) return;
   // Панель могли закрыть или сменить вкладку. Рисовать в отцепленное
   // полотно некому, а кадры при этом считаются каждые 16 миллисекунд
-  if (show.box && !show.box.isConnected) {
-    fightShowStop();
+  if (show.box && !show.box.isConnected && show.shown) {
+    sceneStop(screen);
     return;
   }
+  // Полотно ещё не в панели: показ открыли до перерисовки, чтобы сцена
+  // началась с тех полос, которые человек видел. Кадры считаем, а
+  // умирать не спешим — панель приедет следующей строкой
+  if (show.box && show.box.isConnected) show.shown = true;
   // Первый кадр задаёт отсчёт: иначе сцена стартовала бы с большого
   // времени и всё расписание оказалось бы в прошлом
   if (show.started === null) show.started = now;
@@ -5071,36 +5105,36 @@ function fightShowTick(now) {
     drawStage(show.ctx, show.stage, show.assets, show.scene);
   } catch (error) {
     // Падать на кадре нельзя: лучше вернуть табло, чем замерший canvas
-    fightShowFail(show, error);
+    sceneFail(screen, show, error);
     return;
   }
   // Доиграли всё, что было расставлено, а опрос ждал — выкладываем:
   // итог боя, энергия и кнопки следующего хода появляются ровно
   // тогда, когда их уже видно на сцене
-  if (fightAwaits && show.stage.done() && fightsData) {
-    fightAwaits = false;
-    renderFights(fightsData);
+  if (screen.awaits && show.stage.done()) {
+    screen.awaits = false;
+    screen.paint();
   }
-  show.frame = requestAnimationFrame(fightShowTick);
+  show.frame = requestAnimationFrame((at) => sceneTick(screen, at));
 }
 
-function fightShowFail(show, error) {
+function sceneFail(screen, show, error) {
   console.warn("сцена боя не поднялась, возвращаем табло", error);
   if (show.box && show.fallback && show.box.parentNode) {
     show.box.parentNode.replaceChild(show.fallback, show.box);
   }
-  fightShowStop();
+  sceneStop(screen);
   // Сцены больше нет — ждать нечего: отложенный ответ выкладываем
   // сразу, иначе бой замрёт на последнем, что успели нарисовать
-  if (fightAwaits && fightsData) {
-    fightAwaits = false;
-    renderFights(fightsData);
+  if (screen.awaits) {
+    screen.awaits = false;
+    screen.paint();
   }
 }
 
 // Прелоадер: пока едет графика участников, человек видит прогресс, а
 // не пустую сцену. Открываем по готовности критического пути
-function fightShowOpen(show) {
+function sceneOpen(screen, show) {
   const veil = show.veil;
   const bar = show.bar;
   let alive = true;
@@ -5121,20 +5155,19 @@ function fightShowOpen(show) {
       show.assets.finish().catch((error) => {
         console.warn("увороты догрузить не удалось", error);
       });
-      show.frame = requestAnimationFrame(fightShowTick);
+      show.frame = requestAnimationFrame((at) => sceneTick(screen, at));
     })
     .catch((error) => {
       clearInterval(watch);
       alive = false;
-      fightShowFail(show, error);
+      sceneFail(screen, show, error);
     });
 }
 
 // Новые ходы из опроса — в очередь, очередь — в раскадровку
-function fightShowFeed(duel) {
-  const show = fightShow;
+function sceneFeed(screen, turns, sides) {
+  const show = screen.show;
   if (!show) return;
-  const turns = duel.log || [];
   for (let i = 0; i < turns.length; i += 1) {
     show.queue.push(turns[i]);
   }
@@ -5160,24 +5193,20 @@ function fightShowFeed(duel) {
   // нажатия, и ударом не объясняется: без этой сверки полоса остаётся
   // той, какой её оставил последний удар. Раскадровка принимает число
   // только когда ей нечего доигрывать
-  fightSides(duel).forEach((fighter, index) => {
+  sides.forEach((fighter, index) => {
     show.stage.sync(index ? "right" : "left", fighter.hp);
   });
 }
 
-function fightSceneBox(data, fallback) {
-  const duel = data.duel;
-
-  // Опрос приходит каждые пару секунд, и панель собирается заново. Если
-  // сцена уже идёт и это тот же бой — отдаём её как есть, только
-  // подкладываем новые ходы. Иначе бой начинался бы с первого удара
-  // каждые две секунды
-  if (fightShow && fightShow.duelId === duel.id) {
-    fightShow.fallback = fallback;
-    fightShowFeed(duel);
-    return fightShow.box;
-  }
-
+/** Открыть показ: холст, прелоадер, атласы и раскадровка.
+ *
+ * `plan` — что показывать: `key` (чей это бой; сменился ключ — сцена
+ * начинается заново), `sides` (двое, свой слева), `cast` (с какими
+ * полосами они выходят), `turns` (весь журнал этой пары), `fresh`
+ * (те его ходы, которые надо показать живьём), `fallback` (что
+ * вернуть на место сцены, если графика не приехала).
+ */
+function sceneHold(screen, plan) {
   const box = document.createElement("div");
   box.className = "fight-scene";
 
@@ -5199,15 +5228,10 @@ function fightSceneBox(data, fallback) {
   veil.appendChild(track);
   box.appendChild(veil);
 
-  const sides = fightSides(duel);
+  const cast = plan.cast || plan.sides;
   const lines = [];
-  for (let i = 0; i < sides.length; i += 1) {
-    if (!sides[i].art_line) {
-      // Без имени папки образов грузить нечего. Это не повод падать:
-      // старое табло на месте
-      return fallback;
-    }
-    if (lines.indexOf(sides[i].art_line) < 0) lines.push(sides[i].art_line);
+  for (let i = 0; i < cast.length; i += 1) {
+    if (lines.indexOf(cast[i].art_line) < 0) lines.push(cast[i].art_line);
   }
 
   const assets = fightAssets({ base: document.body.dataset.combat || "" });
@@ -5217,29 +5241,31 @@ function fightSceneBox(data, fallback) {
     ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
     : false;
 
-  fightShowStop();
+  sceneStop(screen);
   const show = {
-    duelId: duel.id,
+    key: plan.key,
+    foe: plan.foe === undefined ? null : plan.foe,
     box: box,
-    fallback: fallback,
+    shown: false,
+    fallback: plan.fallback,
     canvas: canvas,
     ctx: null,
     veil: veil,
     bar: bar,
     assets: assets,
     scene: null,
-    queue: fightQueue().reset(duel.id),
+    queue: fightQueue().reset(plan.key),
     stage: null,
     started: null,
     skip: null,
     frame: null,
   };
-  fightShow = show;
+  screen.show = show;
 
   assets
     .open(lines)
     .then((scene) => {
-      if (fightShow !== show) return null;
+      if (screen.show !== show) return null;
       show.scene = scene;
       const ratio = Math.min(
         window.devicePixelRatio || 1,
@@ -5255,14 +5281,10 @@ function fightSceneBox(data, fallback) {
       // в каждом кадре значило бы развести два набора координат
       show.ctx.scale(ratio, ratio);
       show.stage = fightStage({
-        timing: fightTimings(assets, lines[0]),
+        timing: sceneTimings(assets, lines[0]),
         calm: calm,
       });
-      show.stage.cast(
-        fightCastOf(sides[0], "left"),
-        fightCastOf(sides[1], "right"),
-      );
-      fightShowFeed(duel);
+      show.stage.cast(sceneCast(cast[0], "left"), sceneCast(cast[1], "right"));
       // Сколько уже случилось до открытия сцены. Панель могли открыть
       // на десятом ходу: проигрывать весь бой заново нечестно, это
       // живая сцена, а не запись, — такое досматриваем мгновенно.
@@ -5273,11 +5295,22 @@ function fightSceneBox(data, fallback) {
       // показать. Пока это решалось при первом же ходе, он и уезжал в
       // «уже случившееся», то есть первый удар боя не показывался
       // никогда
+      const old = (plan.turns || []).filter(
+        (turn) => (plan.fresh || []).indexOf(turn) < 0
+      );
+      sceneFeed(screen, old, plan.sides);
       show.skip = show.stage.length();
-      return fightShowOpen(show);
+      // А это — живое: в групповом бою пару меняют каждый раунд, и
+      // размен с новым соперником приходит вместе с ней. Сцена для
+      // него открывается только теперь, но показать его надо целиком,
+      // а не досчитать мгновенно вместе с прошлым
+      if (plan.fresh && plan.fresh.length) {
+        sceneFeed(screen, plan.fresh, plan.sides);
+      }
+      return sceneOpen(screen, show);
     })
     .catch((error) => {
-      if (fightShow === show) fightShowFail(show, error);
+      if (screen.show === show) sceneFail(screen, show, error);
     });
 
   return box;
@@ -5285,7 +5318,7 @@ function fightSceneBox(data, fallback) {
 
 // Тайминги берём у манифеста того, кто слева: наборы нарезаны одной
 // длительностью, и держать два расписания незачем
-function fightTimings(assets, line) {
+function sceneTimings(assets, line) {
   const names = [
     "approach", "attack", "contact", "hitReaction", "breakHold",
     "dodge", "retreat", "counterRetreat", "ko", "swayPeriod",
@@ -5297,7 +5330,7 @@ function fightTimings(assets, line) {
   return out;
 }
 
-function fightCastOf(fighter, side) {
+function sceneCast(fighter, side) {
   return {
     id: fighter.user_id,
     name: fighter.name,
@@ -5306,6 +5339,174 @@ function fightCastOf(fighter, side) {
     maxHp: fighter.max_hp,
     side: side,
   };
+}
+
+// ---------- сцена ринга ----------
+
+// Свой боец всегда слева — так просил владелец. Зрителю слева тот, кто
+// вызвал: иначе одна и та же пара выглядела бы по-разному у разных
+// зрителей
+function fightSides(duel) {
+  const sides = (duel.fighters || []).slice(0, 2);
+  if (sides.length === 2 && sides[1].you) {
+    return [sides[1], sides[0]];
+  }
+  return sides;
+}
+
+function ringSceneBox(data, fallback) {
+  const duel = data.duel;
+  const sides = fightSides(duel);
+  for (let i = 0; i < sides.length; i += 1) {
+    // Без имени папки образов грузить нечего. Это не повод падать:
+    // старое табло на месте
+    if (!sides[i].art_line) return fallback;
+  }
+
+  // Опрос приходит каждые пару секунд, и панель собирается заново. Если
+  // сцена уже идёт и это тот же бой — отдаём её как есть, только
+  // подкладываем новые ходы. Иначе бой начинался бы с первого удара
+  // каждые две секунды
+  const show = ringScene.show;
+  if (show && show.key === duel.id) {
+    show.fallback = fallback;
+    sceneFeed(ringScene, duel.log || [], sides);
+    return show.box;
+  }
+  return sceneHold(ringScene, {
+    key: duel.id,
+    sides: sides,
+    turns: duel.log || [],
+    fresh: [],
+    fallback: fallback,
+  });
+}
+
+// ---------- сцена своей пары в групповом бою ----------
+//
+// Пару в зале меняют каждый раунд, и это главное отличие от ринга:
+// сцена живёт не весь бой, а ровно столько, сколько стоит эта пара.
+// Пришёл размен с новым соперником — сцена начинается заново, с ним.
+
+// Размены этого игрока: ход пары записывает здоровье обоих её бойцов,
+// и по своему номеру в нём размен и узнаётся. Чужие пары так же точно
+// остаются за кадром
+function partyRounds(battle, meId) {
+  const me = String(meId);
+  return (battle.log || []).filter(
+    (turn) => turn && turn.hp_after && turn.hp_after[me] !== undefined
+  );
+}
+
+// Кто стоял напротив в этом размене
+function partyFoeOf(turn, meId) {
+  const me = String(meId);
+  const ids = Object.keys(turn.hp_after || {}).filter((one) => one !== me);
+  return ids.length ? Number(ids[0]) : null;
+}
+
+function partyMe(battle) {
+  return (battle.party || []).find((one) => one.you) || null;
+}
+
+/** Что из журнала этот экран ещё не показывал.
+ *
+ * Открыли панель на десятом раунде — девять предыдущих не отыгрываем:
+ * это живая сцена, а не запись. Поэтому при первом взгляде на бой весь
+ * его журнал записывается в «уже было».
+ */
+function partyFresh(battle) {
+  const me = partyMe(battle);
+  if (!me) return [];
+  const mine = partyRounds(battle, me.user_id);
+  if (partyScene.battle !== battle.id) {
+    partyScene.battle = battle.id;
+    partyScene.seen = mine.length ? mine[mine.length - 1].number : 0;
+  }
+  return mine.filter((turn) => turn.number > partyScene.seen);
+}
+
+function partyCast(member, hp) {
+  const at = hp ? hp[String(member.user_id)] : undefined;
+  return {
+    user_id: member.user_id,
+    name: member.name,
+    art_line: member.art_line,
+    hp: at === undefined || at === null ? member.hp : at,
+    max_hp: member.max_hp,
+  };
+}
+
+// Двое на сцене: свой слева, как и на ринге. `hp` — полосы, с которыми
+// они выходят; пусто — те, что в составе сейчас
+function partySides(battle, me, foeId, hp) {
+  const foe = (battle.party || []).find((one) => one.user_id === foeId);
+  if (!foe || !foe.art_line || !me.art_line) return null;
+  return [partyCast(me, hp), partyCast(foe, hp)];
+}
+
+/** Открыть или накормить показ своей пары.
+ *
+ * Зовётся ДО перерисовки панели: размен приходит вместе с новой парой
+ * и новым здоровьем, и сцена обязана начаться с тех полос, какие были
+ * до удара. Панель в этот миг ещё показывает прошлое — она и останется
+ * прошлой, пока сцене есть что доигрывать.
+ */
+function partyScenePlay(battle) {
+  const me = partyMe(battle);
+  const code = battle.mode ? battle.mode.code : null;
+  if (!me || !me.art_line || SCENE_MODES.indexOf(code) < 0) {
+    sceneStop(partyScene);
+    return;
+  }
+  const mine = partyRounds(battle, me.user_id);
+  const fresh = partyFresh(battle);
+  const show = partyScene.show;
+  // Кого ставим напротив: того, с кем только что был размен, — а если
+  // показывать нечего, того, с кем свела пара этого раунда. Пока сцена
+  // доигрывает, пару не меняем: следующий раунд уже свёл игрока с
+  // другим, а на экране ещё идёт бой, который он провёл
+  const foe = fresh.length
+    ? partyFoeOf(fresh[0], me.user_id)
+    : sceneBusy(partyScene)
+      ? show.foe
+      : me.rival_id;
+  if (foe === null || foe === undefined) {
+    sceneStop(partyScene);
+    return;
+  }
+  const his = mine.filter((turn) => partyFoeOf(turn, me.user_id) === foe);
+  const live = fresh.filter((turn) => partyFoeOf(turn, me.user_id) === foe);
+  const sides = partySides(battle, me, foe, null);
+  if (!sides) {
+    sceneStop(partyScene);
+    return;
+  }
+  const key = battle.id + ":" + foe;
+  if (show && show.key === key) {
+    sceneFeed(partyScene, his, sides);
+  } else {
+    sceneHold(partyScene, {
+      key: key,
+      foe: foe,
+      sides: sides,
+      // Полосы на открытии — те, что были ДО показываемого размена:
+      // иначе урон окажется на экране раньше удара, которым его нанесли
+      cast: partySides(battle, me, foe, live.length ? live[0].hp_before : null),
+      turns: his,
+      fresh: live,
+      fallback: document.createElement("div"),
+    });
+  }
+  his.forEach((turn) => {
+    if (turn.number > partyScene.seen) partyScene.seen = turn.number;
+  });
+}
+
+// Полотно своей пары — в панель. Собирает его `partyScenePlay`: к
+// перерисовке сцена уже открыта и накормлена
+function partySceneBox() {
+  return partyScene.show ? partyScene.show.box : null;
 }
 
 function standoff(duel) {
@@ -6323,6 +6524,11 @@ function stopWatchingBattle() {
   clearInterval(battleTimer);
   battleTimer = null;
   autoForget();
+  // Ушли с экрана — сцену гасим, и бой для неё начинается заново:
+  // вернувшись, человек смотрит живой размен, а не те, что прошли без
+  // него
+  sceneStop(partyScene);
+  partyScene.battle = null;
 }
 
 async function loadBattle() {
@@ -6370,6 +6576,29 @@ async function battleAction(payload) {
 }
 
 function renderBattle(data) {
+  battleData = data;
+  // Сцена своей пары — до перерисовки: размен приходит вместе с новой
+  // парой и новым здоровьем, и начаться сцена обязана с тех полос,
+  // какие были до удара
+  const fresh = data.battle ? partyFresh(data.battle) : [];
+  if (data.battle) partyScenePlay(data.battle);
+  if (data.battle && scenePlaying(partyScene)) {
+    partyScene.awaits = true;
+    return;
+  }
+  partyScene.awaits = false;
+  // Свежий размен только что ушёл на сцену: панель остаётся той, какую
+  // человек видел, — иначе здоровье и новая пара оказались бы на
+  // экране раньше удара, которым всё это случилось
+  paintBattle(fresh.length && battleShown ? battleShown : data);
+}
+
+// Что панель показывает сейчас. По нему она и перерисовывается, пока
+// сцена доигрывает размен
+let battleShown = null;
+
+function paintBattle(data) {
+  battleShown = data;
   // Новый раунд — намётки прошлого сбрасываем
   const round = data.battle ? data.battle.id + ":" + data.battle.round : null;
   if (round !== battleRound) {
@@ -6378,7 +6607,6 @@ function renderBattle(data) {
   }
   if (data.battle && data.battle.finished && !battleWasOver) catchUp();
   battleWasOver = Boolean(data.battle && data.battle.finished);
-  battleData = data;
   // Часы сбора помним по его номеру: сбор ушёл — и память о нём не нужна
   const live = [data.lobby].concat(data.lobbies || []).filter(Boolean);
   const ids = live.map((one) => String(one.id));
@@ -6751,6 +6979,12 @@ function battlePanel(data) {
     : battle.emoji + " " + battle.kind_title + " — раунд " + battle.round;
   box.appendChild(head);
   box.appendChild(battleBoard(battle));
+
+  // Сцена своей пары — под табло: шкалы всего состава человек смотрит
+  // поверх своего боя, а не вместо него. Чужие пары на сцену не
+  // выходят, их бой остаётся словами в журнале
+  const scene = partySceneBox();
+  if (scene) box.appendChild(scene);
 
   if (battle.finished) {
     box.appendChild(battleFinish(battle));

@@ -113,6 +113,22 @@ def mode_payload(mode: FightMode) -> dict[str, Any]:
     return {"code": mode.value, "title": mode.title, "emoji": mode.emoji}
 
 
+def art_line_of(fighter: Fighter) -> str:
+    """Какую папку образов брать сцене боя для этого бойца.
+
+    Имя папки не всегда равно коду класса: `rogue` рисуется как
+    `trickster`, женский боец — как `female` при любом классе, а Тренер
+    выходит своим комплектом, даже когда дерётся в классе ученика. Весь
+    этот выбор живёт в одном месте, `bot.game.art`, а по экранам
+    расходится готовым именем: заведись вторая копия правила — в дуэли
+    или в групповом бою, — она разъехалась бы с первой, и сцена молча
+    начала бы грузить не того бойца.
+    """
+    if fighter.user_id == TRAINER_ID:
+        return TRAINER_ART
+    return art.art_line(fighter.fclass.code, female=fighter.female)
+
+
 def fighter_payload(fighter: Fighter, ready: bool, you: bool) -> dict[str, Any]:
     return {
         "user_id": fighter.user_id,
@@ -126,18 +142,8 @@ def fighter_payload(fighter: Fighter, ready: bool, you: bool) -> dict[str, Any]:
         # молча развалится. Для показа остаётся `fclass`, для выбора —
         # этот код
         "class_code": fighter.fclass.code,
-        # Какую папку образов брать сцене боя. Имя папки не всегда равно
-        # коду класса: `rogue` рисуется как `trickster`, женский боец —
-        # как `female` при любом классе, а Тренер выходит своим
-        # комплектом, даже когда дерётся в классе ученика. Весь этот
-        # выбор живёт в одном месте, `bot.game.art`, а сюда приезжает
-        # готовым именем: завелась бы вторая копия правила в браузере —
-        # разъехалась бы, и сцена молча начала бы грузить не того бойца
-        "art_line": (
-            TRAINER_ART
-            if fighter.user_id == TRAINER_ID
-            else art.art_line(fighter.fclass.code, female=fighter.female)
-        ),
+        # Какую папку образов брать сцене боя — разбор в `art_line_of`
+        "art_line": art_line_of(fighter),
         "hp": fighter.hp,
         "max_hp": fighter.max_hp,
         "percent": round(fighter.hp_percent * 100),

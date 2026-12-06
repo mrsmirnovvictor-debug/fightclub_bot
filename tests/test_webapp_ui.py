@@ -22472,7 +22472,7 @@ async def test_the_very_first_exchange_is_played_and_not_swallowed(server):
     async with async_playwright() as pw:
         browser, page, asked = await open_scene(pw, server, opening)
         await page.wait_for_selector(".fight-veil.gone", timeout=10000)
-        assert await page.evaluate("() => fightShow.skip") == 0, (
+        assert await page.evaluate("() => ringScene.show.skip") == 0, (
             "до первого удара досматривать нечего"
         )
 
@@ -22484,20 +22484,20 @@ async def test_the_very_first_exchange_is_played_and_not_swallowed(server):
         await page.evaluate("() => loadFights()")
         await page.wait_for_timeout(200)
 
-        assert not await page.evaluate("() => fightShow.stage.done()"), (
+        assert not await page.evaluate("() => ringScene.show.stage.done()"), (
             "размену есть что показать, а не доиграно мгновенно"
         )
         # И здоровье ещё не снято: удар впереди, а не позади
         before = first["duel"]["fighters"][1]["hp"]
-        assert await page.evaluate("() => fightShow.stage.hp('right')") == before
+        assert await page.evaluate("() => ringScene.show.stage.hp('right')") == before
 
         # А когда размен доиграет — снято, и ровно по серверу
         await page.wait_for_function(
-            "() => fightShow.stage.done()", timeout=10000
+            "() => ringScene.show.stage.done()", timeout=10000
         )
         told = first["duel"]["log"][-1]["hp_after"]
         rival = str(first["duel"]["fighters"][1]["user_id"])
-        assert await page.evaluate("() => fightShow.stage.hp('right')") == (
+        assert await page.evaluate("() => ringScene.show.stage.hp('right')") == (
             told[rival]
         )
 
@@ -22534,18 +22534,18 @@ async def test_the_answering_blow_does_not_land_before_it_is_shown(server):
         await page.wait_for_timeout(200)
 
         # Ответ ещё впереди: здоровье бьющего не тронуто
-        assert await page.evaluate("() => fightShow.stage.hp('left')") == 100, (
+        assert await page.evaluate("() => ringScene.show.stage.hp('left')") == 100, (
             "урон от ответа показан раньше самого ответа"
         )
         # И числа над ним нет — иначе оно же всплывёт второй раз
-        assert await page.evaluate("() => fightShow.stage.damage('left')") is None
+        assert await page.evaluate("() => ringScene.show.stage.damage('left')") is None
 
         await page.wait_for_function(
-            "() => fightShow.stage.done()", timeout=10000
+            "() => ringScene.show.stage.done()", timeout=10000
         )
         told = after["duel"]["log"][-1]["hp_after"]
         mine = str(after["duel"]["fighters"][0]["user_id"])
-        assert await page.evaluate("() => fightShow.stage.hp('left')") == (
+        assert await page.evaluate("() => ringScene.show.stage.hp('left')") == (
             told[mine]
         ), "а когда ответ доиграл — снято, и по серверу"
 
@@ -22569,11 +22569,11 @@ async def test_healing_lifts_the_bar_in_the_scene(server):
         # Ждём, пока раскадровка доиграет разменом из журнала: до этого
         # она числам опроса верить не должна
         await page.wait_for_function(
-            "() => fightShow && fightShow.stage && fightShow.stage.done()",
+            "() => ringScene.show && ringScene.show.stage && ringScene.show.stage.done()",
             timeout=10000,
         )
 
-        before = await page.evaluate("() => fightShow.stage.hp('left')")
+        before = await page.evaluate("() => ringScene.show.stage.hp('left')")
 
         # Лечение приходит обычным опросом, как в игре: сервер отдаёт
         # уже подлатанного бойца. Зовём sync не мы, а сама карточка —
@@ -22586,8 +22586,8 @@ async def test_healing_lifts_the_bar_in_the_scene(server):
         await page.evaluate("() => loadFights()")
         await page.wait_for_timeout(300)
 
-        after = await page.evaluate("() => fightShow.stage.hp('left')")
-        shown = await page.evaluate("() => fightShow.stage.damage('left')")
+        after = await page.evaluate("() => ringScene.show.stage.hp('left')")
+        shown = await page.evaluate("() => ringScene.show.stage.damage('left')")
 
         assert after == before + 22, (before, after)
         assert shown and shown["healing"], shown
@@ -24027,16 +24027,352 @@ async def test_the_result_waits_for_the_scene_to_play_out(server):
         await page.evaluate("() => loadFights()")
 
         # Размен ещё идёт — итога нет, и сцена на месте
-        assert await page.evaluate("() => fightShow.stage.done()") is False
+        assert await page.evaluate("() => ringScene.show.stage.done()") is False
         assert await page.locator(".fight-finish").count() == 0, "итог опередил бой"
         assert await page.locator(".fight-scene").count() == 1
-        assert await page.evaluate("() => fightAwaits") is True
+        assert await page.evaluate("() => ringScene.awaits") is True
 
         # Доиграла — и итог появился сам, без нового опроса: опрос стоит
         await page.wait_for_selector(".fight-finish", timeout=10000)
         card = await page.locator(".fight-finish").inner_text()
         assert "Победа: Марла" in card
-        assert await page.evaluate("() => fightAwaits") is False
+        assert await page.evaluate("() => ringScene.awaits") is False
+
+
+# ---------- сцена своей пары в групповом бою ----------
+
+
+def a_stranger(user_id, name, emoji, hp, max_hp, rival_id, rival, team):
+    """Боец чужой пары: он в составе, но на сцену к игроку не выходит."""
+    return {
+        "user_id": user_id, "name": name, "level": 6, "emoji": emoji,
+        "hp": hp, "max_hp": max_hp, "percent": round(hp * 100 / max_hp),
+        "damage_dealt": 10, "alive": True, "team": team,
+        "team_title": "Красные" if team == 0 else "Синие",
+        "rival_id": rival_id, "rival": rival, "ready": True, "you": False,
+    }
+
+
+def battle_with_scene(over=None) -> dict:
+    """Кулачный групповой бой: две пары — своя и чужая, и у всех есть образы.
+
+    В `battle_with_round` образов нарочно нет: там проверяют табло.
+    Здесь поля есть, и панель показывает сцену своей пары.
+    """
+    state = battle_with_round(over)
+    battle = state["battle"]
+    battle["mode"] = {"code": "fist", "title": "кулачный бой", "emoji": "🥊"}
+    battle["party"].extend([
+        a_stranger(44, "Боб", "🛡️", 80, 120, 45, "Анджела", 0),
+        a_stranger(45, "Анджела", "🥷", 50, 110, 44, "Боб", 1),
+    ])
+    lines = {42: "warrior", 43: "assassin", 44: "tank", 45: "trickster"}
+    for member in battle["party"]:
+        member["art_line"] = lines[member["user_id"]]
+    # Соперник подран, но стоит: с этих полос пара и выходит на сцену
+    battle["party"][1]["hp"] = 65
+    battle["party"][1]["percent"] = 68
+    battle["log"][0]["hp_after"] = {"42": 70, "43": 65}
+    battle["log"][0]["hp_before"] = {"42": 85, "43": 95}
+    # Размен чужой пары того же раунда: он в журнале словами, а на
+    # сцене его нет — игрок смотрит только свой бой
+    battle["log"].append({
+        "number": 1, "round": 1, "turn": 1, "finished": False,
+        "winner_id": None,
+        "hp_after": {"44": 80, "45": 50}, "hp_before": {"44": 95, "45": 70},
+        "lines": ["👊 Боб вламывает кулаком в корпус, Анджела оседает, −15"],
+        "strikes": [
+            {
+                "attacker_id": 44, "defender_id": 45, "zone": "chest",
+                "zone_title": "Корпус", "zone_where": "в корпус",
+                "outcome": "hit", "emoji": "👊", "title": "попал",
+                "weapon": "кулаком", "damage": 20, "counter": 0,
+                "armor": 0, "hp_after": 50, "missed_turn": False,
+            }
+        ],
+    })
+    return state
+
+
+def a_pair_exchange(number, me_hp, foe_id, foe_hp, before, damage=30):
+    """Свой размен: мой удар по тому, с кем свела пара этого раунда."""
+    return {
+        "number": number, "round": number, "turn": 1, "finished": False,
+        "winner_id": None,
+        "hp_after": {"42": me_hp, str(foe_id): foe_hp},
+        "hp_before": {"42": before[0], str(foe_id): before[1]},
+        "lines": ["👊 Растафарайчик вламывает кулаком"],
+        "strikes": [
+            {
+                "attacker_id": 42, "defender_id": foe_id, "zone": "chest",
+                "zone_title": "Корпус", "zone_where": "в корпус",
+                "outcome": "hit", "emoji": "👊", "title": "попал",
+                "weapon": "кулаком", "damage": damage, "counter": 0,
+                "armor": 0, "hp_after": foe_hp, "missed_turn": False,
+            }
+        ],
+    }
+
+
+async def open_squad_scene(pw, server, battle):
+    """Раздел групповых боёв со сценой. Атласы подменяем, как и на ринге."""
+    asked: list[str] = []
+
+    browser, page = await open_page(
+        pw, server, build_card(make_player(), TOKEN, viewer_id=42), battle=battle
+    )
+
+    async def serve(route):
+        asked.append(route.request.url)
+        await route.fulfill(status=200, content_type="image/png", body=PIXEL)
+
+    await page.route("**/combat/**", serve)
+    await page.wait_for_selector("#hero:not(.hidden)")
+    await page.evaluate("openClub()")
+    await page.get_by_role("button", name="Групповые бои", exact=True).click()
+    await page.wait_for_selector("#club-battle:not(.hidden)", state="attached")
+    await page.wait_for_function("battleData !== null")
+    return browser, page, asked
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_group_fight_shows_my_own_pair_under_the_board(server):
+    """В зале дерутся четверо, а на сцене — только своя пара.
+
+    Табло всего состава остаётся: шкалы своих и чужих человек смотрит
+    ПОВЕРХ своего боя, а не вместо него. Поэтому доска сверху, сцена
+    под ней, а чужой размен остаётся в журнале словами — и образов
+    чужой пары сцена не грузит вовсе.
+    """
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(
+            pw, server, battle_with_scene()
+        )
+        await page.wait_for_selector("#club-battle canvas.fight-canvas")
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        order = await page.evaluate(
+            "() => [...document.querySelectorAll("
+            "'#club-battle .raid-board, #club-battle .fight-scene')]"
+            ".map((one) => one.className.split(' ')[0])"
+        )
+        assert order == ["raid-board", "fight-scene"], order
+
+        # Сцена знает, с кем игрок стоит в паре
+        assert await page.evaluate("() => partyScene.show.foe") == 43
+        # Образы — только своей пары: чужой бой на сцену не выходит
+        assert any("/warrior/" in url for url in asked), asked
+        assert any("/assassin/" in url for url in asked), asked
+        for stranger in ("/tank/", "/trickster/"):
+            assert not any(stranger in url for url in asked), stranger
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_board_waits_for_my_exchange_to_play_out(server):
+    """Шкалы не падают раньше удара, которым их сняли.
+
+    Опрос приносит будущее: здоровье после размена, которого на экране
+    ещё не было. Поэтому пока сцена своей пары доигрывает, панель
+    остаётся той, какую человек видел.
+    """
+    start = battle_with_scene()
+    start["battle"]["log"] = []  # раунд идёт, размена ещё не было
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(pw, server, start)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        later = battle_with_scene()
+        later["battle"]["log"] = [a_pair_exchange(2, 70, 43, 35, (70, 65))]
+        later["battle"]["party"][1]["hp"] = 35
+        later["battle"]["party"][1]["percent"] = 37
+        await page.route("**/api/battle*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(later)
+        ))
+        # Опрос останавливаем: иначе панель перерисует он сам, и будет
+        # не видно, кто её держал — сцена или следующий круг опроса.
+        # Гасим именно часы: `stopWatchingBattle` — это «ушли с экрана»,
+        # и сцену он забывает вместе с тем, что уже показал
+        await page.evaluate("() => { clearInterval(battleTimer); battleTimer = null; }")
+        await page.evaluate("() => loadBattle()")
+
+        assert await page.evaluate("() => partyScene.show.stage.done()") is False
+        assert await page.evaluate("() => partyScene.awaits") is True
+        # Полоса соперника на сцене — та, что была ДО удара
+        assert await page.evaluate("() => partyScene.show.stage.hp('right')") == 65
+
+        await page.wait_for_function(
+            "() => partyScene.show.stage.done()", timeout=10000
+        )
+        assert await page.evaluate("() => partyScene.show.stage.hp('right')") == 35
+        assert await page.evaluate("() => partyScene.awaits") is False
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_scene_changes_the_rival_only_after_the_exchange(server):
+    """Пару меняют каждый раунд — сцена меняет её не раньше, чем доиграет.
+
+    Размен приходит вместе с новой парой: сервер уже свёл игрока со
+    следующим, а на экране ещё идёт бой с прошлым. Показать нового
+    соперника в этот миг значило бы отдать прошлому бою чужое лицо.
+    """
+    start = battle_with_scene()
+    start["battle"]["log"] = []
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(pw, server, start)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+        assert await page.evaluate("() => partyScene.show.foe") == 43
+
+        # Размен с прошлым соперником — и сразу новая пара
+        later = battle_with_scene()
+        later["battle"]["round"] = 3
+        later["battle"]["log"] = [a_pair_exchange(2, 70, 43, 35, (70, 65))]
+        later["battle"]["party"][0]["rival_id"] = 44
+        later["battle"]["party"][0]["rival"] = "Боб"
+        await page.route("**/api/battle*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(later)
+        ))
+        await page.evaluate("() => { clearInterval(battleTimer); battleTimer = null; }")
+        await page.evaluate("() => loadBattle()")
+
+        assert await page.evaluate("() => partyScene.show.foe") == 43, (
+            "сцена обязана доиграть бой с тем, с кем он был"
+        )
+        # Следующий круг опроса приходит посреди анимации и несёт уже
+        # только новую пару. Сцену он не трогает: пока ей есть что
+        # доигрывать, соперник на ней прежний
+        await page.evaluate("() => loadBattle()")
+        assert await page.evaluate("() => partyScene.show.foe") == 43, (
+            "опрос сменил соперника, не дав доиграть размен"
+        )
+        assert await page.evaluate("() => partyScene.awaits") is True
+        # Доиграла — и панель перерисовалась уже с новой парой: показ
+        # для неё открывается заново, с нового соперника
+        await page.wait_for_function(
+            "() => partyScene.show && partyScene.show.foe === 44", timeout=10000
+        )
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_two_exchanges_in_a_row_are_both_shown(server):
+    """Опрос проспал раунд — показываем оба размена, а не последний.
+
+    Связь моргнула, и в одном ответе приехали два своих размена, с
+    разными соперниками. Первый идёт на сцене, второй ждёт; когда
+    первый доиграет, сцена открывается заново — и второй показывают
+    живьём, а не досчитывают мгновенно вместе с прошлым.
+    """
+    start = battle_with_scene()
+    start["battle"]["log"] = []
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(pw, server, start)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        later = battle_with_scene()
+        later["battle"]["log"] = [
+            a_pair_exchange(2, 70, 43, 35, (70, 65)),
+            a_pair_exchange(3, 55, 44, 60, (70, 80)),
+        ]
+        later["battle"]["party"][0]["rival_id"] = 45
+        later["battle"]["party"][0]["rival"] = "Анджела"
+        await page.route("**/api/battle*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(later)
+        ))
+        await page.evaluate("() => { clearInterval(battleTimer); battleTimer = null; }")
+        await page.evaluate("() => loadBattle()")
+
+        assert await page.evaluate("() => partyScene.show.foe") == 43
+
+        await page.wait_for_function(
+            "() => partyScene.show && partyScene.show.foe === 44"
+            " && partyScene.show.stage",
+            timeout=10000,
+        )
+        # Второй размен именно показывают: полоса ещё та, что была до
+        # удара, и доигрывать сцене есть что
+        assert await page.evaluate("() => partyScene.show.stage.done()") is False
+        assert await page.evaluate("() => partyScene.show.stage.hp('right')") == 80
+        assert await page.evaluate("() => partyScene.show.skip") == 0, (
+            "у новой пары досматривать нечего: её бой только начался"
+        )
+
+        await page.wait_for_function(
+            "() => partyScene.show && partyScene.show.stage"
+            " && partyScene.show.stage.hp('right') === 60",
+            timeout=10000,
+        )
+
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_stranger_exchange_never_reaches_my_scene(server):
+    """Чужая пара разменялась — на моей сцене не изменилось ничего.
+
+    Это и значит «вижу только свою дуэль»: чужой размен приходит тем же
+    ответом, ложится в журнал словами и на сцену не выходит. Иначе
+    человек смотрел бы бой, в котором он не участвует, да ещё и чужими
+    полосами здоровья.
+    """
+    start = battle_with_scene()
+    start["battle"]["log"] = []
+    shown = "() => [partyScene.show.stage.hp('left'), partyScene.show.stage.hp('right')]"
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(pw, server, start)
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+        before = await page.evaluate(shown)
+
+        # Разменялись Боб с Анджелой — меня это не касается
+        later = battle_with_scene()
+        later["battle"]["log"] = [{
+            "number": 2, "round": 2, "turn": 1, "finished": False,
+            "winner_id": None,
+            "hp_after": {"44": 80, "45": 20}, "hp_before": {"44": 80, "45": 50},
+            "lines": ["👊 Боб вламывает кулаком в голову, Анджела оседает, −30"],
+            "strikes": [{
+                "attacker_id": 44, "defender_id": 45, "zone": "head",
+                "zone_title": "Голова", "zone_where": "в голову",
+                "outcome": "hit", "emoji": "👊", "title": "попал",
+                "weapon": "кулаком", "damage": 30, "counter": 0,
+                "armor": 0, "hp_after": 20, "missed_turn": False,
+            }],
+        }]
+        await page.route("**/api/battle*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(later)
+        ))
+        await page.evaluate("() => { clearInterval(battleTimer); battleTimer = null; }")
+        await page.evaluate("() => loadBattle()")
+        await page.wait_for_timeout(300)
+
+        assert await page.evaluate("() => partyScene.show.foe") == 43, (
+            "на сцене осталась своя пара"
+        )
+        assert await page.evaluate(shown) == before, "чужой удар сдвинул мои полосы"
+        assert await page.evaluate("() => partyScene.show.stage.done()") is True, (
+            "чужому размену нечего делать на моей сцене"
+        )
+        # И образов чужой пары сцена по-прежнему не грузила
+        for stranger in ("/tank/", "/trickster/"):
+            assert not any(stranger in url for url in asked), stranger
+        # А в журнале он есть: словами про чужой бой читать можно
+        said = await page.locator("#club-battle").inner_text()
+        assert "Боб вламывает" in said, said
+
+        await browser.close()
         await browser.close()
 
 
