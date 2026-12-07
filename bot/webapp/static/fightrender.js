@@ -479,7 +479,17 @@ function drawStage(ctx, stage, assets, scene) {
     // ряд, у кулачных одна на набор — за это отвечает загрузчик
     var set = assets.atlas(who.line, pose.set, row);
     if (!set || !frame) {
-      return;
+      // Полоса этого ряда ещё едет. У вооружённой линии их пятнадцать,
+      // по одной на ряд, и ждать все перед открытием сцены значило бы
+      // держать игрока перед прелоадером: ряды догоняют при открытой
+      // сцене. Пока ряда нет, боец стоит в стойке — стоящий боец
+      // честнее пропавшего
+      var stand = assets.row(who.line, "move", STANCE_ROW);
+      frame = assets.frame(who.line, "move", stand, 0);
+      set = assets.atlas(who.line, "move", stand);
+      if (!set || !frame) {
+        return;
+      }
     }
 
     // Боец смотрит на соперника. Кулачные фигуры нарисованы вправо, и

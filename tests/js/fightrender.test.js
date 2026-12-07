@@ -550,8 +550,11 @@ const scene = JSON.parse(
   ),
 );
 
-// Загрузчик на стенде: настоящие манифесты, картинки — метки
-function shelf() {
+// Загрузчик на стенде: настоящие манифесты, картинки — метки.
+// `away` — наборы, полосы которых ещё не приехали: у вооружённых линий
+// ряды догоняют при открытой сцене, и сцена обязана это переживать
+function shelf(away) {
+  const late = away || [];
   const books = {};
   for (const line of ["warrior", "tank", "warrior-axe-two"]) {
     books[line] = JSON.parse(
@@ -566,10 +569,24 @@ function shelf() {
     sheet: (line, name) => books[line].sets[name],
     // У вооружённых линий картинка своя на каждый ряд, поэтому атлас
     // спрашивают вместе с рядом — подделка отвечает тем же
-    atlas: (line, name, row) => line + "/" + name + "/" + (row || 0),
+    atlas: (line, name, row) =>
+      late.indexOf(name) >= 0
+        ? undefined
+        : line + "/" + name + "/" + (row || 0),
     // Куда смотрит фигура на картинках. Кулачные нарисованы вправо
     facing: (line) => books[line].facing || "right",
-    row: (line, name, what) => (books[line].rowMap[name] || []).indexOf(what),
+    // Ряд ищется по зоне, и перевод зон берётся из манифеста — ровно
+    // как у настоящего загрузчика: у вооружённых линий рядов меньше,
+    // чем зон, и без перевода ни один замах не нашёлся бы
+    row(line, name, what) {
+      const book = books[line];
+      const rows = book.rowMap[name] || [];
+      let found = rows.indexOf(what);
+      if (found < 0 && book.rowAlias && book.rowAlias[what]) {
+        found = rows.indexOf(book.rowAlias[what]);
+      }
+      return found;
+    },
     frame(line, name, row, number) {
       const frames = books[line].sets[name].frames;
       for (const one of frames) {
@@ -580,10 +597,10 @@ function shelf() {
   };
 }
 
-function paint(it, when) {
+function paint(it, when, away) {
   const tape = recorder();
   it.at(when);
-  sandbox.drawStage(tape.ctx, it, shelf(), scene);
+  sandbox.drawStage(tape.ctx, it, shelf(away), scene);
   return tape.calls;
 }
 
@@ -651,6 +668,38 @@ check("вооружённый идёт на соперника, а не от н�
   if (farthest < home) {
     throw new Error("левый с топором ушёл от соперника на " + (home - farthest));
   }
+});
+
+// Полосы вооружённой линии едут по одной на ряд и догоняют уже при
+// открытой сцене: ждать все пятнадцать перед первым кадром значило бы
+// держать игрока перед прелоадером. Поэтому ряд, который ещё в пути,
+// обязан чем-то показаться — стоящий боец честнее пропавшего
+check("ряд, который ещё не приехал, показывается стойкой", () => {
+  const it = fightStage({ timing: T });
+  it.cast(
+    { id: ME, name: "Тайлер", line: "warrior-axe-two", hp: 100, maxHp: 100 },
+    { id: FOE, name: "Марла", line: "tank", hp: 100, maxHp: 100 },
+  );
+  const queue = fightQueue().reset("бой-4");
+  queue.push(turn([strike()]));
+  it.feed(queue.drain());
+
+  // Момент замаха спрашиваем у раскадровки: выписанное руками число
+  // сверяло бы отрисовку с моим представлением о расписании
+  let when = -1;
+  for (let at = 0; at <= 1500; at += 25) {
+    it.at(at);
+    const sheet = shelf().sheet("warrior-axe-two", "move");
+    if (it.look("left", sheet.columns).set === "attack") {
+      when = at;
+      break;
+    }
+  }
+  ok(when >= 0, "замах в расписании вообще есть");
+
+  const drawn = paint(it, when, ["attack"]).images.filter((one) => !one.background);
+  same(drawn.length, 2, "оба бойца на сцене");
+  same(drawn[0].image, "warrior-axe-two/move/0", "вооружённый стоит в стойке");
 });
 
 // Какой кадр раскадровка просит в этот момент. Берём у неё, а не

@@ -22806,6 +22806,99 @@ async def test_the_board_comes_back_when_the_graphics_do_not(server):
 
 @pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
 @pytest.mark.asyncio
+async def test_the_board_coming_back_is_reported_to_the_server(server):
+    """Отказ сцены — тоже падение: он обязан дойти до журнала.
+
+    Со стороны игрока это «бой не загрузился», а в журнале при этом
+    чисто: все запросы двухсотые, картинки едут из бакета мимо
+    сервера. Пока отказ оставался в консоли вебвью, причину нельзя
+    было узнать вообще — консоль Телеграма не показывает, а на
+    телефоне её не открыть. Теперь в отчёте стоит адрес того, что не
+    приехало.
+    """
+    reports: list[dict] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42),
+            fights=ring_with_scene(),
+        )
+
+        async def oops(route):
+            reports.append(json.loads(route.request.post_data or "{}"))
+            await route.fulfill(
+                status=200, content_type="application/json", body="{}"
+            )
+
+        await page.route("**/api/oops", oops)
+        await page.route("**/combat/**", lambda route: route.abort())
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await page.evaluate("openClub()")
+        await page.wait_for_selector("#club:not(.hidden)")
+        await page.wait_for_function("() => fightsData !== null")
+        await page.wait_for_selector(".fight-board", timeout=10000)
+        for _ in range(50):
+            if reports:
+                break
+            await page.wait_for_timeout(100)
+        await browser.close()
+
+    assert reports, "отказ сцены до сервера не доехал"
+    said = reports[0]
+    assert said["screen"] == "сцена боя", said
+    assert "не приехала картинка" in said["message"], said["message"]
+    assert "http" in said["message"], "в отчёте нет адреса: " + said["message"]
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_armed_scene_opens_before_the_rows_arrive(server):
+    """Вооружённый выходит на одной стойке, полосы рядов догоняют.
+
+    У вооружённой линии своя полоса 2172×724 на каждый ряд, и рядов
+    пятнадцать. Положи их все на критический путь — и человек ждёт
+    перед прелоадером десятки мегабайт, а любая не приехавшая полоса
+    уносит с собой весь бой. Здесь не приезжает ни одна, кроме
+    стойки, — и сцена всё равно открывается.
+    """
+    fights = ring_with_scene()
+    fights["duel"]["fighters"][0]["art_line"] = "warrior-axe-two"
+    asked: list[str] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, build_card(make_player(), TOKEN, viewer_id=42),
+            fights=fights,
+        )
+
+        async def serve(route):
+            url = route.request.url
+            asked.append(url)
+            # Полосу ряда не отдаём нарочно. Косую черту в образце
+            # не убирать: кулачная графика лежит в `unarmed-duel`, и
+            # без неё под правило попал бы и фон
+            if "/armed-duel/" in url and "idle-strip" not in url:
+                await route.abort()
+                return
+            await route.fulfill(status=200, content_type="image/png", body=PIXEL)
+
+        await page.route("**/combat/**", serve)
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await page.evaluate("openClub()")
+        await page.wait_for_selector("#club:not(.hidden)")
+        await page.wait_for_function("() => fightsData !== null")
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        assert await page.locator(".fight-board").count() == 0, (
+            "табло вернулось, хотя стойка приехала"
+        )
+        armed = [one for one in asked if "/armed-duel/" in one]
+        assert any("idle-strip" in one for one in armed), armed
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
 async def test_other_weapons_keep_the_board_until_they_are_drawn(server):
     """Сцена пока только для кулаков: у ножа и биты своих атласов нет."""
     async with async_playwright() as pw:

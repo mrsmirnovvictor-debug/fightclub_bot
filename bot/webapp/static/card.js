@@ -5120,6 +5120,12 @@ function sceneTick(screen, now) {
 
 function sceneFail(screen, show, error) {
   console.warn("сцена боя не поднялась, возвращаем табло", error);
+  // Отказ сцены — тоже падение, просто пойманное. Со стороны игрока он
+  // выглядит как «бой не загрузился», а в журнале при этом чисто: все
+  // запросы двухсотые, картинки едут из бакета мимо сервера. Поэтому
+  // причину относим на сервер сами — в сообщении стоит адрес того, что
+  // не приехало, и по нему видно, какой полосы не хватило
+  reportOops(error, "сцена боя");
   if (show.box && show.fallback && show.box.parentNode) {
     show.box.parentNode.replaceChild(show.fallback, show.box);
   }

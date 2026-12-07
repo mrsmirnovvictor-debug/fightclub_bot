@@ -119,6 +119,41 @@ run.push(
 );
 
 run.push(
+  check("вооружённый выходит на одной стойке, остальные полосы догоняют", async () => {
+    // У вооружённой линии на каждый ряд своя полоса 2172×724, и
+    // рядов пятнадцать. Положи их все на критический путь — и игрок
+    // ждёт перед прелоадером дюжину полос вместо одной, а любая не
+    // приехавшая уносит с собой весь бой
+    const it = stand();
+    await it.assets.open(["warrior-axe-two", "warrior"]);
+    await it.assets.prepare();
+    const armed = it.asked.filter((url) => url.indexOf("armed-duel") >= 0);
+    same(armed.length, 1, "полоса одна: " + armed.join(" "));
+    ok(armed[0].indexOf("idle-strip") >= 0, "и это стойка: " + armed[0]);
+    same(it.assets.progress(), 1, "сцену можно открывать");
+    await it.assets.finish();
+    const after = it.asked.filter((url) => url.indexOf("armed-duel") >= 0);
+    same(after.length, 15, "остальные догнали: " + after.length);
+  }),
+);
+
+run.push(
+  check("не приехавшая полоса ряда не роняет бой", async () => {
+    // Безоружный противник остаётся на сцене, даже если полоса замаха
+    // не приехала: этот ряд покажется стойкой. Падать тут нельзя —
+    // падение возвращает табло вместо боя
+    const it = stand({ broken: ["attack-head-chest"] });
+    await it.assets.open(["warrior-axe-two", "warrior"]);
+    let said = "";
+    await it.assets.prepare().catch((error) => {
+      said = error.message;
+    });
+    same(said, "", "критический путь не споткнулся");
+    ok(it.assets.ready(), "сцена открывается");
+  }),
+);
+
+run.push(
   check("прелоадер доходит до единицы ровно по критическому пути", async () => {
     const it = stand();
     await it.assets.open(["warrior", "tank"]);

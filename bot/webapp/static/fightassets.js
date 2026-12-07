@@ -21,10 +21,14 @@
 // третья означала бы ошибку в вызове, а не щедрость
 var LINES_PER_FIGHT = 2;
 
-// Что нужно до первого кадра, а что догоняет. `move` первым: без стойки
-// сцену нельзя показать вообще
+// Что нужно для первого размена, а что догоняет. `move` первым: без
+// стойки сцену нельзя показать вообще
 var CRITICAL_SETS = ["move", "attack", "hit", "block"];
 var LATE_SETS = ["dodge"];
+
+// Ряд стойки. Его картинка нужна до первого кадра всегда: с него
+// начинается любая сцена, и ею же подменяется ряд, который ещё едет
+var STANCE_ROW = "stance_reference";
 
 function fightAssets(options) {
   var settings = options || {};
@@ -150,18 +154,83 @@ function fightAssets(options) {
     return out;
   }
 
-  function loadSets(line, names) {
-    var jobs = [];
-    names.forEach(function (name) {
+  // Набор едет полосами по ряду или одной картинкой на всё
+  function perRow(line, name) {
+    var set = manifests[line].sets[name];
+    return !!(set && set.urls);
+  }
+
+  // Что грузим до первого кадра.
+  //
+  // Стойку всегда: с неё сцена начинается, и ею же подменяется ряд,
+  // который ещё в пути. Остальное — только то, что едет одной
+  // картинкой на набор.
+  //
+  // **Критический путь не имеет права расти с числом рядов.** У
+  // кулачной линии размен — это четыре атласа: в каждом все пять зон
+  // разом. У вооружённой линии те же четыре набора едут дюжиной полос
+  // по 2172×724 — полосы рисуют и перевыпускают по одной, и склеивать
+  // их в общий атлас значило бы пересобирать его на каждую правку.
+  // Ждать все двенадцать перед открытием сцены — это держать игрока
+  // перед прелоадером на десятки мегабайт, да ещё и падать от любой
+  // одной не приехавшей. Поэтому они догоняют при открытой сцене, а
+  // пока ряда нет, боец стоит в стойке.
+  function criticalUrls(line) {
+    var out = [];
+    if (manifests[line].sets.move) {
+      // Ряда стойки может не оказаться только у битого манифеста. Нулевой
+      // ряд тогда честнее отрицательного: так грузится хоть что-то
+      var stand = rowIndex(line, "move", STANCE_ROW);
+      out.push(atlasUrl(line, "move", stand < 0 ? 0 : stand));
+    }
+    CRITICAL_SETS.forEach(function (name) {
+      if (!manifests[line].sets[name] || perRow(line, name)) {
+        return;
+      }
+      var url = atlasUrl(line, name);
+      if (out.indexOf(url) < 0) {
+        out.push(url);
+      }
+    });
+    return out;
+  }
+
+  // Все картинки линии. Повторы отсеет `once`: стойка уже приехала
+  function allUrls(line) {
+    var out = [];
+    CRITICAL_SETS.concat(LATE_SETS).forEach(function (name) {
       sheetUrls(line, name).forEach(function (url) {
-        jobs.push(
-          once(url, function () {
-            return loadImage(url);
-          }),
-        );
+        if (out.indexOf(url) < 0) {
+          out.push(url);
+        }
       });
     });
-    return Promise.all(jobs);
+    return out;
+  }
+
+  function loadUrls(urls) {
+    return Promise.all(
+      urls.map(function (url) {
+        return once(url, function () {
+          return loadImage(url);
+        });
+      }),
+    );
+  }
+
+  // Какой ряд отвечает за эту зону или состояние. Снаружи это `row`,
+  // внутри нужен тот же ответ: стойку загрузчик ищет сам
+  function rowIndex(line, name, what) {
+    var book = manifests[line];
+    if (!book) {
+      return -1;
+    }
+    var rows = book.rowMap[name] || [];
+    var found = rows.indexOf(what);
+    if (found < 0 && book.rowAlias && book.rowAlias[what]) {
+      found = rows.indexOf(book.rowAlias[what]);
+    }
+    return found;
   }
 
   return {
@@ -202,30 +271,34 @@ function fightAssets(options) {
         }),
       ];
       for (var i = 0; i < wanted.length; i += 1) {
-        jobs.push(loadSets(wanted[i], CRITICAL_SETS));
+        jobs.push(loadUrls(criticalUrls(wanted[i])));
       }
       return Promise.all(jobs);
     },
 
-    // Остальное догоняет уже при открытой сцене
+    // Остальное догоняет уже при открытой сцене. Одна не приехавшая
+    // полоса не имеет права уронить бой: её ряд покажется стойкой, а
+    // прочие приедут — поэтому ждём все и жалуемся один раз
     finish: function () {
       var jobs = [];
       for (var i = 0; i < wanted.length; i += 1) {
-        jobs.push(loadSets(wanted[i], LATE_SETS));
+        jobs.push(loadUrls(allUrls(wanted[i])));
       }
       return Promise.all(jobs);
     },
 
-    // Доля готовности для прелоадера: фон плюс критические наборы обоих
+    // Доля готовности для прелоадера: фон плюс критический путь обоих
     progress: function () {
-      var need = 1 + wanted.length * CRITICAL_SETS.length;
+      var need = 1;
       var have = scene && atlases[sceneUrl()] ? 1 : 0;
       for (var i = 0; i < wanted.length; i += 1) {
         if (!manifests[wanted[i]]) {
           continue;
         }
-        for (var j = 0; j < CRITICAL_SETS.length; j += 1) {
-          if (atlases[atlasUrl(wanted[i], CRITICAL_SETS[j])]) {
+        var urls = criticalUrls(wanted[i]);
+        need += urls.length;
+        for (var j = 0; j < urls.length; j += 1) {
+          if (atlases[urls[j]]) {
             have += 1;
           }
         }
@@ -266,16 +339,7 @@ function fightAssets(options) {
     // таблица однажды разошлась бы с первой, и удар в пояс
     // показывался бы ударом в голову
     row: function (line, name, what) {
-      var book = manifests[line];
-      if (!book) {
-        return -1;
-      }
-      var rows = book.rowMap[name] || [];
-      var found = rows.indexOf(what);
-      if (found < 0 && book.rowAlias && book.rowAlias[what]) {
-        found = rows.indexOf(book.rowAlias[what]);
-      }
-      return found;
+      return rowIndex(line, name, what);
     },
 
     // Куда смотрит фигура на картинках этой линии. Кулачные нарисованы
