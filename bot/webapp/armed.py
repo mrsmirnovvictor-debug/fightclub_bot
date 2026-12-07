@@ -1,0 +1,154 @@
+"""Макет вооружённой дуэли: что страница знает о полосах и кадрах.
+
+Страница сама ничего не придумывает: снаряжения, ряды, адреса полос и
+разбивка на кадры приходят отсюда, а отсюда — из правил
+(`bot.game.armed`). Иначе таблица зон и рук оказалась бы в двух местах
+и однажды разошлась бы: удар в пояс показывался бы ударом в голову, и
+понять это по экрану было бы нельзя.
+
+**Кадры размечены сеткой, пока нет манифеста.** Полоса — это шесть поз
+слева направо в одной картинке 2172×724; ровная нарезка по 362 точки
+режет оружие на широких замахах и на падении. Точную разметку по
+силуэтам даёт манифест (`static/fight/<снаряжение>/armed.json`), и как
+только он появляется рядом с полосами, страница берёт кадры из него.
+До тех пор она честно говорит, что показывает сетку, — молчащий макет
+выглядел бы готовым.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from bot.game.armed import (
+    ARMED_KITS,
+    FRAMES_PER_STRIP,
+    GROUPS,
+    MOVE_ROWS,
+    SETS,
+    ZONE_GROUP,
+    ArmedKit,
+    missing_strips,
+    rows_of,
+    strip_key,
+    strip_url,
+)
+
+# Размер полосы, как её рисует художник: шесть поз в ряд
+STRIP_WIDTH = 2172
+STRIP_HEIGHT = 724
+CELL_WIDTH = STRIP_WIDTH // FRAMES_PER_STRIP
+
+# Сколько держать кадр, по наборам. Числа — те же, что у кулачной
+# сцены (`timingMs` её манифестов), разделённые на шесть кадров: сцена
+# одна, и вооружённый замах не может идти вдвое дольше кулачного
+HOLD_MS: dict[str, int] = {
+    "move": 170,  # стойка качается медленно
+    "attack": 63,  # 380 мс на замах
+    "block": 63,
+    "hit": 90,  # 540 мс на реакцию
+    "dodge": 100,  # 600 мс на уход
+}
+
+# Как играется ряд. Стойка и шаг ходят туда-обратно: иначе боец
+# дёргался бы в начало на каждом круге. Падение доигрывается и
+# замирает — поднимать мёртвого сцена не имеет права
+LOOPS: dict[str, str] = {
+    "idle": "pingpong",
+    "step": "pingpong",
+    "ko": "hold",
+}
+
+
+def _frames(kit: ArmedKit, name: str, row: str, book: dict) -> list[dict[str, Any]]:
+    """Кадры ряда: из манифеста, если он есть, иначе ровной сеткой."""
+    exact = (book.get("sets", {}).get(name, {}).get("rows", {}).get(row) or {})
+    if exact.get("frames"):
+        return list(exact["frames"])
+    hold = HOLD_MS.get(name, 100)
+    return [
+        {
+            "rect": {
+                "x": step * CELL_WIDTH,
+                "y": 0,
+                "w": CELL_WIDTH,
+                "h": STRIP_HEIGHT,
+            },
+            "ms": hold,
+        }
+        for step in range(FRAMES_PER_STRIP)
+    ]
+
+
+def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
+    """Снаряжение для страницы: ряды, адреса полос и кадры."""
+    book = book or {}
+    sets: dict[str, Any] = {name: {"rows": {}} for name in SETS}
+    for name, row in rows_of(kit):
+        url = strip_url(kit, name, row)
+        sets[name]["rows"][row] = {
+            "url": url,
+            "file": kit.strips.get(strip_key(name, row), ""),
+            "frames": _frames(kit, name, row, book),
+        }
+    return {
+        "code": kit.code,
+        "title": kit.title,
+        "note": kit.note,
+        "hands": list(kit.hands),
+        "folder": kit.folder,
+        # Чего ещё не прислали. Пусто — комплект полон
+        "missing": list(missing_strips(kit)),
+        # Размечены ли кадры по силуэтам или пока ровной сеткой
+        "exact": bool(book.get("sets")),
+        "sets": sets,
+    }
+
+
+def read_book(static: Path, kit: ArmedKit) -> dict:
+    """Манифест снаряжения, если он уже лежит рядом со статикой."""
+    path = static / "fight" / kit.code / "armed.json"
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # pragma: no cover - битый манифест
+        return {}
+
+
+def build_armed(static: Path) -> dict[str, Any]:
+    """Всё, что нужно макету: снаряжения, зоны, руки и раскадровка."""
+    kits = [
+        kit_payload(one, read_book(static, one))
+        for one in ARMED_KITS
+        # Снаряжение без единой полосы на экран не выносим: выбрать его
+        # значило бы смотреть на пустую сцену и гадать, что сломалось
+        if one.folder
+    ]
+    return {
+        "kits": kits,
+        "sets": list(SETS),
+        "groups": list(GROUPS),
+        "move_rows": list(MOVE_ROWS),
+        "zones": ZONE_GROUP,
+        "loops": LOOPS,
+        "strip": {
+            "width": STRIP_WIDTH,
+            "height": STRIP_HEIGHT,
+            "cell": CELL_WIDTH,
+            "frames": FRAMES_PER_STRIP,
+        },
+    }
+
+
+__all__ = [
+    "CELL_WIDTH",
+    "HOLD_MS",
+    "LOOPS",
+    "STRIP_HEIGHT",
+    "STRIP_WIDTH",
+    "build_armed",
+    "kit_payload",
+    "read_book",
+]

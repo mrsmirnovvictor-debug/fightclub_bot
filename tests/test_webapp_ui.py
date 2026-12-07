@@ -24809,3 +24809,92 @@ async def test_the_ring_buttons_wear_the_club_colours(server):
         cancel = page.get_by_role("button", name="Отозвать")
         assert "secondary" in (await cancel.get_attribute("class"))
         await browser.close()
+
+
+# ---------- макет вооружённой дуэли ----------
+
+
+async def open_armed(pw, server):
+    """Открыть макет обычным браузером: Телеграм ему не нужен."""
+    browser = await pw.chromium.launch(
+        executable_path=CHROMIUM, args=["--no-proxy-server"]
+    )
+    page = await browser.new_page(viewport={"width": 900, "height": 1200})
+    # До бакета из проверки не дотянуться, а макет обязан стоять и без
+    # картинок: кадры он берёт из выдачи, а не из пикселей
+    await page.route("**/*.png", lambda route: route.abort())
+    await page.goto(str(server.make_url("/armed")), wait_until="domcontentloaded")
+    await page.wait_for_function("() => window.ARMED !== null")
+    return browser, page
+
+
+async def test_the_armed_mockup_plays_the_warriors_kits(server):
+    """Макет: три снаряжения, ручные события и покадровый показ.
+
+    Страница живёт отдельно от мини-аппа и открывается в браузере.
+    Исход боя здесь никто не считает: это макет анимаций, и события
+    задаёт человек.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_armed(pw, server)
+
+        kits = await page.locator("#left-kit option").all_inner_texts()
+        assert kits == ["Топор и второй топор", "Двуручная секира", "Топор и щит"]
+        # Слева и справа снаряжения свои: сравнить два разом — главное,
+        # ради чего макет и собирали
+        assert await page.locator("#right-kit").input_value() == "warrior-axe-two"
+
+        # Стойка играется сама и ходит туда-обратно
+        said = await page.locator("#armed-state").inner_text()
+        assert "move · idle" in said and "разметка ровной сеткой" in said
+        assert "idle-strip-v2.png" in said, said
+        await browser.close()
+
+
+async def test_the_armed_mockup_steps_frame_by_frame_and_picks_the_hand(server):
+    """Пауза, кадр вперёд и назад, и выбор руки у парного хвата.
+
+    Шесть атак двумя топорами — это три зоны на две руки, и выбирать
+    между ними обязан тот, кто смотрит: сам по себе удар левой от удара
+    правой на экране не отличить.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_armed(pw, server)
+
+        await page.select_option("#what", "attack")
+        await page.select_option("#zone", "legs")
+        await page.select_option("#hand", "left")
+        said = await page.locator("#armed-state").inner_text()
+        assert "attack · left.legs" in said, said
+        assert "attack-left-legs-strip-v2.png" in said, said
+
+        # Покадровый просмотр: пауза, и дальше шагами по одному кадру
+        await page.locator("#play").click()
+        assert await page.locator("#play").inner_text() == "⏸ Пауза"
+        assert await page.evaluate("() => scene.playing") is False
+        await page.evaluate("() => { scene.step = 0; }")
+
+        # Подпись перерисовывает кадровый круг, а не само нажатие:
+        # ждём её, а не читаем прежнюю
+        async def frame_says(words):
+            await page.wait_for_function(
+                "word => document.getElementById('armed-state')"
+                ".textContent.includes(word)",
+                arg=words,
+                timeout=2000,
+            )
+
+        await page.locator("#next").click()
+        await frame_says("кадр 2 из 6")
+        await page.locator("#back").click()
+        await page.locator("#back").click()
+        # Назад с первого кадра — на последний: раскадровку смотрят по
+        # кругу, а не упираются в край
+        await frame_says("кадр 6 из 6")
+
+        # У двуручной секиры руки одной: выбирать нечего, и поле гаснет
+        await page.select_option("#left-kit", "warrior-axe-two")
+        assert "off" in (await page.locator("#hand-field").get_attribute("class"))
+        said = await page.locator("#armed-state").inner_text()
+        assert "right." in said, said
+        await browser.close()

@@ -23,9 +23,41 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from bot.game.mastery import HoldType, WeaponFamily
+
+
+# ---------- что рисует художник ----------
+#
+# **Зон на сцене три, а в бою пять.** Голова и корпус показываются
+# одним замахом, живот и пояс — другим, ноги — третьим: рука идёт по
+# одной дуге, и разводить её на пять значило бы рисовать вдвое больше
+# ради разницы, которой на глаз нет. Бой при этом остаётся
+# пятизонным — сцена показывает группу, а не зону.
+GROUPS: tuple[str, ...] = ("head-chest", "belly-belt", "legs")
+
+# Какая зона боя какой группой показывается. Пишется один раз здесь:
+# вторая такая таблица на стороне страницы однажды разошлась бы с
+# первой, и удар в пояс показывался бы ударом в голову
+ZONE_GROUP: dict[str, str] = {
+    "head": "head-chest",
+    "chest": "head-chest",
+    "belly": "belly-belt",
+    "belt": "belly-belt",
+    "legs": "legs",
+}
+
+# Наборы кадров. Те же пять, что у кулачной сцены, и по той же причине:
+# сцена одна, и второго набора правил у неё нет
+SETS: tuple[str, ...] = ("move", "attack", "block", "hit", "dodge")
+
+# Ряды набора `move`: стойка, шаг и падение. Стойка качается на месте,
+# шаг играется туда и обратно, падение доигрывается и замирает
+MOVE_ROWS: tuple[str, ...] = ("idle", "step", "ko")
+
+# Сколько кадров в полосе. Шесть слева направо — так их и рисуют
+FRAMES_PER_STRIP = 6
 
 
 @dataclass(frozen=True)
@@ -40,6 +72,17 @@ class ArmedKit:
     # не бывает: список снаряжений — это они и есть
     hold: HoldType | None
     note: str
+    # Папка в бакете, куда художник выложил полосы. Пусто — полос ещё
+    # нет: одноручный топор рисуют последним
+    folder: str = ""
+    # Чем бьёт. Две руки у парного хвата: удар правой и удар левой
+    # нарисованы отдельно, и выбирать между ними должен тот, кто
+    # показывает бой, а не тот, кто его считает
+    hands: tuple[str, ...] = ("right",)
+    # Имена полос: ряд набора → файл. Версии у рядов разные, и выбирал
+    # их владелец по тому, что лучше вышло, — поэтому имена написаны
+    # руками, а не собраны по шаблону
+    strips: dict[str, str] = field(default_factory=dict)
 
     @property
     def line(self) -> str:
@@ -75,6 +118,28 @@ WARRIOR_KITS: tuple[ArmedKit, ...] = (
         WeaponFamily.CHOPPING,
         HoldType.OFFHAND,
         "Второй удар идёт второй рукой, и он слабее первого.",
+        folder="warrior/dual_axes",
+        hands=("right", "left"),
+        strips={
+            "idle": "idle-strip-v2.png",
+            "step": "step-strip-v2.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-right-head-chest-strip-v2.png",
+            "attack.right.belly-belt": "attack-right-belly-belt-strip-v2.png",
+            "attack.right.legs": "attack-right-legs-strip-v3.png",
+            "attack.left.head-chest": "attack-left-head-chest-strip-v3.png",
+            "attack.left.belly-belt": "attack-left-belly-belt-strip-v2.png",
+            "attack.left.legs": "attack-left-legs-strip-v2.png",
+        },
     ),
     ArmedKit(
         "warrior-axe-two",
@@ -82,6 +147,24 @@ WARRIOR_KITS: tuple[ArmedKit, ...] = (
         WeaponFamily.CHOPPING,
         HoldType.TWO_HANDED,
         "Замах шире, а второй руки для щита или ножа нет вовсе.",
+        folder="warrior/two_handed_axe",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
     ),
     ArmedKit(
         "warrior-axe-shield",
@@ -89,6 +172,24 @@ WARRIOR_KITS: tuple[ArmedKit, ...] = (
         WeaponFamily.CHOPPING,
         HoldType.SHIELD,
         "Закрывается щитом: защита у него своя, а не предплечьями.",
+        folder="warrior/axe_and_shield",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
     ),
 )
 
@@ -97,6 +198,45 @@ ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS
 # Все вооружённые линии разом. По этому списку их и проверяют: папка,
 # кадры, ряды — у каждой, как у безоружных
 ALL_ARMED_LINES: tuple[str, ...] = tuple(one.line for one in ARMED_KITS)
+
+
+def rows_of(kit: ArmedKit) -> tuple[tuple[str, str], ...]:
+    """Все ряды снаряжения: (набор, ряд), по порядку.
+
+    Считается, а не выписывается: ряды — это наборы, умноженные на
+    зоны и руки, и выписанный список однажды разошёлся бы с тем, что
+    просит сцена. По нему же сверяют присланное художником.
+    """
+    out: list[tuple[str, str]] = [("move", one) for one in MOVE_ROWS]
+    for hand in kit.hands:
+        out.extend(("attack", f"{hand}.{group}") for group in GROUPS)
+    for what in ("block", "hit", "dodge"):
+        out.extend((what, group) for group in GROUPS)
+    return tuple(out)
+
+
+def strip_key(name: str, row: str) -> str:
+    """Ключ полосы в таблице снаряжения: ряд движения — просто имя."""
+    return row if name == "move" else f"{name}.{row}"
+
+
+def strip_url(kit: ArmedKit, name: str, row: str) -> str:
+    """Адрес полосы в бакете. Пусто — такой полосы снаряжению не рисовали."""
+    from bot.game.art import armed_base
+
+    file = kit.strips.get(strip_key(name, row), "")
+    if not file or not kit.folder:
+        return ""
+    return f"{armed_base()}{kit.folder}/{file}"
+
+
+def missing_strips(kit: ArmedKit) -> tuple[str, ...]:
+    """Чего художник ещё не прислал. Пусто — комплект полон."""
+    return tuple(
+        strip_key(name, row)
+        for name, row in rows_of(kit)
+        if strip_key(name, row) not in kit.strips
+    )
 
 
 def armed_kit(code: str) -> ArmedKit | None:
@@ -116,7 +256,16 @@ __all__ = [
     "ALL_ARMED_LINES",
     "ARMED_KITS",
     "ArmedKit",
+    "FRAMES_PER_STRIP",
+    "GROUPS",
+    "MOVE_ROWS",
+    "SETS",
     "WARRIOR_KITS",
+    "ZONE_GROUP",
     "armed_kit",
     "is_armed_line",
+    "missing_strips",
+    "rows_of",
+    "strip_key",
+    "strip_url",
 ]

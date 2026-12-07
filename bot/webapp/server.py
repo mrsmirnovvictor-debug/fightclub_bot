@@ -460,6 +460,28 @@ async def api_arsenal(request: web.Request) -> web.Response:
     return web.json_response(arsenal_payload(), headers=NO_STORE)
 
 
+async def armed_page(request: web.Request) -> web.Response:
+    """Макет вооружённой дуэли. Открывается обычным браузером.
+
+    Телеграма ему не нужно: внутри только картинки из бакета и
+    раскадровка — ни бойца, ни денег, ни чужих дел. Кеша тоже нет:
+    полосы перерисовывают по одной, и страница обязана показывать тот
+    выкат, который сейчас, а не тот, что лежал утром.
+    """
+    return web.Response(
+        text=(STATIC_DIR / "armed.html").read_text(encoding="utf-8"),
+        content_type="text/html",
+        headers=NO_STORE,
+    )
+
+
+async def api_armed(request: web.Request) -> web.Response:
+    """Снаряжения, ряды и раскадровка макета — одной выдачей."""
+    from bot.webapp.armed import build_armed
+
+    return web.json_response(build_armed(STATIC_DIR), headers=NO_STORE)
+
+
 async def steps_page(request: web.Request) -> web.Response:
     """Лестница ступеней. Та же дверь, что у сверочного листа.
 
@@ -4834,6 +4856,10 @@ def create_app(
             # ступеням, с пустыми ступенями и дырами по видам урона
             web.get("/steps", steps_page),
             web.get("/api/steps", api_steps),
+            # Макет вооружённой дуэли: снаряжения воина, ручные события,
+            # покадровый показ. Полосы берутся прямо из бакета
+            web.get("/armed", armed_page),
+            web.get("/api/armed", api_armed),
             web.get("/api/card", api_card),
             web.get("/api/map", api_map),
             web.post("/api/travel", api_travel),

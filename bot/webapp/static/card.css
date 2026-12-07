@@ -6762,6 +6762,34 @@ body.bench {
   padding-left: 0;
 }
 
+/* Макет вооружённой дуэли: кнопки показа и список полос снаряжения */
+.bench-keys { align-items: flex-end; }
+.bench-keys .btn { margin: 0; flex: 0 0 auto; }
+
+/* Поле, которое сейчас ни при чём: рука у одноручного, зона у стойки.
+   Прячем, а не убираем — ряд кнопок не должен прыгать под рукой */
+.bench-field.off,
+.bench-form select.off { opacity: 0.4; }
+
+.bench-strips {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Ссылка на саму полосу: по ней открывают картинку и смотрят, та ли
+   версия приехала. Художник присылает их по одной, и перепутать
+   версию легче всего именно здесь */
+.bench-strip {
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.bench-strip:hover { color: var(--accent); }
+
 /* Готовые размены: тестировщик жмёт название и смотрит, похоже ли */
 .bench-ready-wrap {
   margin-bottom: 14px;

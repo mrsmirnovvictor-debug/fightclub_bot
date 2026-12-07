@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Макет вооружённой дуэли</title>
+  <link rel="stylesheet" href="static/card.css">
+</head>
+<!-- Страница открывается обычным браузером: Телеграм ей не нужен, и
+     подпись запроса тоже — внутри только картинки и раскадровка -->
+<body class="bench">
+  <main class="bench-wrap">
+    <h1 class="bench-title">Макет вооружённой дуэли</h1>
+    <p class="bench-note" id="armed-note">
+      Два бойца на арене. Снаряжение, движение и зона задаются руками:
+      исход боя здесь никто не считает — это макет анимаций, а не бой.
+      Когда сцену подключат к игре, исход останется за сервером.
+    </p>
+
+    <div class="fight-scene bench-scene">
+      <canvas class="fight-canvas" id="armed-canvas"></canvas>
+    </div>
+
+    <section class="bench-form" id="armed-controls">
+      <div class="bench-row">
+        <label class="bench-field">
+          <span>Слева</span>
+          <select id="left-kit"></select>
+        </label>
+        <label class="bench-field">
+          <span>Справа</span>
+          <select id="right-kit"></select>
+        </label>
+      </div>
+      <div class="bench-row">
+        <label class="bench-field">
+          <span>Кто показывает</span>
+          <select id="who">
+            <option value="left">Слева</option>
+            <option value="right">Справа</option>
+          </select>
+        </label>
+        <label class="bench-field">
+          <span>Движение</span>
+          <select id="what"></select>
+        </label>
+        <label class="bench-field">
+          <span>Зона</span>
+          <select id="zone"></select>
+        </label>
+        <label class="bench-field" id="hand-field">
+          <span>Рука</span>
+          <select id="hand"></select>
+        </label>
+      </div>
+      <div class="bench-row bench-keys">
+        <button type="button" class="btn" id="play">▶ Играть</button>
+        <button type="button" class="btn secondary" id="back">◀ Кадр</button>
+        <button type="button" class="btn secondary" id="next">Кадр ▶</button>
+        <label class="bench-field">
+          <span>Скорость</span>
+          <select id="speed">
+            <option value="0.25">×0,25</option>
+            <option value="0.5">×0,5</option>
+            <option value="1" selected>×1</option>
+            <option value="2">×2</option>
+          </select>
+        </label>
+      </div>
+      <p class="bench-line" id="armed-state"></p>
+    </section>
+
+    <section class="bench-ready-wrap">
+      <h2 class="bench-sub">Полосы этого снаряжения</h2>
+      <div id="armed-strips" class="bench-strips"></div>
+    </section>
+  </main>
+
+  <script src="static/armed.js"></script>
+</body>
+</html>
