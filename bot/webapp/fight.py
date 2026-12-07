@@ -15,6 +15,7 @@ from typing import Any
 
 from bot.duel_service import Challenge, DuelService, DuelSession
 from bot.game import art
+from bot.game.armed import armed_line_of
 from bot.game.clock import club_date
 from bot.game.classes import (
     ALL_ZONES,
@@ -126,6 +127,13 @@ def art_line_of(fighter: Fighter) -> str:
     """
     if fighter.user_id == TRAINER_ID:
         return TRAINER_ART
+    # С оружием в руках боец выходит вооружённой линией: какой именно —
+    # решают руки, а не вещь (`bot.game.armed`). Фигура у всех пока
+    # одна, воин: классовых вооружённых линий ещё не рисовали, и
+    # показывать голые руки тому, у кого в руках топор, честнее нельзя
+    armed = armed_line_of(fighter)
+    if armed:
+        return armed
     return art.art_line(fighter.fclass.code, female=fighter.female)
 
 

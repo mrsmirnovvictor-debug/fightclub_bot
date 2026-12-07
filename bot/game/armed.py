@@ -226,6 +226,22 @@ def rows_of(kit: ArmedKit) -> tuple[tuple[str, str], ...]:
     return tuple(out)
 
 
+def scene_row(row: str) -> str:
+    """Как ряд зовётся в манифесте, который читает сцена боя.
+
+    Стойка у сцены зовётся `stance_reference`, а удар основной рукой —
+    просто зоной: про руки сцена не знает, и для неё «удар в голову» —
+    это удар той рукой, которой бьют. Второй руке остаётся своё имя:
+    её показывает макет, а игре она достанется, когда до неё доедет
+    номер руки.
+    """
+    if row == "idle":
+        return "stance_reference"
+    if row.startswith("right."):
+        return row[len("right."):]
+    return row
+
+
 def strip_key(name: str, row: str) -> str:
     """Ключ полосы в таблице снаряжения: ряд движения — просто имя."""
     return row if name == "move" else f"{name}.{row}"
@@ -248,6 +264,60 @@ def missing_strips(kit: ArmedKit) -> tuple[str, ...]:
         for name, row in rows_of(kit)
         if strip_key(name, row) not in kit.strips
     )
+
+
+# ---------- кого показывать в бою ----------
+#
+# **Снаряжение сцены считается по рукам, а не по вещи.** Топоров в игре
+# десяток, и рисовать каждый отдельно никто не станет: сцена
+# показывает, **как** боец держит оружие, а чем именно — говорят числа
+# боя и подпись удара.
+#
+# **Пока фигура одна на всех — воин.** Классовых вооружённых линий ещё
+# не рисовали, и трикстер с ножом выйдет на сцену тем же воином.
+# Честнее так, чем показывать безоружного с голыми руками, когда в
+# руках у него топор.
+
+
+def kit_of_hands(
+    weapon: bool, shield: bool, second: bool, two_handed: bool
+) -> str:
+    """Какое снаряжение показывать по тому, что в руках.
+
+    Порядок проверок важен: двуручное занимает обе руки, и щита при
+    нём быть не может; щит важнее второго оружия, потому что вторая
+    рука у бойца одна.
+    """
+    if not weapon:
+        return ""
+    if two_handed:
+        return "warrior-axe-two"
+    if shield:
+        return "warrior-axe-shield"
+    if second:
+        return "warrior-axe-offhand"
+    return "warrior-axe"
+
+
+def armed_line_of(fighter) -> str:
+    """Вооружённая линия образов бойца. Пусто — показывать безоружным.
+
+    Пусто бывает по двум причинам, и обе честные: боец дерётся голыми
+    руками или держит одноручное без второй руки — такого снаряжения
+    ещё не рисовали. Выдумывать ему чужую фигуру нельзя: со щитом он
+    вышел бы со щитом, которого у него нет.
+    """
+    gear = getattr(fighter, "equipment", None)
+    if gear is None:
+        return ""
+    code = kit_of_hands(
+        weapon=bool(gear.weapon),
+        shield=bool(gear.has_shield),
+        second=bool(gear.second_weapon),
+        two_handed=bool(gear.two_handed),
+    )
+    kit = armed_kit(code)
+    return kit.line if kit is not None and kit.folder else ""
 
 
 def armed_kit(code: str) -> ArmedKit | None:
@@ -276,9 +346,12 @@ __all__ = [
     "WARRIOR_KITS",
     "ZONE_GROUP",
     "armed_kit",
+    "armed_line_of",
     "is_armed_line",
+    "kit_of_hands",
     "missing_strips",
     "rows_of",
+    "scene_row",
     "strip_key",
     "strip_url",
 ]

@@ -553,7 +553,7 @@ const scene = JSON.parse(
 // Загрузчик на стенде: настоящие манифесты, картинки — метки
 function shelf() {
   const books = {};
-  for (const line of ["warrior", "tank"]) {
+  for (const line of ["warrior", "tank", "warrior-axe-two"]) {
     books[line] = JSON.parse(
       fs.readFileSync(
         path.join(root, "bot", "webapp", "static", "fight", line, "manifest.json"),
@@ -564,7 +564,11 @@ function shelf() {
   return {
     backdrop: () => "фон",
     sheet: (line, name) => books[line].sets[name],
-    atlas: (line, name) => line + "/" + name,
+    // У вооружённых линий картинка своя на каждый ряд, поэтому атлас
+    // спрашивают вместе с рядом — подделка отвечает тем же
+    atlas: (line, name, row) => line + "/" + name + "/" + (row || 0),
+    // Куда смотрит фигура на картинках. Кулачные нарисованы вправо
+    facing: (line) => books[line].facing || "right",
     row: (line, name, what) => (books[line].rowMap[name] || []).indexOf(what),
     frame(line, name, row, number) {
       const frames = books[line].sets[name].frames;
@@ -596,6 +600,57 @@ check("правый боец зеркален, левый — нет", () => {
   same(fighters.length, 2, "оба бойца на месте");
   same(fighters[0].mirrored, false, "левый как есть");
   same(fighters[1].mirrored, true, "правый зеркален");
+});
+
+// Вооружённые линии нарисованы в другую сторону: фигура с топором
+// смотрит влево, кулачная вправо. Сцена разворачивает бойца к
+// сопернику, а не к стороне экрана, — иначе оружие оказывается не с
+// той стороны, и это видно с первого взгляда
+check("вооружённого разворачивают по его линии, а не по стороне", () => {
+  const it = fightStage({ timing: T });
+  it.cast(
+    { id: ME, name: "Тайлер", line: "warrior-axe-two", hp: 100, maxHp: 100 },
+    { id: FOE, name: "Марла", line: "tank", hp: 100, maxHp: 100 },
+  );
+  const queue = fightQueue().reset("бой-2");
+  queue.push(turn([strike()]));
+  it.feed(queue.drain());
+
+  const drawn = paint(it, 10);
+  const fighters = drawn.images.filter((one) => !one.background);
+  same(fighters.length, 2, "оба бойца на месте");
+  same(fighters[0].mirrored, true, "левый с топором развёрнут к сопернику");
+  same(fighters[1].mirrored, true, "правый кулачный зеркален, как и был");
+});
+
+// Сходятся бойцы навстречу друг другу всегда: связать подход с
+// зеркалом значило бы отправить вооружённого в замахе от соперника
+check("вооружённый идёт на соперника, а не от него", () => {
+  const it = fightStage({ timing: T });
+  it.cast(
+    { id: ME, name: "Тайлер", line: "warrior-axe-two", hp: 100, maxHp: 100 },
+    { id: FOE, name: "Марла", line: "tank", hp: 100, maxHp: 100 },
+  );
+  const queue = fightQueue().reset("бой-3");
+  queue.push(turn([strike()]));
+  it.feed(queue.drain());
+
+  // Когда именно он подаётся вперёд, решает раскадровка; нам важно
+  // лишь то, что подаётся он вправо — туда, где стоит соперник
+  const home = paint(it, 0).images.filter((one) => !one.background)[0].at.x;
+  let nearest = home;
+  let farthest = home;
+  for (let when = 0; when <= 1500; when += 25) {
+    const x = paint(it, when).images.filter((one) => !one.background)[0].at.x;
+    nearest = Math.max(nearest, x);
+    farthest = Math.min(farthest, x);
+  }
+  if (!(nearest > home)) {
+    throw new Error("левый с топором никуда не пошёл: стоял на " + home);
+  }
+  if (farthest < home) {
+    throw new Error("левый с топором ушёл от соперника на " + (home - farthest));
+  }
 });
 
 // Какой кадр раскадровка просит в этот момент. Берём у неё, а не

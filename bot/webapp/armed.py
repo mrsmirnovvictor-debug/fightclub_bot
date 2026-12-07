@@ -33,6 +33,7 @@ from bot.game.armed import (
     ArmedKit,
     missing_strips,
     rows_of,
+    scene_row,
     strip_key,
     strip_url,
 )
@@ -64,11 +65,24 @@ LOOPS: dict[str, str] = {
 
 
 def _frames(kit: ArmedKit, name: str, row: str, book: dict) -> list[dict[str, Any]]:
-    """Кадры ряда: из манифеста, если он есть, иначе ровной сеткой."""
-    exact = (book.get("sets", {}).get(name, {}).get("rows", {}).get(row) or {})
-    if exact.get("frames"):
-        return list(exact["frames"])
+    """Кадры ряда: из манифеста сцены, если он есть, иначе ровной сеткой.
+
+    Манифест у макета и у боя один и тот же файл: разойдись они —
+    макет показывал бы не то, что видит игрок, и смотреть на него было
+    бы незачем.
+    """
     hold = HOLD_MS.get(name, 100)
+    rows = (book.get("rowMap") or {}).get(name) or []
+    where = scene_row(row)
+    if where in rows:
+        number = rows.index(where)
+        measured = [
+            {"rect": one["rect"], "ms": hold}
+            for one in (book.get("sets", {}).get(name, {}).get("frames") or [])
+            if one.get("row") == number
+        ]
+        if measured:
+            return measured
     return [
         {
             "rect": {
@@ -103,15 +117,16 @@ def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
         "folder": kit.folder,
         # Чего ещё не прислали. Пусто — комплект полон
         "missing": list(missing_strips(kit)),
-        # Размечены ли кадры по силуэтам или пока ровной сеткой
-        "exact": bool(book.get("sets")),
+        # Размечены ли кадры по силуэтам или пока ровной сеткой. Это
+        # говорит сам манифест: сетка в нём помечена честно
+        "exact": bool(book.get("exact")),
         "sets": sets,
     }
 
 
 def read_book(static: Path, kit: ArmedKit) -> dict:
     """Манифест снаряжения, если он уже лежит рядом со статикой."""
-    path = static / "fight" / kit.code / "armed.json"
+    path = static / "fight" / kit.code / "manifest.json"
     if not path.exists():
         return {}
     try:

@@ -467,23 +467,31 @@ function drawStage(ctx, stage, assets, scene) {
     if (!who) {
       return;
     }
-    var set = assets.atlas(who.line, "move");
     var book = assets.sheet(who.line, "move");
     var pose = stage.look(side, book ? book.columns : 6);
-    set = assets.atlas(who.line, pose.set);
     book = assets.sheet(who.line, pose.set);
-    if (!set || !book) {
+    if (!book) {
       return;
     }
     var row = assets.row(who.line, pose.set, pose.row);
     var frame = assets.frame(who.line, pose.set, row, pose.frame);
-    if (!frame) {
+    // Картинку берём рядом: у вооружённых линий своя полоса на каждый
+    // ряд, у кулачных одна на набор — за это отвечает загрузчик
+    var set = assets.atlas(who.line, pose.set, row);
+    if (!set || !frame) {
       return;
     }
 
-    var mirror = side === "right";
+    // Боец смотрит на соперника. Кулачные фигуры нарисованы вправо, и
+    // отражать надо правого; вооружённые нарисованы влево, и отражать
+    // надо левого. Куда смотрит линия, знает её манифест
+    var mirror = (side === "right") !== (assets.facing(who.line) === "left");
     var home = anchors[side].x;
-    var x = home + (mirror ? -pose.shift : pose.shift);
+    // Куда идти и куда смотреть — разные вопросы. Сходятся бойцы
+    // навстречу друг другу всегда, а отражают того, кто на своих
+    // картинках отвёрнут: свяжи их одним знаком — и вооружённый боец
+    // пошёл бы в замахе от соперника
+    var x = home + (side === "right" ? -pose.shift : pose.shift);
 
     // Тень рисуем сами: в атласах её нет нарочно — она зависит от
     // позы, а не от кадра

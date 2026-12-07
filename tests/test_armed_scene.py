@@ -26,7 +26,13 @@ from bot.game.armed import (
     strip_key,
     strip_url,
 )
-from bot.webapp.armed import CELL_WIDTH, STRIP_WIDTH, build_armed, kit_payload
+from bot.webapp.armed import (
+    CELL_WIDTH,
+    STRIP_WIDTH,
+    build_armed,
+    kit_payload,
+    read_book,
+)
 from bot.webapp.server import STATIC_DIR
 
 
@@ -131,27 +137,50 @@ def test_without_a_manifest_the_frames_are_an_even_grid_and_say_so():
 
 
 def test_a_manifest_replaces_the_grid_with_measured_rectangles():
-    """Появился манифест — кадры берутся из него, и макет это говорит."""
+    """Размеченные кадры берутся из манифеста, и макет это говорит.
+
+    Манифест у макета и у боя один и тот же файл: разойдись они —
+    макет показывал бы не то, что видит игрок.
+    """
     kit = armed_kit("warrior-axe-two")
     book = {
+        "exact": True,
+        "rowMap": {"move": ["stance_reference", "step", "ko"]},
         "sets": {
             "move": {
-                "rows": {
-                    "ko": {
-                        "frames": [
-                            {"rect": {"x": 7, "y": 3, "w": 400, "h": 700}, "ms": 95}
-                        ]
-                    }
-                }
+                "frames": [
+                    {"row": 2, "frame": 0,
+                     "rect": {"x": 7, "y": 3, "w": 400, "h": 700}},
+                ]
             }
-        }
+        },
     }
     body = kit_payload(kit, book)
     assert body["exact"] is True
     assert body["sets"]["move"]["rows"]["ko"]["frames"][0]["rect"]["w"] == 400
     # Ряды, которых в манифесте нет, остаются сеткой: полосы правят по
-    # одной, и полмиллиона кадров разом никто не размечает
+    # одной, и три сотни кадров разом никто не размечает
     assert len(body["sets"]["attack"]["rows"]["right.legs"]["frames"]) == 6
+
+
+def test_the_mockup_and_the_fight_read_the_same_manifest():
+    """Макет берёт кадры из того же файла, что и бой.
+
+    Лежащий рядом со статикой манифест сцены — один на обоих: у
+    макета нет своей копии разметки, и сверять его с боем не нужно.
+    """
+    kit = armed_kit("warrior-axe-two")
+    book = read_book(STATIC_DIR, kit)
+    assert book.get("kit") == kit.code, "манифест сцены на месте"
+    body = kit_payload(kit, book)
+    # Удар основной рукой лежит в манифесте под именем зоны, а у макета
+    # под рукой: перевод один на игру, и он в правилах
+    mine = body["sets"]["attack"]["rows"]["right.head-chest"]["frames"]
+    theirs = [
+        one for one in book["sets"]["attack"]["frames"]
+        if one["row"] == book["rowMap"]["attack"].index("head-chest")
+    ]
+    assert [one["rect"] for one in mine] == [one["rect"] for one in theirs]
 
 
 def test_the_mockup_knows_the_sets_and_the_shape_of_a_strip():
@@ -190,3 +219,160 @@ def test_every_row_carries_its_own_name():
     body = kit_payload(kit)
     for name, row in rows_of(kit):
         assert body["sets"][name]["rows"][row]["name"] == row
+
+
+# ---------- вооружённый боец в настоящем бою ----------
+
+
+def in_hands(two_handed: bool = False, shield: bool = False, second: bool = False):
+    """Экипировка с оружием в руках: чем именно — неважно, важен хват."""
+    from bot.content.items import CATALOGUE
+    from bot.game.equipment import Equipment, OwnedItem, Slot
+
+    def pick(**what):
+        for one in CATALOGUE.values():
+            if all(getattr(one, key, None) == value for key, value in what.items()):
+                return one
+        raise AssertionError(f"в каталоге нет вещи {what}")
+
+    weapon = pick(is_weapon=True, two_handed=two_handed)
+    worn = {Slot.WEAPON: OwnedItem(item=weapon, slot=Slot.WEAPON)}
+    if shield:
+        worn[Slot.OFFHAND] = OwnedItem(
+            item=pick(is_shield=True), slot=Slot.OFFHAND
+        )
+    elif second:
+        worn[Slot.OFFHAND] = OwnedItem(
+            item=pick(is_weapon=True, two_handed=False), slot=Slot.OFFHAND
+        )
+    return Equipment(items=worn)
+
+
+@pytest.mark.parametrize(
+    "hands,want",
+    [
+        ((True, False, False, True), "warrior-axe-two"),
+        ((True, True, False, False), "warrior-axe-shield"),
+        ((True, False, True, False), "warrior-axe-offhand"),
+        ((True, False, False, False), "warrior-axe"),
+        ((False, False, False, False), ""),
+    ],
+)
+def test_the_scene_picks_the_kit_by_the_hands(hands, want):
+    """Снаряжение сцены считается по рукам, а не по вещи.
+
+    Топоров в игре десяток, и рисовать каждый отдельно никто не
+    станет: сцена показывает, **как** боец держит оружие, а чем
+    именно — говорят числа боя и подпись удара.
+    """
+    from bot.game.armed import kit_of_hands
+
+    weapon, shield, second, two_handed = hands
+    assert kit_of_hands(weapon, shield, second, two_handed) == want
+
+
+def test_an_armed_fighter_goes_to_the_scene_as_a_warrior():
+    """С топором боец выходит вооружённой линией, а не своим классом.
+
+    Фигура пока одна на всех — воин: классовых вооружённых линий ещё
+    не рисовали, и показывать голые руки тому, у кого в руках топор,
+    честнее нельзя.
+    """
+    from bot.game.classes import get_class
+    from bot.game.combat import Fighter
+    from bot.webapp.fight import art_line_of
+
+    one = get_class("rogue")
+    bare = Fighter(user_id=1, name="Трикстер", fclass=one, stats=one.base_stats)
+    assert art_line_of(bare) == "trickster", "без оружия — свой класс"
+
+    armed = Fighter(
+        user_id=2, name="Трикстер", fclass=one, stats=one.base_stats,
+        equipment=in_hands(two_handed=True),
+    )
+    assert art_line_of(armed) == "warrior-axe-two"
+
+
+def test_the_one_handed_fighter_waits_for_his_strips():
+    """Одноручный без второй руки остаётся безоружной фигурой.
+
+    Полос ему ещё не рисовали, и выдать ему чужие нельзя: со щитом он
+    вышел бы со щитом, которого у него нет.
+    """
+    from bot.game.classes import get_class
+    from bot.game.combat import Fighter
+    from bot.webapp.fight import art_line_of
+
+    one = get_class("tank")
+    armed = Fighter(
+        user_id=3, name="Танк", fclass=one, stats=one.base_stats,
+        equipment=in_hands(),
+    )
+    assert art_line_of(armed) == "tank"
+
+
+# ---------- манифесты, которые читает сцена ----------
+
+
+def manifest(code: str) -> dict:
+    import json
+
+    path = STATIC_DIR / "fight" / code / "manifest.json"
+    assert path.exists(), f"{code}: манифеста нет, сцена его не найдёт"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "code", ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand"]
+)
+def test_the_armed_manifest_holds_together(code):
+    """Манифест сходится сам с собой: ряды, адреса и кадры.
+
+    Читает его сцена, у которой нет ни глаз, ни догадки: ряд без
+    картинки — пустая клетка на экране, кадр без длительности —
+    замерший боец.
+    """
+    book = manifest(code)
+    kit = armed_kit(code)
+    assert book["facing"] in ("left", "right")
+    for name, one in book["sets"].items():
+        assert len(one["urls"]) == one["rows"] == len(book["rowMap"][name])
+        assert all(url.startswith("https://") for url in one["urls"]), name
+        assert len(one["frames"]) == one["rows"] * one["columns"]
+        for frame in one["frames"]:
+            assert 0 <= frame["row"] < one["rows"]
+            assert frame["rect"]["w"] > 0 and frame["rect"]["h"] > 0
+            assert frame["drawSize"]["h"] > 0
+            # Опора стоит на полу: нога у нижнего края кадра
+            assert frame["pivot"]["y"] == frame["drawSize"]["h"]
+    assert sum(one["rows"] for one in book["sets"].values()) == len(rows_of(kit))
+
+
+@pytest.mark.parametrize(
+    "code", ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand"]
+)
+def test_every_zone_of_the_fight_finds_its_row(code):
+    """Любая зона удара и любой ряд кулачной сцены находят свой.
+
+    Сцена просит ряд именами, которые знает она, а не художник: зоны
+    удара, «upper/body/legs» у уворота и «stance_reference» у стойки.
+    Не найдись перевод — боец замрёт в стойке посреди размена.
+    """
+    from bot.game.classes import ALL_ZONES
+
+    book = manifest(code)
+
+    def finds(name: str, what: str) -> bool:
+        rows = book["rowMap"][name]
+        return what in rows or book["rowAlias"].get(what) in rows
+
+    # Удар, блок и реакция просят ряд зоной удара
+    for zone in (one.value for one in ALL_ZONES):
+        for name in ("attack", "block", "hit"):
+            assert finds(name, zone), (code, name, zone)
+    # Уворот — своими тремя именами: зоны у него в движке нет вовсе
+    for what in ("upper", "body", "legs"):
+        assert finds("dodge", what), (code, what)
+    # Движение — стойкой, шагом и падением
+    for what in ("stance_reference", "step", "ko"):
+        assert finds("move", what), (code, what)

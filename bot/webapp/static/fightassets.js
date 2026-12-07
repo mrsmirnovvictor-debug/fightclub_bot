@@ -116,8 +116,17 @@ function fightAssets(options) {
     return waiting[url];
   }
 
-  function atlasUrl(line, name) {
+  // Картинка набора: у кулачных линий одна на весь набор, у
+  // вооружённых — своя на каждый ряд. Полосы с оружием рисуют и
+  // перевыпускают по одной, и склеивать их в общий атлас значило бы
+  // пересобирать его на каждую правку
+  function atlasUrl(line, name, row) {
     var set = manifests[line].sets[name];
+    if (set.urls) {
+      // Адрес ряда уже полный: он ведёт в свою папку бакета, и база
+      // сцены к нему не прибавляется
+      return signed(set.urls[row || 0], stamps[line]);
+    }
     // Путь в манифесте относительный нарочно: адрес бакета живёт в
     // `bot.game.art`, и база приходит оттуда. Отпечаток манифеста —
     // подпись к этому адресу: перерисовали бойца, сменился манифест,
@@ -125,15 +134,34 @@ function fightAssets(options) {
     return signed(base + set.url, stamps[line]);
   }
 
+  // Сколько картинок у набора: одна или по одной на ряд
+  function sheetUrls(line, name) {
+    var set = manifests[line].sets[name];
+    if (!set) {
+      return [];
+    }
+    if (!set.urls) {
+      return [atlasUrl(line, name)];
+    }
+    var out = [];
+    for (var i = 0; i < set.urls.length; i += 1) {
+      out.push(atlasUrl(line, name, i));
+    }
+    return out;
+  }
+
   function loadSets(line, names) {
-    return Promise.all(
-      names.map(function (name) {
-        var url = atlasUrl(line, name);
-        return once(url, function () {
-          return loadImage(url);
-        });
-      }),
-    );
+    var jobs = [];
+    names.forEach(function (name) {
+      sheetUrls(line, name).forEach(function (url) {
+        jobs.push(
+          once(url, function () {
+            return loadImage(url);
+          }),
+        );
+      });
+    });
+    return Promise.all(jobs);
   }
 
   return {
@@ -230,13 +258,31 @@ function fightAssets(options) {
       return null;
     },
 
-    // Какой ряд отвечает за эту зону или состояние
+    // Какой ряд отвечает за эту зону или состояние.
+    //
+    // У вооружённых линий рядов меньше, чем зон: голова с корпусом
+    // показываются одним замахом, живот с поясом другим. Перевод
+    // лежит в манифесте (`rowAlias`), а не в странице: вторая такая
+    // таблица однажды разошлась бы с первой, и удар в пояс
+    // показывался бы ударом в голову
     row: function (line, name, what) {
       var book = manifests[line];
       if (!book) {
         return -1;
       }
-      return (book.rowMap[name] || []).indexOf(what);
+      var rows = book.rowMap[name] || [];
+      var found = rows.indexOf(what);
+      if (found < 0 && book.rowAlias && book.rowAlias[what]) {
+        found = rows.indexOf(book.rowAlias[what]);
+      }
+      return found;
+    },
+
+    // Куда смотрит фигура на картинках этой линии. Кулачные нарисованы
+    // вправо, вооружённые влево — сцена разворачивает бойца к сопернику
+    facing: function (line) {
+      var book = manifests[line];
+      return (book && book.facing) || "right";
     },
 
     timing: function (line, name) {
@@ -244,8 +290,11 @@ function fightAssets(options) {
       return book && book.timingMs ? book.timingMs[name] : undefined;
     },
 
-    atlas: function (line, name) {
-      return manifests[line] ? atlases[atlasUrl(line, name)] : undefined;
+    atlas: function (line, name, row) {
+      if (!manifests[line] || !manifests[line].sets[name]) {
+        return undefined;
+      }
+      return atlases[atlasUrl(line, name, row)];
     },
 
     // Картинка фона. Лежит отдельно от наборов: она одна на бой и
