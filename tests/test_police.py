@@ -40,11 +40,12 @@ from bot.game.police import (
     term_head,
     term_hours,
 )
+from bot.game.city import CITY_VAULT, tithe
 from bot.game.work import week_of
 from bot.police_service import (
     PoliceError,
     bail_out,
-    collect,
+    collect as collect_money,
     file_report,
     has_warrant,
     jail,
@@ -472,13 +473,13 @@ async def test_the_victim_collects_from_the_station(db):
     await db.close_cases(1, 80, NOW)
     await db.add_to_service_vault("police", 400)
 
-    said = await collect(db, victim, now=NOW)
+    said = await collect_money(db, victim, now=NOW)
     assert "400" in said
     assert (await db.get_player(victim.user_id)).credits == 500
     assert await db.service_vault("police") == 0
 
     with pytest.raises(PoliceError, match="Забирать нечего"):
-        await collect(db, await db.get_player(victim.user_id), now=NOW)
+        await collect_money(db, await db.get_player(victim.user_id), now=NOW)
 
 
 async def test_the_money_waits_for_the_arrest(db):
@@ -487,7 +488,7 @@ async def test_the_money_waits_for_the_arrest(db):
     await db.save_player(victim)
     await a_case(db, victim.user_id, 1, loot=400, filed=True)
     with pytest.raises(PoliceError, match="Забирать нечего"):
-        await collect(db, victim, now=NOW)
+        await collect_money(db, victim, now=NOW)
 
 
 # ---------- норма и копилка ----------
@@ -510,6 +511,8 @@ async def test_the_week_is_settled_and_the_pot_is_shared(db):
     await db.add_service_arrest("police", past)
     await db.add_service_arrest("police", past)
     await db.add_to_service_vault("police", 1_000)
+    # Премию за норму платит казна города: без денег в ней премии нет
+    await db.add_to_service_vault(CITY_VAULT, QUOTA_BONUS)
 
     done = await settle_week(db, moment)
     assert done["arrests"] == 2 and done["attacks"] == 2
@@ -1449,7 +1452,7 @@ async def test_the_loot_comes_back_from_his_own_pocket(db):
     victim = await db.get_player(63)
     victim.location = VCPD
     await db.save_player(victim)
-    said = await collect(db, await db.get_player(63), NOW)
+    said = await collect_money(db, await db.get_player(63), NOW)
     assert "200" in said
 
 
@@ -1522,7 +1525,11 @@ async def test_bail_opens_the_cell_and_keeps_the_record(db):
     assert str(bail_price(1)) in said
     assert (await term_of(db, 67, NOW + 60))["left"] == 0
     assert (await db.get_player(67)).credits == 5_000 - bail_price(1)
-    assert await db.service_vault("police") == bail_price(1)
+    assert await db.service_vault("police") == bail_price(1) - tithe(
+        bail_price(1)
+    )
+    # Десятая часть залога — в казну города
+    assert await db.service_vault(CITY_VAULT) == tithe(bail_price(1))
     # Привод остался: следующая отсидка — вторая ступень
     await jail(db, 67, NOW + 120)
     assert (await term_of(db, 67, NOW + 120))["left"] == jail_seconds(2)
@@ -1553,3 +1560,309 @@ async def test_bail_needs_the_whole_price(db):
     with pytest.raises(PoliceError, match="наберётся"):
         await bail_out(db, await db.get_player(69), NOW)
     assert (await term_of(db, 69, NOW))["left"] == jail_seconds(1)
+
+
+# ---------- казна города ----------
+#
+# У города появился свой кошелёк. Наполняется он десятиной: с каждого
+# сбора, который город берёт с человека, десятая часть уходит в казну,
+# девять десятых остаются службе.
+
+
+async def test_the_city_takes_a_tenth_of_every_fee(db):
+    """Девять частей службе, десятая городу — с каждого сбора.
+
+    Служащие этого почти не замечают: копилка участка худеет на
+    десятую часть. А у города за неделю набегает на жалованье мэру и
+    на премию самому участку — то есть деньги возвращаются в город, а
+    не исчезают.
+    """
+    from bot.city_service import collect as city_collect, treasury
+
+    share = await city_collect(db, "police", 900)
+
+    assert share == 90
+    assert await db.service_vault("police") == 810
+    assert await treasury(db) == 90
+
+
+async def test_small_change_stays_with_the_service(db):
+    """Мелочь город не делит: десятой части в ней нет.
+
+    Округлять в свою пользу город не станет — он берёт десятую часть,
+    а не «хотя бы рубль».
+    """
+    from bot.city_service import collect as city_collect, treasury
+
+    assert await city_collect(db, "police", 5) == 0
+    assert await db.service_vault("police") == 5
+    assert await treasury(db) == 0
+
+
+async def test_the_victims_money_is_not_taxed(db):
+    """Награбленное — чужой кошелёк на хранении, а не доход города.
+
+    Участок держит его до прихода жертвы и отдаёт целиком. Взять с
+    него десятину значило бы обобрать ограбленного второй раз.
+    """
+    from bot.city_service import treasury
+
+    robber = make_player(70, "Тайлер", where=VCPD)
+    robber.credits = 1_000
+    await db.save_player(robber)
+    victim = make_player(71, "Марла", where=BAR)
+    await db.save_player(victim)
+    await a_case(db, victim.user_id, robber.user_id, loot=400, filed=True)
+
+    await surrender(db, await db.get_player(70), NOW)
+
+    assert await treasury(db) == 0, "с чужих денег город не берёт"
+    victim = await db.get_player(71)
+    victim.location = VCPD
+    await db.save_player(victim)
+    said = await collect_money(db, await db.get_player(71), NOW)
+    assert "400" in said, said
+
+
+async def test_the_city_pays_only_what_it_has(db):
+    """Город платит тем, что собрал, и в долг не живёт."""
+    from bot.city_service import collect as city_collect, spend, treasury
+
+    await city_collect(db, "police", 1_000)
+    assert await treasury(db) == 100
+
+    assert await spend(db, 60) == 60
+    assert await treasury(db) == 40
+    assert await spend(db, 500) == 40, "больше, чем есть, не отдаст"
+    assert await treasury(db) == 0
+
+
+# ---------- числа, которые назначает мэр ----------
+
+
+async def seat_the_mayor(db, user_id: int = 95) -> object:
+    """Живой мэр в кресле: кнопки города есть только у него."""
+    one = make_player(user_id, "Мэр", where=VCPD)
+    await db.save_player(one)
+    await db.seat_mayor(user_id, NOW, "")
+    return await db.get_player(user_id)
+
+
+async def test_the_mayor_moves_the_city_fees_inside_the_fork(db):
+    """Мэр двигает сборы вдвое в обе стороны — и не дальше.
+
+    Числа в правилах стоят не случайно: штраф за руль без прав
+    сопоставим с недельным жалованьем патрульного. Вилка в два конца
+    даёт городу при одном мэре ощущаться иначе, чем при другом, и не
+    даёт сломать экономику.
+    """
+    from bot.city_service import CityError, price, set_price
+    from bot.game.city import FINE_LICENCE, lever
+
+    mayor = await seat_the_mayor(db)
+    one = lever(FINE_LICENCE)
+    assert (one.low, one.high) == (450, 1800)
+
+    said = await set_price(db, mayor, FINE_LICENCE, 1_500, NOW)
+
+    assert "1500" in said.replace(" ", "")
+    assert await price(db, FINE_LICENCE) == 1_500
+    with pytest.raises(CityError, match="от 450 до 1800"):
+        await set_price(db, mayor, FINE_LICENCE, 50, NOW)
+
+
+async def test_only_the_mayor_names_the_numbers(db):
+    """Не мэр — не назначает, даже начальник полиции."""
+    from bot.city_service import CityError, set_price
+    from bot.game.city import FINE_LICENCE
+
+    await seat_the_mayor(db)
+    chief = await cop(db, 96, "Начальник")
+
+    with pytest.raises(CityError, match="назначает мэр"):
+        await set_price(db, chief, FINE_LICENCE, 1_000, NOW)
+
+
+async def test_the_number_holds_for_a_week(db):
+    """Решение мэра держится неделю: туда-сюда числа не крутят.
+
+    Иначе штраф поднимали бы перед чужим задержанием и опускали перед
+    своим, и городские правила значили бы ровно столько, сколько
+    длится чужая драка.
+    """
+    from bot.city_service import CityError, price, set_price
+    from bot.game.city import FINE_PLATE
+
+    mayor = await seat_the_mayor(db)
+    await set_price(db, mayor, FINE_PLATE, 3_600, NOW)
+
+    with pytest.raises(CityError, match="на этой неделе"):
+        await set_price(db, mayor, FINE_PLATE, 900, NOW + 3600)
+
+    # А через неделю — пожалуйста
+    later = NOW + 8 * 24 * 3600
+    await set_price(db, mayor, FINE_PLATE, 900, later)
+    assert await price(db, FINE_PLATE) == 900
+
+
+async def test_the_fine_on_the_street_follows_the_mayor(db):
+    """Назначенное число берут на улице, а не то, что в правилах.
+
+    Иначе решение мэра было бы надписью на экране администрации: число
+    обязано доехать до кармана нарушителя.
+    """
+    from bot.city_service import set_price
+    from bot.game.city import FINE_LICENCE
+    from bot.police_service import fine_driver
+    from tests.test_theft import HATCH, officer, with_car
+    from tests.test_theft import make_player as a_driver
+
+    mayor = await seat_the_mayor(db)
+    await set_price(db, mayor, FINE_LICENCE, 450, NOW)
+
+    driver = a_driver(97, "Лихач", where=BAR, credits=50_000)
+    await db.save_player(driver)
+    row = await with_car(db, await db.get_player(97))
+    purse = (await db.get_player(97)).credits
+    patrol = await officer(db, 98, where=BAR)
+
+    said = await fine_driver(db, patrol, int(row["id"]), NOW)
+
+    assert "450" in said
+    assert (await db.get_player(97)).credits == purse - 450
+
+
+async def test_the_bonus_comes_out_of_the_city_purse(db):
+    """Премию назначает мэр, а платит казна — и только тем, что в ней.
+
+    Город платит тем, что собрал, и в долг не живёт: пустая казна —
+    нет и премии, как бы её ни назначили.
+    """
+    from bot.city_service import treasury
+
+    await cop(db, 82, "Первый")
+    moment = now_ts()
+    past = week_of(moment) - 7 * 24 * 3600
+    _, _, clan = await family(db)
+    await db.add_clan_attack(clan.id, past)
+    await db.add_service_arrest("police", past)
+    # В казне меньше премии: заплатит сколько есть
+    await db.add_to_service_vault(CITY_VAULT, 2_000)
+
+    done = await settle_week(db, moment)
+
+    assert done["bonus"] == 2_000, done
+    assert await treasury(db) == 0, "казна отдала всё, что было"
+
+
+# ---------- бюджет, помилование и жалованье мэра ----------
+
+
+async def test_the_mayor_moves_money_once_a_week(db):
+    """Перевод между копилками — решение, а не бухгалтерия.
+
+    Копилку службы в понедельник делят между её служащими, а казну —
+    нет: перекладывая деньги, мэр говорит, кто в городе на этой неделе
+    заработал. Раз в неделю — чтобы не двигать их туда-сюда до самого
+    дележа.
+    """
+    from bot.city_service import CityError, move_money, treasury
+    from bot.game.city import CITY_VAULT as CITY
+
+    mayor = await seat_the_mayor(db)
+    await db.add_to_service_vault("police", 3_000)
+
+    said = await move_money(db, mayor, "police", CITY, 1_200, NOW)
+
+    assert "1200" in said.replace(" ", "")
+    assert await db.service_vault("police") == 1_800
+    assert await treasury(db) == 1_200
+    with pytest.raises(CityError, match="уже был"):
+        await move_money(db, mayor, "police", CITY, 100, NOW + 3600)
+    # Больше, чем в копилке, не переводят
+    later = NOW + 8 * 24 * 3600
+    with pytest.raises(CityError, match="только"):
+        await move_money(db, mayor, "police", CITY, 99_000, later)
+
+
+async def test_the_pardon_drops_the_warrant_and_opens_the_cell(db):
+    """Помилование снимает ордер и выпускает — но не чистит биографию.
+
+    Прощение мэра платит жертва: деньги по помилованному делу никто не
+    возвращает. Привод остаётся: следующий срок придёт ступенью выше.
+    """
+    from bot.city_service import pardon
+
+    mayor = await seat_the_mayor(db)
+    robber = make_player(99, "Тайлер", where=BAR)
+    await db.save_player(robber)
+    victim = make_player(100, "Марла", where=BAR)
+    await db.save_player(victim)
+    await a_case(db, 100, 99, loot=500, filed=True)
+    assert await has_warrant(db, 99, NOW)
+    await jail(db, 99, NOW)
+
+    said = await pardon(db, mayor, 99, NOW + 60)
+
+    assert "помилован" in said
+    assert not await has_warrant(db, 99, NOW + 60), "ордера больше нет"
+    assert (await term_of(db, 99, NOW + 60))["left"] == 0
+    # Жертве по помилованному делу ничего не вернули
+    rows = await db.cases_of_victim(100)
+    assert not any(one["arrested_at"] for one in rows)
+    # А привод остался: следующая отсидка — вторая ступень
+    await jail(db, 99, NOW + 120)
+    assert (await term_of(db, 99, NOW + 120))["left"] == jail_seconds(2)
+
+
+async def test_three_pardons_a_week_and_no_more(db):
+    """Три помилования в неделю: на своих хватает, на семью нет."""
+    from bot.city_service import PARDONS_PER_WEEK, CityError, pardon
+
+    mayor = await seat_the_mayor(db)
+    for number in range(101, 105):
+        one = make_player(number, f"Боец{number}", where=BAR)
+        await db.save_player(one)
+        await a_case(db, 100, number, loot=0, filed=True)
+
+    for number in range(101, 101 + PARDONS_PER_WEEK):
+        await pardon(db, mayor, number, NOW)
+
+    with pytest.raises(CityError, match="помилований больше нет"):
+        await pardon(db, mayor, 104, NOW)
+    # А на следующей неделе снова можно
+    await pardon(db, mayor, 104, NOW + 8 * 24 * 3600)
+
+
+async def test_the_court_sentence_is_not_pardoned(db):
+    """Приговор суда мэру не подчиняется: у суда своя власть."""
+    from bot.city_service import CityError, pardon
+
+    mayor = await seat_the_mayor(db)
+    convict = make_player(106, "Угонщик", where=PRISON)
+    await db.save_player(convict)
+    await db.put_in_jail(106, NOW + 3 * 3600, 1, since=NOW, reason=COURT_TERM)
+
+    with pytest.raises(CityError, match="суда"):
+        await pardon(db, mayor, 106, NOW)
+
+
+async def test_the_mayor_is_paid_from_the_city_purse(db):
+    """Жалованье мэра — из казны, раз в неделю, и только тем, что в ней."""
+    from bot.city_service import pay_the_mayor, treasury
+    from bot.game.city import CITY_VAULT as CITY
+    from bot.game.city import MAYOR_SALARY
+
+    mayor = await seat_the_mayor(db)
+    purse = mayor.credits
+    await db.add_to_service_vault(CITY, MAYOR_SALARY + 1_000)
+
+    paid = await pay_the_mayor(db, NOW)
+
+    assert paid == MAYOR_SALARY
+    assert (await db.get_player(mayor.user_id)).credits == purse + MAYOR_SALARY
+    assert await treasury(db) == 1_000
+    # Второй раз на той же неделе не платят
+    assert await pay_the_mayor(db, NOW + 3600) == 0
+    # А на следующей — платят тем, что осталось
+    assert await pay_the_mayor(db, NOW + 8 * 24 * 3600) == 1_000

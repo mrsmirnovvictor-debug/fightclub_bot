@@ -14777,11 +14777,288 @@ function renderElections(data) {
   const body = el("elections-body");
   body.textContent = "";
   body.appendChild(cycleBox(data));
+  if (data.city) body.appendChild(purseBox(data.city));
+  // Рычаги города видит только мэр: крутит их он. Казну и ленту
+  // решений видят все — власть, которой не видно, не власть
+  if (data.city && data.is_mayor) {
+    body.appendChild(leversBox(data.city));
+    body.appendChild(budgetBox(data.city));
+    body.appendChild(pardonsBox(data.city));
+  }
   if (data.can_nominate) body.appendChild(nominateBox(data));
   // Кресла начальников видит только мэр: назначает он, и список
   // кандидатов со всего города — его бумага, а не общая
   (data.seats || []).forEach((seat) => body.appendChild(seatBox(seat)));
   body.appendChild(candidatesBox(data));
+  if (data.city) body.appendChild(deedsBox(data.city));
+}
+
+// ---------- город: казна, числа, помилование ----------
+//
+// Мэр до сих пор распоряжался только креслами. Здесь его кошелёк и его
+// рычаги: пять городских чисел, перевод денег между копилками и
+// помилование. Каждое решение ложится в ленту внизу экрана — по ней
+// город и судит, кого выбирать в следующий раз.
+
+/** Казна города и копилки служб. Пустые копилки на экран не идут. */
+function purseBox(city) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "🏛 Казна города";
+  box.appendChild(head);
+
+  const rows = [
+    ["В казне", num(city.vault) + " 💰"],
+    ["Жалованье мэра", num(city.salary) + " 💰 в неделю"],
+  ];
+  (city.purses || []).forEach((one) => {
+    if (one.code === "city" || !one.vault) return;
+    rows.push(["Копилка «" + one.title + "»", num(one.vault) + " 💰"]);
+  });
+  box.appendChild(paperRows(rows));
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = "В казну идёт десятая часть со всех городских сборов. "
+    + "Копилки служб в понедельник делят между служащими, казну — нет.";
+  box.appendChild(note);
+  return box;
+}
+
+/** Пять чисел города: поле с вилкой и кнопка на каждое. */
+function leversBox(city) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "🎚 Числа города";
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = "Каждое число меняют не чаще раза в неделю: "
+    + "решение мэра должно держаться и быть видным всем.";
+  box.appendChild(note);
+
+  (city.levers || []).forEach((one) => {
+    const part = document.createElement("article");
+    part.className = "lever";
+    const name = document.createElement("h3");
+    name.className = "lever-name";
+    name.textContent = one.title;
+    part.appendChild(name);
+
+    const said = document.createElement("p");
+    said.className = "thing-note";
+    said.textContent = one.note + " Сейчас " + num(one.value) + " " + one.unit
+      + ", вилка " + num(one.low) + "–" + num(one.high) + " " + one.unit + ".";
+    part.appendChild(said);
+
+    const line = document.createElement("div");
+    line.className = "sell-line";
+    const field = document.createElement("input");
+    field.className = "sell-price";
+    field.type = "number";
+    field.min = String(one.low);
+    field.max = String(one.high);
+    field.step = one.unit === "%" ? "10" : "100";
+    field.value = String(one.value);
+    field.disabled = Boolean(one.locked);
+    const unit = document.createElement("span");
+    unit.className = "thing-note";
+    unit.textContent = one.unit;
+    line.append(field, unit);
+    line.appendChild(
+      button("Назначить", {
+        disabled: Boolean(one.locked),
+        hint: one.locked
+          ? "Это число уже меняли на этой неделе."
+          : "",
+        onClick: () => electionAction({
+          action: "fee",
+          code: one.code,
+          value: Number(field.value || one.value),
+        }),
+      })
+    );
+    part.appendChild(line);
+    box.appendChild(part);
+  });
+  return box;
+}
+
+/** Перевод между копилками: откуда, куда и сколько. Раз в неделю. */
+function budgetBox(city) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "💼 Городские деньги";
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = city.moves_left
+    ? "Перевод один в неделю: деньги служб делят в понедельник, и "
+      + "перекладывать их до самого дележа значило бы решать за людей."
+    : "Перевод на этой неделе уже был. Решение держится.";
+  box.appendChild(note);
+
+  const purses = (city.purses || []).slice();
+  const picker = (id, caption) => {
+    const list = document.createElement("select");
+    list.className = "field-input";
+    list.id = id;
+    purses.forEach((one) => {
+      const pick = document.createElement("option");
+      pick.value = one.code;
+      pick.textContent = one.title + " · " + num(one.vault) + " 💰";
+      list.appendChild(pick);
+    });
+    list.disabled = !city.moves_left;
+    const said = document.createElement("p");
+    said.className = "thing-note";
+    said.textContent = caption;
+    box.append(said, list);
+    return list;
+  };
+  const source = picker("city-money-from", "Откуда");
+  const target = picker("city-money-to", "Куда");
+  if (purses.length > 1) target.selectedIndex = 1;
+
+  const line = document.createElement("div");
+  line.className = "sell-line";
+  const amount = document.createElement("input");
+  amount.className = "sell-price";
+  amount.id = "city-money-sum";
+  amount.type = "number";
+  amount.min = "1";
+  amount.step = "100";
+  amount.placeholder = "сколько";
+  amount.disabled = !city.moves_left;
+  const unit = document.createElement("span");
+  unit.className = "thing-note";
+  unit.textContent = "💰";
+  line.append(amount, unit);
+  line.appendChild(
+    button("Перевести", {
+      disabled: !city.moves_left,
+      hint: city.moves_left ? "" : "Перевод на этой неделе уже был.",
+      onClick: () => electionAction({
+        action: "budget",
+        from: source.value,
+        to: target.value,
+        amount: Number(amount.value || 0),
+      }),
+    })
+  );
+  box.appendChild(line);
+  return box;
+}
+
+/** Помилование: кого ищут, кто сидит и сколько прощений осталось. */
+function pardonsBox(city) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "🕊 Помилование";
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = city.pardons_left
+    ? "Осталось на этой неделе: " + city.pardons_left + ". "
+      + "Снимает ордера и открывает камеру. Привод остаётся, "
+      + "и деньги по делу никто не возвращает."
+    : "Помилований на этой неделе больше нет.";
+  box.appendChild(note);
+
+  const people = city.pardon_list || [];
+  if (!people.length) {
+    const empty = document.createElement("p");
+    empty.className = "screen-note";
+    empty.textContent = "Миловать некого: никого не ищут и никто не сидит.";
+    box.appendChild(empty);
+    return box;
+  }
+  people.forEach((one) => {
+    const row = document.createElement("div");
+    row.className = "bracket-side";
+    const name = document.createElement("span");
+    name.className = "bracket-name";
+    const parts = [];
+    if (one.cases) {
+      parts.push(one.cases + " "
+        + plural(one.cases, "дело", "дела", "дел"));
+    }
+    if (one.left) parts.push("в камере " + longClock(one.left));
+    if (one.court) parts.push("приговор суда");
+    name.textContent = one.name
+      + (parts.length ? " · " + parts.join(" · ") : "");
+    row.appendChild(name);
+    const free = button("Помиловать", {
+      disabled: Boolean(one.court) || !city.pardons_left,
+      hint: one.court
+        ? "Это приговор суда: мэр его не отменяет."
+        : (city.pardons_left ? "" : "Помилований на этой неделе больше нет."),
+      onClick: () => electionAction({ action: "pardon", user: one.user_id }),
+    });
+    free.classList.add("btn-small");
+    row.appendChild(free);
+    box.appendChild(row);
+  });
+  return box;
+}
+
+/** Лента решений мэра: что он нарешал и когда. Видят все. */
+function deedsBox(city) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "📜 Решения мэра";
+  box.appendChild(head);
+
+  const deeds = city.deeds || [];
+  if (!deeds.length) {
+    const empty = document.createElement("p");
+    empty.className = "screen-note";
+    empty.textContent = "Пока ничего не решали.";
+    box.appendChild(empty);
+    return box;
+  }
+  const titles = {
+    rule: "Число города",
+    budget: "Перевод денег",
+    pardon: "Помилование",
+    salary: "Жалованье мэра",
+  };
+  deeds.forEach((one) => {
+    const row = document.createElement("article");
+    row.className = "deed-line";
+    const line = document.createElement("header");
+    line.className = "deed-head";
+    const what = document.createElement("span");
+    what.className = "deed-what";
+    what.textContent = titles[one.kind] || one.kind;
+    const when = document.createElement("span");
+    when.className = "deed-when";
+    when.textContent = longClock(one.ago) + " назад";
+    line.append(what, when);
+    row.appendChild(line);
+    const said = document.createElement("p");
+    said.className = "thing-note";
+    said.textContent = [
+      one.who || one.note,
+      one.amount ? num(one.amount) + " 💰" : "",
+    ].filter(Boolean).join(" · ");
+    row.appendChild(said);
+    box.appendChild(row);
+  });
+  return box;
 }
 
 /** Кресло начальника: кто сидит, кто подал и за сколько посадить.

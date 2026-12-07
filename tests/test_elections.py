@@ -23,6 +23,7 @@ from bot.database import Database
 from bot.election_service import ElectionError, nominate, settle, state, vote
 from bot.game.city import MAYOR_ID as CITY_MAYOR
 from bot.game.clock import MOSCOW
+from bot.game.health import now_ts
 from bot.game.elections import (
     COUNTING,
     EVE,
@@ -495,3 +496,205 @@ async def test_the_handler_nominates_and_votes(db, client):
     else:
         body = await answer.json()
         assert body["standing"] is True
+
+
+# ---------- город в руках мэра ----------
+#
+# Кресла мэр раздавал и раньше. Здесь проверяется вторая половина его
+# власти: городская казна, пять назначаемых чисел, перевод денег между
+# копилками и помилование — и то, что каждое решение видно всем.
+#
+# Час тут настоящий, как и в остальных проверках ручки: ордер живёт две
+# недели, отсидка кончается по часам, и подставлять выдуманный день
+# значило бы проверять не город, а календарь.
+
+
+async def seat(db, user_id: int = 7, nickname: str = "Мэр"):
+    """Живой мэр в кресле: кнопки города есть только у него.
+
+    Город сводит прошедшие выборы при первом взгляде и сажает в кресло
+    победителя. Поэтому мэра сажают тем же днём, которым город свёл
+    выборы, — иначе первый же взгляд на экран снимет его обратно.
+    """
+    from bot.election_service import settle
+
+    one = await citizen(db, user_id, nickname)
+    done = await settle(db)
+    await db.seat_mayor(user_id, now_ts(), str(done.get("day") or ""))
+    return one
+
+
+def kinds(city: dict) -> list[str]:
+    """Что лежит в ленте решений, свежее сверху."""
+    return [one["kind"] for one in city["deeds"]]
+
+
+async def test_the_city_shelf_rides_with_the_administration(db, client):
+    """Казна, числа и лента решений приезжают с экраном администрации.
+
+    Экран города не отдельная ручка: смотрят на него там же, где на
+    выборы, — в администрации. Поэтому полка города едет вместе с ней,
+    а не ещё одним запросом.
+    """
+    one = await seat(db)
+    body = await (await client.get(
+        "/api/elections", headers=headers(one.user_id)
+    )).json()
+
+    city = body["city"]
+    assert [row["code"] for row in city["levers"]] == [
+        "fine_licence", "fine_plate", "bail_rate",
+        "parking_rate", "quota_bonus",
+    ]
+    # У каждого числа на экране своя вилка: без неё поле не заполнить
+    for row in city["levers"]:
+        assert row["low"] <= row["value"] <= row["high"]
+        assert row["locked"] is False
+    # Казна в списке копилок первая: это кошелёк города, а не службы
+    assert city["purses"][0]["code"] == "city"
+    assert city["purses"][0]["title"] == "Казна города"
+    assert {"police", "court"} <= {row["code"] for row in city["purses"]}
+    assert city["pardons_left"] == 3 and city["moves_left"] == 1
+
+
+async def test_the_screen_shows_the_city_to_everyone(db, client):
+    """Казну и ленту решений видят все, кресла начальников — только мэр.
+
+    Власть, которой не видно, не власть, а привычка: по ленте решений
+    город судит, кого выбирать в следующий раз. А вот бумага с
+    кандидатами на кресла — работа мэра, и чужим она не нужна.
+    """
+    await seat(db)
+    other = await citizen(db, 8, "Боец")
+    body = await (await client.get(
+        "/api/elections", headers=headers(other.user_id)
+    )).json()
+    assert body["is_mayor"] is False
+    assert not body["seats"]
+    assert "city" in body and "deeds" in body["city"]
+
+
+async def test_the_handler_names_a_number_and_logs_it(db, client):
+    """Мэр назначает число через ручку, и решение ложится в ленту."""
+    one = await seat(db)
+    answer = await client.post(
+        "/api/elections",
+        json={"action": "fee", "code": "bail_rate", "value": 450},
+        headers=headers(one.user_id),
+    )
+    assert answer.status == 200
+    body = await answer.json()
+    assert "450" in body["said"]
+    rate = next(
+        row for row in body["city"]["levers"] if row["code"] == "bail_rate"
+    )
+    # Решение держится неделю: поле на экране закрыто сразу
+    assert rate["value"] == 450 and rate["locked"] is True
+    assert "rule" in kinds(body["city"])
+
+    # Вилка — отказ словами, а не молчанием
+    answer = await client.post(
+        "/api/elections",
+        json={"action": "fee", "code": "parking_rate", "value": 1_000},
+        headers=headers(one.user_id),
+    )
+    assert answer.status == 409
+    assert "от 50 до 200" in (await answer.json())["error"]
+
+
+async def test_the_handler_moves_city_money(db, client):
+    """Перевод между копилками идёт через ту же ручку."""
+    one = await seat(db)
+    await db.add_to_service_vault("police", 2_000)
+    answer = await client.post(
+        "/api/elections",
+        json={"action": "budget", "from": "police", "to": "city",
+              "amount": 800},
+        headers=headers(one.user_id),
+    )
+    assert answer.status == 200
+    body = await answer.json()
+    assert await db.service_vault("police") == 1_200
+    assert body["city"]["moves_left"] == 0
+    assert "budget" in kinds(body["city"])
+
+
+async def test_the_screen_names_who_can_be_pardoned(db, client):
+    """В списке на помилование те, кого ищут и кто сидит.
+
+    Приговор суда в списке тоже есть, но помечен: мэр увидит, что этого
+    человека вытащить нельзя, и не будет гадать, почему кнопка молчит.
+    Прятать такие дела значило бы врать о том, кто в камере.
+    """
+    from bot.game.police import COURT_TERM, POLICE_TERM
+
+    moment = now_ts()
+    one = await seat(db)
+    hunted = await citizen(db, 11, "Беглец")
+    sitting = await citizen(db, 12, "Сидящий")
+    doomed = await citizen(db, 13, "Осуждённый")
+    case = await db.open_case(1, hunted.user_id, BAR, 500, 1, moment)
+    await db.file_case(case, 1, moment)
+    await db.put_in_jail(sitting.user_id, moment + 7_200, 1,
+                         since=moment, reason=POLICE_TERM)
+    await db.put_in_jail(doomed.user_id, moment + 7_200, 1,
+                         since=moment, reason=COURT_TERM)
+
+    body = await (await client.get(
+        "/api/elections", headers=headers(one.user_id)
+    )).json()
+    rows = {row["user_id"]: row for row in body["city"]["pardon_list"]}
+    assert rows[hunted.user_id]["cases"] == 1
+    assert rows[hunted.user_id]["court"] is False
+    assert rows[sitting.user_id]["left"] > 0
+    assert rows[doomed.user_id]["court"] is True
+    # Сперва те, кто сидит: свобода сегодня нужнее снятого ордера
+    assert body["city"]["pardon_list"][0]["left"] > 0
+
+    answer = await client.post(
+        "/api/elections",
+        json={"action": "pardon", "user": doomed.user_id},
+        headers=headers(one.user_id),
+    )
+    assert answer.status == 409
+    assert "приговор суда" in (await answer.json())["error"]
+
+    answer = await client.post(
+        "/api/elections",
+        json={"action": "pardon", "user": hunted.user_id},
+        headers=headers(one.user_id),
+    )
+    assert answer.status == 200
+    body = await answer.json()
+    assert "Беглец помилован" in body["said"]
+    assert body["city"]["pardons_left"] == 2
+    assert hunted.user_id not in {
+        row["user_id"] for row in body["city"]["pardon_list"]
+    }
+
+
+async def test_the_mayor_is_paid_when_someone_looks_at_the_city(db, client):
+    """Жалованье сводит тот, кто смотрит на администрацию.
+
+    Часов у клуба нет нигде: неделю участка сводит тот, кто открыл
+    дежурную часть, а жалованье мэра — тот, кто открыл администрацию.
+    Заводить ради одной выплаты будильник незачем.
+    """
+    from bot.game.city import CITY_VAULT, MAYOR_SALARY
+
+    one = await seat(db)
+    await db.add_to_service_vault(CITY_VAULT, 10_000)
+    before = (await db.get_player(one.user_id)).credits
+
+    body = await (await client.get(
+        "/api/elections", headers=headers(one.user_id)
+    )).json()
+    assert (await db.get_player(one.user_id)).credits == before + MAYOR_SALARY
+    assert body["city"]["vault"] == 10_000 - MAYOR_SALARY
+    assert kinds(body["city"])[0] == "salary"
+
+    # Второй взгляд на экран жалованья не удваивает
+    await (await client.get(
+        "/api/elections", headers=headers(one.user_id)
+    )).json()
+    assert (await db.get_player(one.user_id)).credits == before + MAYOR_SALARY

@@ -2362,6 +2362,35 @@ body.dark .lineup-hand { border-color: rgba(255, 255, 255, 0.22); }
   resize: vertical;
 }
 
+/* ---------- город: числа мэра и лента решений ---------- */
+
+/* Рычаг города: имя, что он значит, и поле с кнопкой под ними. Та же
+   рамка, что у кандидата: это тоже решение, только не о человеке */
+.lever {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.lever-name { margin: 0; font-size: 14px; font-weight: 700; }
+
+/* Строка ленты: что решили и когда. Лента читается сверху вниз, и
+   свежее решение стоит первым */
+.deed-line {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--slot-line);
+}
+.deed-line:last-child { border-bottom: 0; }
+.deed-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.deed-what { font-weight: 700; font-size: 13.5px; }
+.deed-when { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
 /* ---------- участок: дежурная часть и дела ---------- */
 
 /* Карточка дела: кто кого и на сколько, под ней состояние строкой.

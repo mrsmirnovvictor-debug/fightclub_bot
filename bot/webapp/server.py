@@ -209,7 +209,15 @@ from bot.webapp.police import build_police_board
 from bot.webapp.elections import (
     ballot_payload,
     build_elections,
+    city_payload,
     seats_payload,
+)
+from bot.city_service import (
+    CityError,
+    move_money as city_move_money,
+    pardon as city_pardon,
+    pay_the_mayor,
+    set_price as city_set_price,
 )
 from bot.election_service import (
     ElectionError,
@@ -3242,8 +3250,12 @@ async def _elections_state(
     db = request.app[DB_KEY]
     config = request.app[CONFIG_KEY]
     moment = now_ts()
+    # Жалованье мэру сводит тот, кто смотрит на администрацию: часов у
+    # клуба нет нигде, и заводить их ради одной выплаты незачем
+    await pay_the_mayor(db, moment)
     state = await election_state(db, player, moment)
     body = build_elections(player, state, moment, said)
+    body["city"] = await city_payload(db, moment)
     if body["is_mayor"]:
         body["seats"] = await seats_payload(db, player, moment)
     body["ballot"] = ballot_payload(state)
@@ -4181,6 +4193,19 @@ async def api_elections_action(request: web.Request) -> web.Response:
             )
         elif action == "vote":
             said = await election_vote(db, player, _int_field(data, "user"))
+        elif action == "fee":
+            # Числа города: вилка и «раз в неделю» — в `bot.city_service`
+            said = await city_set_price(
+                db, player, str(data.get("code") or ""),
+                _int_field(data, "value"),
+            )
+        elif action == "budget":
+            said = await city_move_money(
+                db, player, str(data.get("from") or ""),
+                str(data.get("to") or ""), _int_field(data, "amount"),
+            )
+        elif action == "pardon":
+            said = await city_pardon(db, player, _int_field(data, "user"))
         elif action == "appoint":
             seat, chosen = await appoint(
                 db,
@@ -4195,7 +4220,7 @@ async def api_elections_action(request: web.Request) -> web.Response:
             )
         else:
             return web.json_response({"error": "Непонятное действие."}, status=400)
-    except (ElectionError, WorkError) as error:
+    except (CityError, ElectionError, WorkError) as error:
         return web.json_response({"error": str(error)}, status=409)
     except (TypeError, ValueError):
         return web.json_response({"error": "Непонятный ответ."}, status=400)

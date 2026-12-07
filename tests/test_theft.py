@@ -41,6 +41,7 @@ from bot.game.classes import Stats
 from bot.game.clans import Clan, Rank, Standing
 from bot.game.driving import School
 from bot.game.plates import DIGITS, LETTERS, MASK, is_plate
+from bot.game.city import CITY_VAULT, tithe
 from bot.game.police import FINE_NO_LICENCE
 from bot.models import Player
 from bot.police_service import (
@@ -205,7 +206,12 @@ async def test_the_patrol_fines_the_driver_without_a_licence(db):
     fresh = await db.get_player(driver.user_id)
     assert str(FINE_NO_LICENCE) in said
     assert fresh.credits == before - FINE_NO_LICENCE
-    assert await db.service_vault("police") == FINE_NO_LICENCE
+    # Девять десятых службе, десятая городу: с каждого городского
+    # сбора казна берёт свою часть (`bot.city_service`)
+    assert await db.service_vault("police") == FINE_NO_LICENCE - tithe(
+        FINE_NO_LICENCE
+    )
+    assert await db.service_vault(CITY_VAULT) == tithe(FINE_NO_LICENCE)
     # Из-под нарушителя машину не забирают — только ключи зажигания
     assert fresh.driving(NOW) == "" and fresh.car == ""
     assert [one["code"] for one in await mine(db, fresh, NOW)] == [HATCH]
@@ -240,7 +246,7 @@ async def test_the_empty_pocket_pays_what_it_has(db):
 
     fresh = await db.get_player(driver.user_id)
     assert fresh.credits == 0 and fresh.account_balance == 0
-    assert await db.service_vault("police") == 100
+    assert await db.service_vault("police") == 100 - tithe(100)
 
 
 # ---------- угон ----------
@@ -538,7 +544,9 @@ async def test_a_restamped_plate_is_a_violation_of_its_own(db):
     assert "номер перебит" in said
     fresh = await db.get_player(driver.user_id)
     assert fresh.credits == before - FINE_RESTAMPED
-    assert await db.service_vault("police") == FINE_RESTAMPED
+    assert await db.service_vault("police") == FINE_RESTAMPED - tithe(
+        FINE_RESTAMPED
+    )
     # Машина на складе участка, и ключи у хозяина вынули
     car = await db.car_by_id(int(row["id"]))
     assert str(car["parked"]) == "impound"
@@ -735,7 +743,7 @@ async def test_the_station_parking_is_paid_once_and_frees_for_nothing(db):
     assert (await db.car_row(1, HATCH))["parked"] == IN_POLICE
     assert (await db.get_player(1)).credits == 1_000 - fee
     # Деньги города идут в копилку участка, как и штрафы
-    assert await db.service_vault("police") == fee
+    assert await db.service_vault("police") == fee - tithe(fee)
 
     # Забрать своё — бесплатно: выезд оплачен въездом
     mine = await db.get_player(1)

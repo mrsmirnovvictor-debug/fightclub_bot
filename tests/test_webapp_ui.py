@@ -13923,6 +13923,110 @@ async def test_a_quiet_month_shows_no_ballot_at_all(server, db):
         assert await page.locator("#vote-chip").is_hidden()
         await browser.close()
 
+async def city_screen(db):
+    """Администрация глазами мэра: казна, числа, деньги и помилование."""
+    from bot.election_service import settle, state
+    from bot.game.health import now_ts
+    from bot.game.police import COURT_TERM, POLICE_TERM
+    from bot.webapp.elections import build_elections, city_payload
+    from tests.test_elections import citizen
+
+    moment = now_ts()
+    mayor = await citizen(db, 5, "Мэр")
+    done = await settle(db)
+    await db.seat_mayor(mayor.user_id, moment, str(done.get("day") or ""))
+    await db.add_to_service_vault("city", 9_000)
+    await db.add_to_service_vault("police", 4_000)
+
+    hunted = await citizen(db, 11, "Беглец")
+    doomed = await citizen(db, 13, "Осуждённый")
+    case = await db.open_case(1, hunted.user_id, "bar", 500, 1, moment)
+    await db.file_case(case, 1, moment)
+    await db.put_in_jail(hunted.user_id, moment + 7_200, 1,
+                         since=moment, reason=POLICE_TERM)
+    await db.put_in_jail(doomed.user_id, moment + 7_200, 1,
+                         since=moment, reason=COURT_TERM)
+
+    body = build_elections(mayor, await state(db, mayor, moment), moment)
+    body["city"] = await city_payload(db, moment)
+    return mayor, body
+
+
+async def test_the_mayor_sees_the_city_levers_and_the_ledger(server, db):
+    """Полки города: казна, пять чисел, деньги, помилование и лента.
+
+    Экран собирается из того, что приехало с администрацией: отдельной
+    ручки у города нет, и смотрят на него там же, где на выборы.
+    """
+    mayor, body = await city_screen(db)
+
+    async with async_playwright() as pw:
+        browser, page = await open_admin(pw, server, mayor, body)
+
+        heads = await page.locator(
+            "#elections-body .shelf-head"
+        ).all_inner_texts()
+        assert "🏛 Казна города" in heads
+        assert "🎚 Числа города" in heads
+        assert "💼 Городские деньги" in heads
+        assert "🕊 Помилование" in heads
+        # Лента решений стоит последней: читают её после всего
+        assert heads[-1] == "📜 Решения мэра"
+
+        # Казна и копилки служб: пустые копилки на экран не идут
+        purse = await page.locator(
+            "#elections-body .shelf"
+        ).nth(1).inner_text()
+        assert "9 000" in purse or "9\u00a0000" in purse
+        assert "Полиция Вегаса" in purse
+        assert "Суд Вегаса" not in purse, "пустая копилка"
+
+        # Пять рычагов, и у каждого своё поле с вилкой
+        levers = page.locator("#elections-body .lever")
+        assert await levers.count() == 5
+        field = levers.first.locator("input")
+        assert await field.get_attribute("min") == "450"
+        assert await field.get_attribute("max") == "1800"
+
+        # Помилование: приговор суда помечен, и кнопка по нему закрыта
+        rows = page.locator("#elections-body .bracket-side")
+        texts = await rows.all_inner_texts()
+        assert any("приговор суда" in one for one in texts)
+        court = rows.filter(has_text="Осуждённый").locator(".btn")
+        assert await court.is_disabled()
+        free = rows.filter(has_text="Беглец").locator(".btn")
+        assert await free.is_enabled()
+        await browser.close()
+
+
+async def test_the_city_purse_is_open_to_everyone_but_the_levers_are_not(
+    server, db
+):
+    """Казну и ленту видят все, рычаги — только мэр.
+
+    Власть, которой не видно, не власть, а привычка: по ленте решений
+    город судит, кого выбирать в следующий раз. А крутить числа может
+    только тот, кто сидит в кресле.
+    """
+    mayor, body = await city_screen(db)
+    body["is_mayor"] = False
+    body["seats"] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_admin(pw, server, mayor, body)
+
+        heads = await page.locator(
+            "#elections-body .shelf-head"
+        ).all_inner_texts()
+        assert "🏛 Казна города" in heads
+        assert heads[-1] == "📜 Решения мэра"
+        assert "🎚 Числа города" not in heads
+        assert "💼 Городские деньги" not in heads
+        assert "🕊 Помилование" not in heads
+        assert await page.locator("#elections-body .lever").count() == 0
+        await browser.close()
+
+
 # ---------- участок: дежурная часть, розыск и свои дела ----------
 
 

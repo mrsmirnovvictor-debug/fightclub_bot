@@ -43,6 +43,12 @@ from bot.game.police import (
     surrender_seconds,
     term_head,
 )
+from bot.city_service import collect as city_collect
+from bot.city_service import parking_price as city_parking
+from bot.city_service import price as city_price
+from bot.city_service import spend as city_spend
+from bot.game.city import BAIL_RATE, FINE_LICENCE, FINE_PLATE, PARKING_RATE
+from bot.game.city import QUOTA_BONUS as QUOTA_CODE
 from bot.game.services import get_service
 from bot.game.work import week_is_over, week_of
 from bot.models import Player
@@ -297,9 +303,12 @@ async def fine_driver(
     if driver.user_id == officer.user_id:
         raise PoliceError("Себя не штрафуют.")
 
+    # Сколько стоит нарушение, решает мэр: число живёт в вилке и
+    # меняется раз в неделю (`bot.city_service`)
+    fine = await city_price(db, FINE_LICENCE)
     # Берём сколько есть: пустой карман не повод отпускать, но и долгов
     # город не выписывает — штраф не может сделать баланс отрицательным
-    paid = min(FINE_NO_LICENCE, driver.credits + driver.account_balance)
+    paid = min(fine, driver.credits + driver.account_balance)
     left = paid
     take = min(driver.credits, left)
     driver.credits -= take
@@ -311,7 +320,7 @@ async def fine_driver(
     driver.car = ""
     driver.car_until = 0
     await db.save_player(driver)
-    await db.add_to_service_vault(POLICE, paid)
+    await city_collect(db, POLICE, paid)
     logger.info(
         "Сотрудник %s оштрафовал бойца %s на %s",
         officer.user_id, driver.user_id, paid,
@@ -514,7 +523,7 @@ async def claim_car(
     if fee:
         owner.pay(fee, moment, Service.POLICE, about="Выдача со склада")
         await db.save_player(owner)
-        await db.add_to_service_vault(POLICE, fee)
+        await city_collect(db, POLICE, fee)
     logger.info(
         "Боец %s забрал %s из участка за %s", owner.user_id, row["plate"], fee
     )
@@ -540,7 +549,6 @@ async def seize_restamped(
     нарушитель.
     """
     from bot.game.cars import get_car, parking_fee
-    from bot.game.police import FINE_RESTAMPED
 
     moment = now_ts() if now is None else now
     if not serves_in_police(officer):
@@ -563,8 +571,9 @@ async def seize_restamped(
     if place != officer.where(moment):
         raise PoliceError("Машина не здесь: до неё надо доехать.")
 
+    fine = await city_price(db, FINE_PLATE)
     paid = min(
-        FINE_RESTAMPED, max(0, holder.credits) + max(0, holder.account_balance)
+        fine, max(0, holder.credits) + max(0, holder.account_balance)
     )
     if paid:
         take = min(max(0, holder.credits), paid)
@@ -576,13 +585,13 @@ async def seize_restamped(
                 -rest, PAY, "Полиция", moment, "Штраф: перебитый номер"
             )
         await db.save_player(holder)
-        await db.add_to_service_vault(POLICE, paid)
+        await city_collect(db, POLICE, paid)
     back = await db.impound_car(
         car_id,
         STATION,
         moment,
         owner_id=holder.user_id,
-        fee=parking_fee(str(row["code"])),
+        fee=await city_parking(db, str(row["code"])),
     )
     if back is None:  # pragma: no cover - строку только что читали
         raise PoliceError("Машину уже забрали.")
@@ -622,7 +631,9 @@ async def park_at_station(
     car = get_car(code)
     if car is None:
         raise PoliceError("Такой машины в городе нет.")
-    fee = player.price_here(parking_fee(code), moment, Service.POLICE)
+    fee = player.price_here(
+        await city_parking(db, code), moment, Service.POLICE
+    )
     if not fee:
         raise PoliceError("Служебная машина ночует в гараже службы, а не тут.")
     if not player.can_afford(fee, moment, Service.POLICE):
@@ -642,7 +653,7 @@ async def park_at_station(
     fresh = await db.get_player(player.user_id) or player
     fresh.pay(fee, moment, Service.POLICE, about=f"Стоянка: {car.title}")
     await db.save_player(fresh)
-    await db.add_to_service_vault(POLICE, fee)
+    await city_collect(db, POLICE, fee)
     logger.info(
         "Боец %s поставил %s на стоянку участка за %s",
         player.user_id, code, fee,
@@ -970,7 +981,7 @@ async def bail_out(
     if str(sitting["reason"]) != POLICE_TERM:
         raise PoliceError("Это приговор суда: его залогом не отменяют.")
     times = int(sitting["times"])
-    price = bail_price(times)
+    price = bail_price(times, await city_price(db, BAIL_RATE))
     if player.credits + player.account_balance < price:
         raise PoliceError(f"Залог {price} 💰 — столько у тебя не наберётся.")
 
@@ -981,7 +992,7 @@ async def bail_out(
         player.account_balance -= rest
         player.note_card(-rest, PAY, "Полиция", moment, "Залог")
     await db.save_player(player)
-    await db.add_to_service_vault(POLICE, price)
+    await city_collect(db, POLICE, price)
     # Срок закрыт этим мигом, а ступень и тот, кто посадил, остаются:
     # привод засчитан, и следующий раз будет дороже
     await db.put_in_jail(
@@ -1018,7 +1029,11 @@ async def settle_week(db: Database, now: int | None = None) -> dict[str, int]:
     if not await db.pay_service_week(POLICE, past):  # pragma: no cover - гонка
         return done
 
-    bonus = QUOTA_BONUS if quota_done(arrests, attacks) else 0
+    # Премию за норму назначает мэр, а платит казна города: пустая
+    # казна — нет и премии. Город платит тем, что собрал
+    bonus = 0
+    if quota_done(arrests, attacks):
+        bonus = await city_spend(db, await city_price(db, QUOTA_CODE))
     if bonus:
         await db.add_to_service_vault(POLICE, bonus)
     pot = await db.service_vault(POLICE)

@@ -1042,7 +1042,10 @@ CREATE TABLE IF NOT EXISTS police_cases (
     filed_at    INTEGER NOT NULL DEFAULT 0,
     arrested_at INTEGER NOT NULL DEFAULT 0,
     arrested_by INTEGER NOT NULL DEFAULT 0,
-    repaid_at   INTEGER NOT NULL DEFAULT 0
+    repaid_at   INTEGER NOT NULL DEFAULT 0,
+    -- Помиловано мэром: ордера по делу больше нет, но дело осталось.
+    -- Стирать его нельзя — по ленте решений город судит мэра
+    pardoned_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS police_cases_suspect ON police_cases(suspect_id);
@@ -1107,6 +1110,33 @@ CREATE TABLE IF NOT EXISTS ballots (
 CREATE INDEX IF NOT EXISTS ballots_for ON ballots(day, for_id);
 
 -- Кто сейчас мэр. Строка одна на город: мэр один, и кресло у него одно
+-- Числа, которые назначает мэр: штрафы, ставка залога, цена стоянки,
+-- премия участку. Пусто — число не трогали, и город живёт по тому,
+-- что написано в правилах (`bot.game.city`). `set_at` держит обещание
+-- «раз в неделю»: по нему видно, в какую неделю число меняли
+CREATE TABLE IF NOT EXISTS city_rules (
+    code   TEXT    PRIMARY KEY,
+    value  INTEGER NOT NULL DEFAULT 0,
+    set_at INTEGER NOT NULL DEFAULT 0,
+    by_id  INTEGER NOT NULL DEFAULT 0
+);
+
+-- Решения мэра, которых нельзя отменить: помилования и переводы денег.
+-- Лента нужна не для красоты: власть мэра видна всем, и по ней город
+-- судит, кого выбирать в следующий раз. Заодно она считает недельные
+-- пределы — три помилования и один перевод
+CREATE TABLE IF NOT EXISTS city_deeds (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind    TEXT    NOT NULL,
+    mayor   INTEGER NOT NULL,
+    about   INTEGER NOT NULL DEFAULT 0,
+    amount  INTEGER NOT NULL DEFAULT 0,
+    note    TEXT    NOT NULL DEFAULT '',
+    done_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS city_deeds_when ON city_deeds(done_at);
+
 CREATE TABLE IF NOT EXISTS mayor (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     user_id INTEGER NOT NULL DEFAULT 0,
@@ -1593,6 +1623,7 @@ class Database:
         await self._migrate_card_log()
         await self._migrate_dojo()
         await self._migrate_jail()
+        await self._migrate_cases()
         await self._migrate_squad()
         await self._clear_npc_rating()
         await self._restat_squad()
@@ -1696,6 +1727,25 @@ class Database:
         )
         await self.conn.commit()
         logger.info("База обновлена: добавлена колонка squad.in_party")
+
+    async def _migrate_cases(self) -> None:
+        """Дописать делу помилование: на живой базе колонки ещё нет.
+
+        У старых дел помилования не было и быть не могло — ноль тут
+        честен: ордера по ним живут по общему правилу, две недели.
+        """
+        async with self.conn.execute(
+            "PRAGMA table_info(police_cases)"
+        ) as cursor:
+            columns = {row["name"] for row in await cursor.fetchall()}
+        if not columns or "pardoned_at" in columns:
+            return
+        await self.conn.execute(
+            "ALTER TABLE police_cases "
+            "ADD COLUMN pardoned_at INTEGER NOT NULL DEFAULT 0"
+        )
+        await self.conn.commit()
+        logger.info("База обновлена: у дел появилось помилование")
 
     async def _migrate_jail(self) -> None:
         """Дописать камере, когда отсидка началась и кто посадил.
@@ -5212,6 +5262,74 @@ class Database:
         await self.conn.commit()
         return cursor.rowcount > 0
 
+    async def city_rule(self, code: str) -> dict:
+        """Число мэра и когда его поставили. Пусто — не трогали."""
+        async with self.conn.execute(
+            "SELECT value, set_at, by_id FROM city_rules WHERE code = ?",
+            (code,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else {"value": 0, "set_at": 0, "by_id": 0}
+
+    async def city_rules(self) -> dict[str, dict]:
+        """Все назначенные числа разом: экрану нужны все пять."""
+        async with self.conn.execute(
+            "SELECT code, value, set_at, by_id FROM city_rules"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return {str(row["code"]): dict(row) for row in rows}
+
+    async def set_city_rule(
+        self, code: str, value: int, now: int, by_id: int
+    ) -> None:
+        """Назначить число. Кто и когда — пишем рядом: это решение."""
+        await self.conn.execute(
+            """
+            INSERT INTO city_rules (code, value, set_at, by_id)
+            VALUES (?,?,?,?)
+            ON CONFLICT(code) DO UPDATE SET
+                value = excluded.value,
+                set_at = excluded.set_at,
+                by_id = excluded.by_id
+            """,
+            (code, int(value), now, by_id),
+        )
+        await self.conn.commit()
+
+    async def add_city_deed(
+        self, kind: str, mayor: int, now: int,
+        about: int = 0, amount: int = 0, note: str = "",
+    ) -> int:
+        """Записать решение мэра в ленту. Отдаёт его номер."""
+        cursor = await self.conn.execute(
+            """
+            INSERT INTO city_deeds (kind, mayor, about, amount, note, done_at)
+            VALUES (?,?,?,?,?,?)
+            """,
+            (kind, mayor, about, amount, note, now),
+        )
+        await self.conn.commit()
+        return int(cursor.lastrowid)
+
+    async def city_deeds(
+        self, since: int = 0, kind: str = "", limit: int = 25
+    ) -> list[dict]:
+        """Что мэр нарешал. `since` — с какого часа смотреть."""
+        where = ["done_at >= ?"]
+        args: list = [since]
+        if kind:
+            where.append("kind = ?")
+            args.append(kind)
+        args.append(limit)
+        async with self.conn.execute(
+            "SELECT id, kind, mayor, about, amount, note, done_at "
+            "FROM city_deeds WHERE " + " AND ".join(where)
+            + " ORDER BY done_at DESC, id DESC LIMIT ?",
+            args,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
     async def mayor(self) -> dict:
         """Кто сейчас мэр. Пустой номер — кресло свободно."""
         async with self.conn.execute(
@@ -5868,7 +5986,7 @@ class Database:
                    SUM(loot)  AS loot,
                    MIN(filed_at) AS since
             FROM police_cases
-            WHERE filed_at > ? AND arrested_at = 0
+            WHERE filed_at > ? AND arrested_at = 0 AND pardoned_at = 0
             GROUP BY suspect_id
             ORDER BY since
             """,
@@ -5876,6 +5994,28 @@ class Database:
         ) as cursor:
             rows = await cursor.fetchall()
         return [dict(row) for row in rows]
+
+    async def pardon_cases(self, suspect_id: int, now: int) -> int:
+        """Помиловать: снять ордера с живых дел этого бойца.
+
+        Дела остаются в базе — стирать их нельзя: по ленте решений
+        город и судит мэра. Снимается только ордер, и денег по
+        помилованному делу никто не возвращает: прощение мэра платит
+        жертва, и это видно.
+        """
+        from bot.game.police import WARRANT_TTL
+
+        since = max(0, now - WARRANT_TTL)
+        cursor = await self.conn.execute(
+            """
+            UPDATE police_cases SET pardoned_at = ?
+            WHERE suspect_id = ? AND filed_at > ?
+              AND arrested_at = 0 AND pardoned_at = 0
+            """,
+            (now, suspect_id, since),
+        )
+        await self.conn.commit()
+        return int(cursor.rowcount or 0)
 
     async def close_cases(
         self, suspect_id: int, officer_id: int, now: int
@@ -5897,6 +6037,7 @@ class Database:
             """
             SELECT COALESCE(SUM(loot), 0) AS loot FROM police_cases
             WHERE suspect_id = ? AND filed_at > ? AND arrested_at = 0
+              AND pardoned_at = 0
             """,
             (suspect_id, since),
         ) as cursor:
@@ -5906,6 +6047,7 @@ class Database:
             """
             UPDATE police_cases SET arrested_at = ?, arrested_by = ?
             WHERE suspect_id = ? AND filed_at > ? AND arrested_at = 0
+              AND pardoned_at = 0
             """,
             (now, officer_id, suspect_id, since),
         )

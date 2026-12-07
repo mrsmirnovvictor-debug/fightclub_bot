@@ -136,14 +136,18 @@ def surrender_seconds(times: int) -> int:
     return max(HOUR, int(jail_seconds(times) * SURRENDER_SHARE))
 
 
-def bail_price(times: int) -> int:
+def bail_price(times: int, rate: int = 0) -> int:
     """Во сколько обойдётся выкуп с этой ступени лестницы.
 
     Считается по ступени, а не по остатку: платят за привод, а не за
     неудобство. Иначе выгоднее было бы ждать до последнего часа и
     выкупаться за копейки — то есть почти отсидеть.
+
+    `rate` — ставка за час. Её назначает мэр из вилки, и считать по
+    ней обязаны все: ноль здесь означает «мэр ничего не решал», и
+    тогда берётся базовая ставка правил.
     """
-    return BAIL_RATE * jail_hours(times)
+    return max(0, int(rate) or BAIL_RATE) * jail_hours(times)
 
 
 def jail_hours(times: int) -> int:
