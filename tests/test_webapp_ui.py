@@ -4895,11 +4895,19 @@ async def test_the_autofight_button_stands_in_the_strike_row(server):
         await auto.click()
         await page.wait_for_selector(".go-row .auto-btn .auto-mark.stop")
         # Квадрат именно белый: кнопка синяя, и серый эмодзи-квадрат на
-        # ней читался бы погасшим
-        paint = await page.locator(".auto-btn .auto-mark.stop").evaluate(
-            "one => getComputedStyle(one).backgroundColor"
+        # ней читался бы погасшим.
+        #
+        # Цвет спрашиваем у свежего узла на каждой попытке: панель
+        # перерисовывается опросом каждые две секунды, и узел, взятый
+        # до перерисовки, к моменту вопроса уже ничей — стиль у такого
+        # пуст, и проверка падала бы на ровном месте
+        await page.wait_for_function(
+            "() => { const one ="
+            " document.querySelector('.auto-btn .auto-mark.stop');"
+            " return one && getComputedStyle(one).backgroundColor"
+            " === 'rgb(255, 255, 255)'; }",
+            timeout=4000,
         )
-        assert paint == "rgb(255, 255, 255)", paint
 
         assert sent == [{"action": "auto"}]
         # Включённый: нажатие вернёт ход себе, строка говорит о задержке
