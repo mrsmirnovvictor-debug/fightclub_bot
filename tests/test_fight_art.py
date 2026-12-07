@@ -339,3 +339,63 @@ def test_a_fall_never_lifts_the_body_back_up(line):
     assert heights[-1] < heights[0] / 2, (
         f"{line}: тело почти не осело — {heights[0]:.0f} → {heights[-1]:.0f}"
     )
+
+
+# ---------- снаряжения для боя с оружием ----------
+#
+# Вооружённый боец — это не класс с довеском, а своя линия образов:
+# топор меняет и замах, и стойку, и защиту. Правила линий одни и те же,
+# и проверяются тем же, чем классовые, — но графики у них пока нет, и
+# проверяется здесь список, а не кадры.
+
+
+def test_the_warrior_has_a_line_for_every_way_to_hold_an_axe():
+    """Четыре снаряжения воина: рука, две руки, вторая вещь и щит.
+
+    Хватов в правилах владения ровно три, плюс пустая вторая рука, —
+    четвёртого положения рук в игре нет. Разойдись этот список с
+    хватами, художник нарисовал бы комплект, которым нельзя драться,
+    или не нарисовал бы тот, которым дерутся.
+    """
+    from bot.game.armed import ARMED_KITS, WARRIOR_KITS
+    from bot.game.mastery import ALL_HOLDS, WeaponFamily
+
+    assert ARMED_KITS == WARRIOR_KITS, "других видов оружия пока не рисовали"
+    assert len(WARRIOR_KITS) == 4
+    assert {one.family for one in WARRIOR_KITS} == {WeaponFamily.CHOPPING}
+    # Три хвата и пустая вторая рука — каждое положение по разу
+    assert [one.hold for one in WARRIOR_KITS] == [None, *ALL_HOLDS]
+    assert sum(one.shielded for one in WARRIOR_KITS) == 1
+    assert sum(one.two_handed for one in WARRIOR_KITS) == 1
+
+
+def test_an_armed_line_is_a_folder_like_any_other():
+    """Линия зовётся кодом снаряжения и не спорит с безоружными.
+
+    Сцена грузит `static/fight/<линия>/manifest.json` и ничего не знает
+    о том, вооружён боец или нет. Совпади код снаряжения с классовой
+    папкой — она молча показала бы другого бойца.
+    """
+    from bot.game.armed import ALL_ARMED_LINES, ARMED_KITS, armed_kit, is_armed_line
+
+    assert len(set(ALL_ARMED_LINES)) == len(ALL_ARMED_LINES), "коды повторяются"
+    assert not set(ALL_ARMED_LINES) & set(ALL_ART_LINES), "спорят с безоружными"
+    for one in ARMED_KITS:
+        assert one.line == one.code
+        assert armed_kit(one.code) is one
+        assert is_armed_line(one.line)
+    assert armed_kit("warrior") is None, "класс — не снаряжение"
+    assert not is_armed_line(FEMALE_LINE)
+
+
+def test_the_armed_atlases_live_under_their_own_release():
+    """Адрес вооружённых атласов свой, а не общий с кулачными.
+
+    Комплекты перевыпускают целиком и по отдельности: положи их в одну
+    папку — и новый кулачный выкат сдвинул бы адреса вооружённых.
+    """
+    from bot.game.art import armed_base
+
+    assert armed_base().endswith("/")
+    assert "/combat/armed-duel/" in armed_base()
+    assert armed_base() != combat_base()
