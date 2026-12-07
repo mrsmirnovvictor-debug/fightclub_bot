@@ -280,11 +280,20 @@ function fightAssets(options) {
     // полоса не имеет права уронить бой: её ряд покажется стойкой, а
     // прочие приедут — поэтому ждём все и жалуемся один раз
     finish: function () {
-      var jobs = [];
+      var urls = [];
       for (var i = 0; i < wanted.length; i += 1) {
-        jobs.push(loadUrls(allUrls(wanted[i])));
+        urls = urls.concat(allUrls(wanted[i]));
       }
-      return Promise.all(jobs);
+      return loadUrls(urls).catch(function (first) {
+        // Публичный домен бакета душит частые запросы, а полос у
+        // вооружённой линии пятнадцать: одна может не приехать с
+        // первого раза, и тогда её ряд стоял бы стойкой весь бой.
+        // Повтор один, и заказывает он только непришедшее: удачи
+        // лежат в кэше, неудачи в нём не задерживаются
+        return loadUrls(urls).catch(function () {
+          throw first;
+        });
+      });
     },
 
     // Доля готовности для прелоадера: фон плюс критический путь обоих

@@ -46,10 +46,15 @@ function same(got, want, why) {
   }
 }
 
-// Сеть на стенде: json читаем с диска, картинки считаем
+// Сеть на стенде: json читаем с диска, картинки считаем.
+// `broken` — что не приедет никогда, `flaky` — что не приедет с первого
+// раза: публичный домен бакета душит частые запросы, и сцена обязана
+// переживать это, а не оставлять ряд стойкой на весь бой
 function stand(over) {
   const asked = [];
   const broken = (over || {}).broken || [];
+  const flaky = (over || {}).flaky || [];
+  const stumbled = new Set();
   return {
     asked,
     assets: fightAssets({
@@ -64,6 +69,10 @@ function stand(over) {
       loadImage(url) {
         asked.push(url);
         if (broken.some((one) => url.indexOf(one) >= 0)) {
+          return Promise.reject(new Error("не приехала картинка"));
+        }
+        if (flaky.some((one) => url.indexOf(one) >= 0) && !stumbled.has(url)) {
+          stumbled.add(url);
           return Promise.reject(new Error("не приехала картинка"));
         }
         return Promise.resolve({ url: url });
@@ -150,6 +159,24 @@ run.push(
     });
     same(said, "", "критический путь не споткнулся");
     ok(it.assets.ready(), "сцена открывается");
+  }),
+);
+
+run.push(
+  check("споткнувшаяся полоса заказывается ещё раз", async () => {
+    // Полос у вооружённой линии пятнадцать, и едут они с публичного
+    // домена бакета, который душит частые запросы. Не повтори
+    // загрузчик попытку — ряд стоял бы стойкой весь бой, хотя полоса
+    // лежит на месте и отдаётся со второго раза
+    const it = stand({ flaky: ["attack-head-chest"] });
+    await it.assets.open(["warrior-axe-two"]);
+    await it.assets.prepare();
+    let said = "";
+    await it.assets.finish().catch((error) => {
+      said = error.message;
+    });
+    same(said, "", "со второго раза приехала");
+    ok(it.assets.atlas("warrior-axe-two", "attack", 0), "и легла в кэш");
   }),
 );
 
