@@ -4560,24 +4560,33 @@ function trainingList(data) {
   return box;
 }
 
-/** Карточка одного вызова: строка с соперником, подпись и кнопка. */
+/** Карточка одного вызова: строка с соперником, подпись и кнопка.
+ *
+ * Режим в строке стоит, пока он один. У своего бойца их два — на
+ * кулаки и на оружие, — и выбирают их кнопками: написать в строке
+ * «кулачный бой» и поставить под ней кнопку с оружием значило бы
+ * спорить с самим собой.
+ */
 function fightCall(challenge, data) {
   const card = document.createElement("div");
   card.className = "fight-card";
+  const choices = (challenge.modes || []).length > 1 ? challenge.modes : null;
   const line = document.createElement("p");
   line.className = "fight-line";
   const said = document.createElement("span");
   said.textContent =
-    challenge.mode.emoji + " " + challenge.challenger.emoji + " " +
-    challenge.challenger.name + " [" + challenge.challenger.level + "]";
+    (choices ? "" : challenge.mode.emoji + " ") + challenge.challenger.emoji +
+    " " + challenge.challenger.name + " [" + challenge.challenger.level + "]";
   // Значок — сразу за уровнем, как в списке клуба и в доме: имя,
   // уровень, карточка. Режим боя идёт за ним: это про бой, а не про
   // того, кто зовёт, и между ником и его карточкой ему не место
   line.append(said, rivalInfo(challenge.challenger));
   const mode = document.createElement("span");
   mode.className = "fight-mode";
-  mode.textContent = "— " + challenge.mode.title
-    + (challenge.personal ? ", лично тебе" : "");
+  mode.textContent = choices
+    ? "— тренировка, выбирай чем"
+    : "— " + challenge.mode.title
+      + (challenge.personal ? ", лично тебе" : "");
   line.appendChild(mode);
   card.appendChild(line);
   // У заявки Тренера есть подпись: свободен — про отражение, занято —
@@ -4589,11 +4598,32 @@ function fightCall(challenge, data) {
     note.textContent = challenge.note;
     card.appendChild(note);
   }
+  const locked = !data.can_fight || (challenge.npc && !challenge.open);
+  if (choices) {
+    // По кнопке на режим, обе в одну строку: это один и тот же выход
+    // на ринг, и разводить их по разным местам значило бы делать из
+    // них два разных дела
+    const keys = document.createElement("div");
+    keys.className = "fight-modes";
+    choices.forEach((one) => {
+      const key = document.createElement("button");
+      key.type = "button";
+      key.className = "btn neon";
+      key.textContent = one.emoji + " " + one.title;
+      key.disabled = locked;
+      key.addEventListener("click", () =>
+        fightAction({ action: "spar", npc: challenge.spar, mode: one.code })
+      );
+      keys.appendChild(key);
+    });
+    card.appendChild(keys);
+    return card;
+  }
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn neon wide";
   btn.textContent = "Принять вызов";
-  btn.disabled = !data.can_fight || (challenge.npc && !challenge.open);
+  btn.disabled = locked;
   btn.addEventListener("click", () =>
     fightAction(
       challenge.spar
@@ -4976,8 +5006,8 @@ function duelPanel(data) {
     board.appendChild(fighterSide(fighter));
   });
 
-  // Кулачный бой идёт сценой, остальные режимы — табло. Табло никуда
-  // не делось: оно же откат, если графика не приехала
+  // Бой идёт сценой, если для его режима она нарисована. Табло
+  // никуда не делось: оно же откат, если графика не приехала
   const code = duel.mode ? duel.mode.code : null;
   if (duel.started && SCENE_MODES.indexOf(code) >= 0) {
     box.appendChild(ringSceneBox(data, board));
@@ -5012,7 +5042,7 @@ function duelPanel(data) {
   return box;
 }
 
-// ---------- сцена кулачного боя ----------
+// ---------- сцена боя ----------
 //
 // Сцена одна, а экранов с ней два: ринг и групповой бой. На ринге
 // показывают свою дуэль; в групповом бою — свою пару, и только её.
@@ -5047,10 +5077,12 @@ function paintParty() {
   if (battleData) renderBattle(battleData);
 }
 
-// Сцена пока нарисована только для кулаков. Остальные режимы остаются
-// на табло, и это не заглушка: у ножа и биты своя анимация, своих
-// атласов для них нет
-const SCENE_MODES = ["fist"];
+// Режимы, у которых сцена нарисована. Кулачный идёт своими образами,
+// оружейный — снаряжением: какую папку брать, решает сервер
+// (`art_line_of`), и с оружием, которое ещё не рисовали, боец выходит
+// кулачной фигурой. Незнакомый режим остаётся на табло: показывать его
+// чужими кадрами значило бы врать про бой
+const SCENE_MODES = ["fist", "armed"];
 
 /** Идёт ли сейчас сцена, которой есть что доиграть.
  *

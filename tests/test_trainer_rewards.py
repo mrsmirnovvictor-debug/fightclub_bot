@@ -6,6 +6,8 @@
 рейтинга и журнала ELO.
 """
 
+import random
+
 import pytest
 
 from bot.config import Config
@@ -13,6 +15,7 @@ from bot.duel_service import DuelService
 from bot.game.classes import Stats
 from bot.game.clock import MOSCOW, day_opens
 from bot.game.combat import DuelEnd, RoundResult
+from bot.game.modes import FightMode
 from bot.game.health import now_ts
 from bot.game.quests import blocks_held, ring_mark
 from bot.game.trainer import (
@@ -406,14 +409,64 @@ async def a_fighter(db, owner_id: int, level: int = 3, stars: int = 1):
     return npc
 
 
-async def _spar(duels, db, owner: Player, npc_id: int, *, won: bool = True):
+async def _spar(
+    duels,
+    db,
+    owner: Player,
+    npc_id: int,
+    *,
+    won: bool = True,
+    mode: FightMode = FightMode.FIST,
+):
     """Провести спарринг до итога."""
-    session = await duels.start_spar(owner, npc_id)
+    session = await duels.start_spar(owner, npc_id, mode=mode)
     result = a_verdict(owner.user_id if won else npc_id)
     await duels._apply_results(session, result)
     await duels._record(session, result)
     duels._forget(session)
     return await db.get_player(npc_id)
+
+
+async def test_an_armed_spar_comes_out_in_the_gear_and_keeps_it_whole(duels, db):
+    """Оружейный спарринг выходит в экипировке, но вещей не снашивает.
+
+    Вещами платят за поражение в настоящем бою. Дома платить нечем и
+    некому: у тренировки нет ни рейтинга, ни побед, ни больницы — и
+    вещи после неё целы, даже когда хозяин уступил. Иначе собственный
+    боец разорял бы хозяина быстрее города.
+    """
+
+    class AlwaysWears(random.Random):
+        """Кости, на которых срабатывает любой шанс."""
+
+        def random(self) -> float:
+            return 0.0
+
+    duels.rng = AlwaysWears()
+    owner = a_learner(level=5)
+    await db.save_player(owner)
+    npc = await a_fighter(db, owner.user_id, level=5)
+    for code in ("wife_beater", "wraps"):
+        owned = await db.add_gear(owner.user_id, code)
+        owned.slot = owned.item.slot
+        await db.save_gear(owned)
+    owner = await db.get_player(owner.user_id)
+
+    session = await duels.start_spar(
+        owner, npc.user_id, mode=FightMode.ARMED
+    )
+    assert session.mode is FightMode.ARMED
+    # Экипировка на ринге: запас здоровья у одетого больше голого
+    assert session.fighters[owner.user_id].max_hp > a_learner(level=5).max_hp
+
+    await duels._apply_results(session, a_verdict(npc.user_id))
+    await duels._record(session, a_verdict(npc.user_id))
+    duels._forget(session)
+
+    after = await db.get_player(owner.user_id)
+    assert [one.wear for one in after.equipped] == [0, 0], (
+        "домашняя тренировка снесла вещи"
+    )
 
 
 async def test_a_spar_pays_both_the_fighter_and_his_owner(duels, db):

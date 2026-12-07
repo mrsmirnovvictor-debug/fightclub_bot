@@ -1083,6 +1083,54 @@ async def test_a_free_fighter_stands_in_the_ring_list(db):
     assert call["mirror"] is False, "своего бойца под себя не подгоняют"
 
 
+async def test_the_spar_offers_both_fists_and_weapons(arena):
+    """У своего бойца две кнопки — кулаки и оружие, у Тренера одна.
+
+    Это два разных боя: кулачный спорит характеристиками, оружейный
+    выходит в полной экипировке и идёт дольше. Выбирать негде больше:
+    живой соперник на оружейный ринг выходит не всякий час, а свой
+    боец стоит в клубе всегда.
+    """
+    client, _, db = arena
+    _, npc = await a_squad_row(db, 42)
+
+    body = await state(client, 42)
+    spar = next(row for row in body["training"] if row.get("spar"))
+    assert [one["code"] for one in spar["modes"]] == ["fist", "armed"]
+    for one in spar["modes"]:
+        assert one["title"] and one["emoji"], f"кнопке нечем подписаться: {one}"
+
+    lesson = next(row for row in body["training"] if not row.get("spar"))
+    assert len(lesson.get("modes") or []) < 2, "урок у Тренера кулачный"
+
+
+async def test_a_spar_with_weapons_starts_an_armed_fight(arena):
+    """Кнопка «с оружием» выводит на оружейный ринг, а не на кулачный."""
+    client, duels, db = arena
+    _, npc = await a_squad_row(db, 42)
+
+    status, body = await act(
+        client, 42, action="spar", npc=npc.user_id, mode="armed"
+    )
+    assert status == 200, body
+    assert body["duel"]["mode"]["code"] == "armed"
+    session = duels.duel_of_user(42)
+    assert session.mode is FightMode.ARMED
+    # Бой с оружием длиннее кулачного: раунды считает сам режим
+    assert session.mode.turns > FightMode.FIST.turns
+
+
+async def test_a_spar_without_a_named_mode_stays_on_the_fists(arena):
+    """Режима не назвали — выходят на кулаках, как было всегда."""
+    client, duels, db = arena
+    _, npc = await a_squad_row(db, 42)
+
+    status, body = await act(client, 42, action="spar", npc=npc.user_id)
+    assert status == 200, body
+    assert body["duel"]["mode"]["code"] == "fist"
+    assert duels.duel_of_user(42).mode is FightMode.FIST
+
+
 async def test_a_busy_fighter_stays_in_the_list_but_greyed_out(db):
     """Занятого не прячут, а гасят: исчезающая строка читается как сбой.
 

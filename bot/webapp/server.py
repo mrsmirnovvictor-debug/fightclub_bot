@@ -1603,8 +1603,13 @@ async def api_fight(request: web.Request) -> web.Response:
             await duels.accept_challenge(_int_field(data, "challenge_id"), player)
         elif action == "spar":
             # Спарринг со своим бойцом. Живого вызова за ним тоже нет:
-            # зовут своего, и он выходит сразу
-            await duels.start_spar(player, _int_field(data, "npc"))
+            # зовут своего, и он выходит сразу. Режим идёт от кнопки —
+            # у своего бойца их две, на кулаки и на оружие
+            await duels.start_spar(
+                player,
+                _int_field(data, "npc"),
+                mode=mode_of(str(data.get("mode", ""))),
+            )
         elif action == "lesson":
             # Урок у Тренера. Живого вызова за ним нет: заявка следует из
             # его состояния, и принять её — значит сразу встать на ринг

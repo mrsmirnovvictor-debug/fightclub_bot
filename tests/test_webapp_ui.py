@@ -22684,7 +22684,7 @@ async def test_opening_a_move_card_tells_the_server(server, db):
         await browser.close()
 
 
-# ---------- сцена кулачного боя ----------
+# ---------- сцена боя ----------
 
 
 def ring_with_scene(mode="fist"):
@@ -22861,7 +22861,9 @@ async def test_the_armed_scene_opens_before_the_rows_arrive(server):
     уносит с собой весь бой. Здесь не приезжает ни одна, кроме
     стойки, — и сцена всё равно открывается.
     """
-    fights = ring_with_scene()
+    # Режим оружейный, иначе такой пары не бывает: на кулаках вещи
+    # остаются в раздевалке, и вооружённой линии там взяться неоткуда
+    fights = ring_with_scene(mode="armed")
     fights["duel"]["fighters"][0]["art_line"] = "warrior-axe-two"
     asked: list[str] = []
 
@@ -22899,8 +22901,34 @@ async def test_the_armed_scene_opens_before_the_rows_arrive(server):
 
 @pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
 @pytest.mark.asyncio
-async def test_other_weapons_keep_the_board_until_they_are_drawn(server):
-    """Сцена пока только для кулаков: у ножа и биты своих атласов нет."""
+async def test_an_armed_fight_is_shown_as_a_scene_too(server):
+    """Бой с оружием идёт сценой, а не табло.
+
+    Своими образами он выходит с тех пор, как у снаряжений появились
+    полосы; пока сцена считалась кулачной, оружейный бой оставался
+    табло — и выглядело это так, будто бой не загрузился.
+    """
+    async with async_playwright() as pw:
+        browser, page, asked = await open_scene(
+            pw, server, ring_with_scene(mode="armed")
+        )
+        await page.wait_for_selector(".fight-scene canvas.fight-canvas")
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        assert await page.locator(".fight-board").count() == 0
+        assert asked, "графику боя никто не заказал"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_a_mode_the_scene_does_not_know_keeps_the_board(server):
+    """Режим, для которого сцены нет, остаётся на табло.
+
+    Сегодня режимов два, и оба нарисованы, но правило нужно самим
+    кадрам: показывать чужой режим чужими кадрами значило бы врать про
+    бой. Табло при этом честно показывает тот же бой словами.
+    """
     async with async_playwright() as pw:
         browser, page, asked = await open_scene(
             pw, server, ring_with_scene(mode="knife")
@@ -23921,6 +23949,12 @@ def spar_call(npc_id: int = -101) -> dict:
             "npc": True,
             "spar": npc_id,
             "mode": {"code": "fist", "title": "кулачный бой", "emoji": "🥊"},
+            # Чем драться, выбирает хозяин: у своего бойца кнопка на
+            # каждый режим, и сервер отдаёт их строкой
+            "modes": [
+                {"code": "fist", "title": "кулачный бой", "emoji": "👊"},
+                {"code": "armed", "title": "бой с оружием", "emoji": "⚔️"},
+            ],
             "mine": False,
             "personal": False,
             "in_app": True,
@@ -24144,6 +24178,44 @@ async def test_the_trainer_stands_in_the_ring_list_and_takes_the_fight(server):
         await page.wait_for_selector(".fight-round")
 
         assert sent == [{"action": "lesson"}], sent
+        await browser.close()
+
+
+async def test_your_fighter_is_called_out_by_fists_or_by_weapons(server):
+    """У своего бойца две кнопки, и каждая ведёт на свой бой.
+
+    Это два разных боя: кулачный спорит характеристиками, оружейный
+    выходит в полной экипировке. Одной кнопкой «принять вызов» выбора
+    не было вовсе — купленное оружие негде было попробовать.
+    """
+    sent = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_training(pw, server, spar_call())
+
+        keys = page.locator("#training-body .fight-modes .btn")
+        assert await keys.count() == 2, await page.locator(
+            "#training-body"
+        ).inner_text()
+        said = [await keys.nth(i).inner_text() for i in range(2)]
+        assert "кулачный бой" in said[0] and "бой с оружием" in said[1], said
+        # Режим ушёл на кнопки — в строке его больше нет: подпись
+        # «кулачный бой» над кнопкой с оружием спорила бы сама с собой
+        line = await page.locator("#training-body .fight-line").inner_text()
+        assert "кулачный бой" not in line, line
+
+        async def catch(route):
+            sent.append(route.request.post_data_json)
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(ring_with_duel()),
+            )
+
+        await page.route("**/api/fight", catch)
+        await keys.nth(1).click()
+        await page.wait_for_selector(".fight-round")
+
+        assert sent == [{"action": "spar", "npc": -101, "mode": "armed"}], sent
         await browser.close()
 
 

@@ -708,13 +708,21 @@ class DuelService:
         await self._start_round(session)
         return session
 
-    async def start_spar(self, owner: Player, npc_id: int) -> DuelSession:
+    async def start_spar(
+        self, owner: Player, npc_id: int, mode: FightMode = FightMode.FIST
+    ) -> DuelSession:
         """Вывести хозяина против собственного бойца.
 
         Это тренировка, а не бой: соперник свой, ставить на кон нечего,
         и потому здесь нет ни рейтинга, ни побед с поражениями, ни
         больницы. Платят только бойцу и только опытом — за это он и
         выходит.
+
+        **Чем драться, решает хозяин.** Кулачный спарринг — спор чистых
+        характеристик, оружейный выходит в полной экипировке обоих и
+        идёт дольше (`bot.game.modes`). Иначе купленное оружие и
+        одетого бойца негде было бы попробовать: живой соперник на
+        оружейный ринг выходит не всякий час.
 
         Боец дерётся как есть: со своими характеристиками и своими
         вещами, ничего не подгоняем под хозяина. Подгонка нужна была
@@ -745,9 +753,7 @@ class DuelService:
         if self._busy.get(owner.user_id) == "challenge":
             await self._withdraw_challenges_of(owner.user_id)
 
-        session = self._make_session(
-            None, None, owner, npc, mode=FightMode.FIST
-        )
+        session = self._make_session(None, None, owner, npc, mode=mode)
         session.npc = npc_id
         session.started = True
         await self._start_round(session)

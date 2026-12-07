@@ -260,7 +260,13 @@ def spar_row(row: dict, npc: Player, owner: Player, busy: bool) -> dict[str, Any
         "id": -npc.user_id,
         "npc": True,
         "spar": npc.user_id,
+        # Чем выйдет сам хозяин, если режим не назван
         "mode": mode_payload(FightMode.FIST),
+        # Чем драться, выбирает хозяин, и выбор этот — смысл
+        # тренировки: на кулаках спорят характеристики, с оружием
+        # проверяют то, что куплено и надето. Поэтому у своего бойца
+        # не одна кнопка «принять», а по кнопке на режим
+        "modes": [mode_payload(one) for one in FightMode],
         "mine": False,
         "personal": False,
         "in_app": True,
