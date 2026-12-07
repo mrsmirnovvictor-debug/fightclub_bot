@@ -414,6 +414,82 @@ def test_the_schedule_says_todays_hours():
     )
 
 
+# ---------- час, который назначает мэр ----------
+#
+# Твёрдые расписания — стадион и военная база — начинаются с того часа,
+# который назначил город. Жребий подвала этому часу не подчиняется: у
+# него «время всегда разное», и твёрдый час отменил бы сам жребий.
+
+
+def test_the_mayor_moves_the_firm_schedules_and_not_the_lottery():
+    """Час города двигает стадион и базу, а подвал — нет."""
+    from bot.game.raid import (
+        CELLAR_RAID,
+        HOOLIGAN_RAID,
+        MILITARY_RAID,
+        RAID_HOUR,
+    )
+
+    assert HOOLIGAN_RAID.schedule.hour == RAID_HOUR
+    assert MILITARY_RAID.schedule.hour == RAID_HOUR
+
+    for kind in (HOOLIGAN_RAID, MILITARY_RAID):
+        moved = kind.at_hour(9)
+        assert moved.schedule.hour == 9
+        # Дни недели — правила, а не решение мэра: матч и смена караула
+        # стоят на своих днях
+        assert moved.schedule.weekdays == kind.schedule.weekdays
+        assert moved.schedule.hours == kind.schedule.hours
+        # Сам рейд от этого не меняется: тот же пропуск и тот же
+        # противник, только час другой
+        assert moved.pass_code == kind.pass_code
+        assert moved.leader == kind.leader
+
+    # Жребий остаётся жребием, и предмет даже не копируется
+    assert CELLAR_RAID.at_hour(9) is CELLAR_RAID
+    assert CELLAR_RAID.schedule.at_hour(9) is CELLAR_RAID.schedule
+
+
+def test_the_moved_window_keeps_its_length_and_its_words():
+    """Окно едет целиком: шесть часов от нового часа, и подпись за ним."""
+    from datetime import date
+
+    from bot.game.raid import HOOLIGAN_RAID
+
+    wednesday = date(2026, 10, 7)
+    morning = HOOLIGAN_RAID.at_hour(9)
+    window = morning.schedule.windows_on(wednesday)[0]
+    assert window.title == "с 09:00 до 15:00 мск"
+    assert window.end - window.start == 6 * 3600
+    assert morning.schedule_text(window.start) == (
+        "по средам и субботам с 09:00 до 15:00 мск"
+    )
+    # В прежний час уже закрыто, а в новый открыто. Девятое сентября
+    # двадцать шестого — среда, день матча
+    assert morning.window_now(moscow(18, day=9)) is None
+    assert morning.window_now(moscow(9, day=9)) is not None
+
+
+def test_midnight_is_an_hour_like_any_other():
+    """Полночь — такой же час: окно открывается в 00:00 и длится до шести.
+
+    Ноль легко принять за «не назначено», и тогда город молча вернул бы
+    расписание к вечернему. Полночь — законный час, и мэр вправе
+    назначить рейды на неё.
+    """
+    from bot.game.raid import MILITARY_RAID
+
+    night = MILITARY_RAID.at_hour(0)
+    assert night.schedule.hour == 0
+    assert night.schedule_text(moscow(12)) == (
+        "по понедельникам, четвергам и субботам с 00:00 до 06:00 мск"
+    )
+    # Седьмое сентября двадцать шестого — понедельник: ночь с полуночи
+    # до шести утра
+    assert night.window_now(moscow(0, day=7)) is not None
+    assert night.window_now(moscow(6, day=7)) is None
+
+
 # ---------- сбор отряда ----------
 
 

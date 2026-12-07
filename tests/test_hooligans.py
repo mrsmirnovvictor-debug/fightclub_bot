@@ -1421,3 +1421,64 @@ async def test_a_lost_raid_drops_nothing_at_all(bot, db):
                     if one.item.code in shop]
         rows = await db.list_potions(player.user_id)
         assert not [code for code in rows if code in GANG_POTIONS]
+
+
+# ---------- час, который назначил город ----------
+
+
+async def move_the_raids(db, hour: int, now: int) -> None:
+    """Мэр переносит твёрдые рейды на этот час."""
+    from bot.city_service import set_price
+    from bot.game.city import RAID_HOUR
+
+    mayor = make_player(99, "Мэр")
+    await db.save_player(mayor)
+    await db.seat_mayor(mayor.user_id, now, "")
+    await set_price(db, mayor, RAID_HOUR, hour, now)
+
+
+async def test_the_stadium_opens_at_the_hour_the_mayor_named(bot, db, monkeypatch):
+    """Мэр перенёс рейды на утро — вечером закрыто, утром пускают.
+
+    Решение мэра обязано доехать до двери: расписание на экране и час,
+    в который пускают, — одно и то же число, иначе игрок читает одно, а
+    упирается в другое.
+    """
+    import bot.game.raid as rules
+
+    service = make_service(bot, db, raid_any_time=False)
+    players = await fill(db, GANG_PARTY)
+    await move_the_raids(db, 9, moscow(TUESDAY, 10))
+
+    monkeypatch.setattr(rules, "now_ts", lambda: moscow(WEDNESDAY, 18))
+    with pytest.raises(RaidError, match="с 09:00 до 15:00") as refused:
+        await service.open_raid(
+            CHAT_ID, THREAD_ID, players[0], HOOLIGAN_RAID, chat_title="Клуб"
+        )
+    assert "закрыто" in str(refused.value)
+    # Билет на матч остался в рюкзаке: за закрытую дверь не платят
+    assert (await db.get_player(players[0].user_id)).potion_count(
+        STADIUM_PASS
+    ) == 1
+
+    monkeypatch.setattr(rules, "now_ts", lambda: moscow(WEDNESDAY, 9))
+    lobby = await service.open_raid(
+        CHAT_ID, THREAD_ID, players[0], HOOLIGAN_RAID, chat_title="Клуб"
+    )
+    # Лобби запомнило рейд целиком, расписание в том числе
+    assert lobby.kind.schedule.hour == 9
+    assert lobby.kind.schedule_text() == "по средам и субботам с 09:00 до 15:00 мск"
+
+
+async def test_the_lottery_keeps_its_own_hours(bot, db, monkeypatch):
+    """Подвал мэру не подчиняется: у жребия время всегда разное.
+
+    Назначить казино твёрдый час значило бы отменить сам жребий — а он
+    и есть то, ради чего подвал открывают дважды в сутки в разное время.
+    """
+    service = make_service(bot, db, raid_any_time=False)
+    await move_the_raids(db, 9, moscow(TUESDAY, 10))
+    await service.ask_the_city()
+
+    assert service.city_kind(CELLAR_RAID) is CELLAR_RAID
+    assert service.city_kind(HOOLIGAN_RAID).schedule.hour == 9

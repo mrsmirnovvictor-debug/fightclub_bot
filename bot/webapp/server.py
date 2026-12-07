@@ -2421,12 +2421,19 @@ def _raid_kind(player, raids) -> RaidKind:
         )
         if mine is not None:
             return mine.kind
-    return kind_at(player.where()) or CELLAR_RAID
+    kind = kind_at(player.where()) or CELLAR_RAID
+    # Расписание на панели — то, по которому пустят: час начала назначает
+    # мэр, и один экран с двумя часами врал бы одним из них
+    return raids.city_kind(kind) if raids is not None else kind
 
 
 async def _raid_state(request: web.Request, player) -> dict:
     """Состояние рейда плюс то, на каких условиях туда пустят."""
     raids = request.app.get(RAIDS_KEY)
+    if raids is not None:
+        # Час начала рейдов двигает мэр, и экран должен знать его
+        # сегодняшний, а не тот, что служба слышала полминуты назад
+        await raids.ask_the_city()
     kind = _raid_kind(player, raids)
     body = build_raid(
         player, raids, request.app[CONFIG_KEY].raid_lobby_timeout, kind

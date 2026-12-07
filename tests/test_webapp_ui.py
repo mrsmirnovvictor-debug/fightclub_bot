@@ -13981,12 +13981,18 @@ async def test_the_mayor_sees_the_city_levers_and_the_ledger(server, db):
         assert "Полиция Вегаса" in purse
         assert "Суд Вегаса" not in purse, "пустая копилка"
 
-        # Пять рычагов, и у каждого своё поле с вилкой
+        # Шесть рычагов, и у каждого своё поле с вилкой
         levers = page.locator("#elections-body .lever")
-        assert await levers.count() == 5
+        assert await levers.count() == 6
         field = levers.first.locator("input")
         assert await field.get_attribute("min") == "450"
         assert await field.get_attribute("max") == "1800"
+        # Час рейдов меряют часами, и ходит поле по одному часу
+        hours = levers.last.locator("input")
+        assert await hours.get_attribute("min") == "0"
+        assert await hours.get_attribute("max") == "23"
+        assert await hours.get_attribute("step") == "1"
+        assert "Час начала рейдов" in await levers.last.inner_text()
 
         # Помилование: приговор суда помечен, и кнопка по нему закрыта
         rows = page.locator("#elections-body .bracket-side")

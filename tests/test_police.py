@@ -1866,3 +1866,48 @@ async def test_the_mayor_is_paid_from_the_city_purse(db):
     assert await pay_the_mayor(db, NOW + 3600) == 0
     # А на следующей — платят тем, что осталось
     assert await pay_the_mayor(db, NOW + 8 * 24 * 3600) == 1_000
+
+
+async def test_the_mayor_names_the_hour_the_raids_start(db):
+    """Час рейдов — такое же решение мэра: вилка в сутки и раз в неделю.
+
+    Деньги мэр двигает вдвое в обе стороны, а час двигать так нечего:
+    суток ровно двадцать четыре, и вилка у этого числа своя — от
+    полуночи до одиннадцати вечера.
+    """
+    from bot.city_service import CityError, raid_hour, set_price
+    from bot.game.city import RAID_HOUR, lever
+    from bot.game.raid import RAID_HOUR as RAID_HOUR_BASE
+
+    one = lever(RAID_HOUR)
+    assert (one.low, one.high) == (0, 23)
+    assert one.base == RAID_HOUR_BASE
+    assert await raid_hour(db) == RAID_HOUR_BASE, "не трогали — вечер"
+
+    mayor = await seat_the_mayor(db)
+    said = await set_price(db, mayor, RAID_HOUR, 9, NOW)
+    assert "9" in said
+    assert await raid_hour(db) == 9
+
+    # За сутки не выйти: двадцать четвёртого часа на часах не бывает
+    later = NOW + 8 * 24 * 3600
+    with pytest.raises(CityError, match="от 0 до 23"):
+        await set_price(db, mayor, RAID_HOUR, 24, later)
+    # И держится неделю, как остальные числа города
+    with pytest.raises(CityError, match="на этой неделе"):
+        await set_price(db, mayor, RAID_HOUR, 12, NOW + 3600)
+
+
+async def test_midnight_is_a_named_hour_and_not_an_empty_field(db):
+    """Полночь назначается и не читается как «не трогали».
+
+    Ноль — законный час, и «назначено или нет» город узнаёт по часу
+    решения, а не по самому числу. Считай он по числу, решение мэра о
+    ночных рейдах молча вернулось бы к вечернему.
+    """
+    from bot.city_service import raid_hour, set_price
+    from bot.game.city import RAID_HOUR
+
+    mayor = await seat_the_mayor(db)
+    await set_price(db, mayor, RAID_HOUR, 0, NOW)
+    assert await raid_hour(db) == 0

@@ -14863,7 +14863,9 @@ function leversBox(city) {
     field.type = "number";
     field.min = String(one.low);
     field.max = String(one.high);
-    field.step = one.unit === "%" ? "10" : "100";
+    // Шаг поля по тому, чем число мерят: часы ходят по одному, проценты
+    // по десятку, деньги по сотне
+    field.step = { "ч": "1", "%": "10" }[one.unit] || "100";
     field.value = String(one.value);
     field.disabled = Boolean(one.locked);
     const unit = document.createElement("span");

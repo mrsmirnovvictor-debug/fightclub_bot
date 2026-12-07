@@ -106,13 +106,30 @@ async def price(db: Database, code: str) -> int:
     правила меняются, и число, когда-то законное, может оказаться вне
     новых границ — тогда город возвращается к базовому, а не живёт по
     старому решению.
+
+    **Назначено или нет — видно по часу решения, а не по самому числу.**
+    Ноль бывает законным числом: полночь — такой же час, как любой
+    другой, и мэр вправе назначить рейды на неё. Проверяй мы само
+    число, город возвращал бы такое решение к базовому молча.
     """
     one = lever(code)
     if one is None:  # pragma: no cover - код из правил, чужих не бывает
         return 0
     row = await db.city_rule(code)
     value = int(row["value"] or 0)
-    return value if value and one.fits(value) else one.base
+    named = bool(row["set_at"])
+    return value if named and one.fits(value) else one.base
+
+
+async def raid_hour(db: Database) -> int:
+    """Час, с которого в городе открываются твёрдые рейды.
+
+    Стадион и военная база: у них расписание по дням недели, и час у
+    него один. Жребий казино этого часа не слушает.
+    """
+    from bot.game.city import RAID_HOUR
+
+    return await price(db, RAID_HOUR)
 
 
 async def set_price(

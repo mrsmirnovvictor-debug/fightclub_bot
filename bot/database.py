@@ -5272,7 +5272,7 @@ class Database:
         return dict(row) if row else {"value": 0, "set_at": 0, "by_id": 0}
 
     async def city_rules(self) -> dict[str, dict]:
-        """Все назначенные числа разом: экрану нужны все пять."""
+        """Все назначенные числа разом: экрану нужны они все."""
         async with self.conn.execute(
             "SELECT code, value, set_at, by_id FROM city_rules"
         ) as cursor:

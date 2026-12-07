@@ -361,6 +361,9 @@ async def plate_payload(
     if service is None:  # pragma: no cover - бот без рейдов не живёт
         return dict(BLANK_PLATE)
 
+    # Час начала назначает мэр: отсчёт на карте должен идти до того
+    # часа, в который пустят, а не до записанного в правилах
+    kind = service.city_kind(kind)
     window = service.window_now(moment, kind)
     if window is not None:
         seen = await service.db.raid_window(
@@ -435,6 +438,8 @@ async def gate_payload(
     Отсюда страница знает, что показать в окне согласия: тратить пропуск
     из рюкзака, покупать его или вовсе не звать — своё уже взято.
     """
+    if service is not None:
+        kind = service.city_kind(kind)
     ticket = get_potion(kind.pass_code)
     body: dict[str, Any] = {
         "pass_code": kind.pass_code,

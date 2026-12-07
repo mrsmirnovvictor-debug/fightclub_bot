@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import Iterable
@@ -191,6 +191,14 @@ FAN_OUTFIT = "fan"
 # ничего не добирает — пустых слотов в ней нет
 MILITARY_OUTFIT = "military"
 
+# С какого часа открываются твёрдые расписания — стадион и военная
+# база. Вечер, потому что на матч и на смену караула собираются после
+# работы. Число базовое: мэр города двигает его на любой час суток, раз
+# в неделю (`bot/game/city.py`, рычаг `raid_hour`), и тогда расписание
+# считается от его часа. Жребий казино мэру не подчиняется: «время
+# всегда разное» — это и есть его правило
+RAID_HOUR = 18
+
 RAID_SLOTS: tuple[int, ...] = (0, 8, 12, 16, 20)
 RAIDS_PER_DAY = 2
 WINDOW_HOURS = 2
@@ -293,6 +301,15 @@ class Lottery:
     slots: tuple[int, ...] = RAID_SLOTS
     hours: int = WINDOW_HOURS
 
+    def at_hour(self, hour: int) -> "Lottery":
+        """Жребий часа не слушает: «время всегда разное» — его правило.
+
+        Назначить казино твёрдый час значило бы отменить сам жребий, а
+        с ним и то, ради чего подвал открывают дважды в сутки в разное
+        время. Поэтому мэр двигает только твёрдые расписания.
+        """
+        return self
+
     def windows_on(self, day: date) -> tuple[Window, ...]:
         return tuple(
             Window(_start_of(day, hour), _start_of(day, hour) + self.hours * 3600)
@@ -326,6 +343,15 @@ class Weekly:
     hour: int
     hours: int
 
+    def at_hour(self, hour: int) -> "Weekly":
+        """То же расписание, но с этого часа. Дни недели не трогаем.
+
+        Час назначает мэр города, дни — правила: матчи и смена караула
+        стоят на своих днях, и переставлять их значило бы переписывать
+        не время, а сам рейд.
+        """
+        return replace(self, hour=int(hour) % 24)
+
     def windows_on(self, day: date) -> tuple[Window, ...]:
         if day.weekday() not in self.weekdays:
             return ()
@@ -346,7 +372,7 @@ class Weekly:
         if last[0]:
             names = f"{last[0]} и {last[2]}"
         closes = (self.hour + self.hours) % 24
-        return f"по {names} с {self.hour}:00 до {closes:02d}:00 мск"
+        return f"по {names} с {self.hour:02d}:00 до {closes:02d}:00 мск"
 
 
 # «по средам и субботам» — падеж хранится готовым: склонять названия
@@ -773,7 +799,7 @@ GANG_PURSE = 300
 # 00:00, и час ночи — уже закрыто. Так же его читает и `window_of` —
 # смотрит и вчерашний день, потому что окно, начавшееся вчера вечером,
 # сегодняшним расписанием не открыто
-GANG_SCHEDULE = Weekly(weekdays=(2, 5), hour=18, hours=6)
+GANG_SCHEDULE = Weekly(weekdays=(2, 5), hour=RAID_HOUR, hours=6)
 
 # Сколько у бойца есть на свой удар. Минута, а не полминуты: в банде
 # цель каждую волну новая, и прочесть её надо успеть
@@ -981,7 +1007,7 @@ MILITARY_SPOILS = Spoils(
 # вместо одного: раз в неделю окно легко было проспать целиком, а
 # полигон — не праздник, а работа, и собираться на него должно быть
 # можно чаще. Расписание всё равно твёрдое и выучивается наизусть
-MILITARY_SCHEDULE = Weekly(weekdays=(0, 3, 5), hour=18, hours=6)
+MILITARY_SCHEDULE = Weekly(weekdays=(0, 3, 5), hour=RAID_HOUR, hours=6)
 
 # Сколько у бойца есть на свой удар. Минута, как в банде: цель каждую
 # волну новая, и прочесть её надо успеть
@@ -1160,6 +1186,16 @@ class RaidKind:
         if self.split:
             return shares_of(self.purse, party)
         return [self.purse] * max(0, party)
+
+    def at_hour(self, hour: int) -> "RaidKind":
+        """Тот же рейд, но с этого часа. Жребию час безразличен.
+
+        Час назначает мэр города, и он один на все твёрдые расписания:
+        город решает, когда у него вечер, а не когда вечер у стадиона
+        отдельно от базы.
+        """
+        moved = self.schedule.at_hour(hour)
+        return self if moved is self.schedule else replace(self, schedule=moved)
 
     def window_now(self, moment: int | None = None) -> Window | None:
         return window_of(moment, self.schedule)
@@ -1594,6 +1630,7 @@ __all__ = [
     "MIN_PARTY",
     "MOSCOW",
     "RAID_PURSE",
+    "RAID_HOUR",
     "RAID_SLOTS",
     "RAIDS_PER_DAY",
     "RAID_SOON",

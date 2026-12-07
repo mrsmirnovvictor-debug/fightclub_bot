@@ -487,3 +487,37 @@ async def test_the_analyst_waits_for_the_gong(cellar):
 
     assert "scout" not in body
     assert "scout" not in (body.get("lobby") or {})
+
+
+# ---------- час, который назначил город ----------
+
+
+async def test_the_panel_shows_the_hour_the_mayor_named(cellar):
+    """Расписание на панели — то, по которому пустят.
+
+    Час начала твёрдых рейдов назначает мэр города. Панель и дверь
+    обязаны читать одно число: иначе игрок собирается к шести, потому
+    что так написано, и упирается в закрытый стадион.
+    """
+    from bot.city_service import set_price
+    from bot.game.city import RAID_HOUR
+    from bot.game.health import now_ts
+
+    client, _, db = cellar
+    moment = now_ts()
+    mayor = make_player(99, "Мэр")
+    await db.save_player(mayor)
+    await db.seat_mayor(mayor.user_id, moment, "")
+    await set_price(db, mayor, RAID_HOUR, 9, moment)
+
+    fan = await db.get_player(43)
+    fan.location = "stadium"
+    await db.save_player(fan)
+
+    body = await state(client, 43)
+    assert body["kind"]["schedule"] == (
+        "по средам и субботам с 09:00 до 15:00 мск"
+    )
+    assert "с 09:00 до 15:00" in body["gate"]["schedule"]
+    # А подвал остался на жребии: его расписание называется «сегодня»
+    assert (await state(client, 42))["kind"]["schedule"].startswith("сегодня")

@@ -69,6 +69,7 @@ from bot.game.raid import (
     Boss,
     CELLAR_RAID,
     MILITARY_RAID,
+    RAID_HOUR,
     RAID_KINDS,
     RaidKind,
     RaidOutcome,
@@ -413,6 +414,12 @@ class RaidService:
         # у них свои, и одним полем они бы друг друга затирали
         self._window_pins: dict[str, list[Pin]] = {}
         self._window_open: dict[str, Window] = {}
+        # Час, с которого открываются твёрдые расписания. Его назначает
+        # мэр города, и лежит он в базе; здесь — то, что служба знает о
+        # нём сейчас. Обновляется сверкой с расписанием (раз в полминуты)
+        # и перед самым входом в рейд, где опоздание было бы заметно:
+        # спрашивать базу на каждую плашку карты незачем
+        self._hour = RAID_HOUR
 
     # ---------- расписание ----------
 
@@ -436,8 +443,21 @@ class RaidService:
                 logger.exception("Не вышло объявить окно рейда")
             await asyncio.sleep(WINDOW_TICK)
 
+    async def ask_the_city(self) -> int:
+        """Спросить у города, с какого часа открывать твёрдые рейды.
+
+        Час назначает мэр, а живёт он в базе, а не в памяти процесса:
+        перезапуск бота не должен возвращать расписание к тому, что было
+        записано в правилах. Отдаёт то, что услышал.
+        """
+        from bot.city_service import raid_hour
+
+        self._hour = await raid_hour(self.db)
+        return self._hour
+
     async def _check_window(self, moment: int | None = None) -> None:
         """Одна сверка с расписанием — по каждому рейду города отдельно."""
+        await self.ask_the_city()
         for kind in RAID_KINDS:
             await self._check_kind_window(self._tuned(kind), moment)
 
@@ -475,16 +495,29 @@ class RaidService:
         self, moment: int | None = None, kind: RaidKind = CELLAR_RAID
     ) -> Window | None:
         """Открыт ли этот рейд. Выключатель в настройках снимает расписание."""
+        kind = self.city_kind(kind)
         if self.config.raid_any_time:
             return kind.any_window(moment)
         return kind.window_now(moment)
 
+    def city_kind(self, kind: RaidKind) -> RaidKind:
+        """Рейд с часом, который назначил город.
+
+        Один вход для всех, кто спрашивает расписание: служба, карта и
+        экран рейда. Разойдись они, игрок читал бы на карте один час, а
+        пускали бы его в другой.
+        """
+        return kind.at_hour(self._hour)
+
     def _tuned(self, kind: RaidKind) -> RaidKind:
         """Рейд с правками из настроек: кошель и прибавка здоровья — оттуда.
 
-        Настройки правят числа, а не правила: состав банды, расписание и
-        пропуск лежат в `bot/game/raid.py` и переменной среды не меняются.
+        Настройки правят числа, а не правила: состав банды и пропуск
+        лежат в `bot/game/raid.py` и переменной среды не меняются. Час
+        начала — не настройка, а решение мэра, и приходит он отсюда же,
+        чтобы объявления и вход в рейд читали одно расписание.
         """
+        kind = self.city_kind(kind)
         if kind.code == CELLAR_RAID.code:
             return replace(
                 kind,
@@ -517,7 +550,12 @@ class RaidService:
         Окна двух рейдов могут начаться в один и тот же час, поэтому и
         пропуск, и победа считаются по коду рейда вместе с часом: билет
         на матч не должен сходить за талон казино.
+
+        Час города спрашиваем прямо здесь: на входе опоздание на полминуты
+        было бы заметно — мэр передвинул рейд, а дверь ещё закрыта.
         """
+        await self.ask_the_city()
+        kind = self.city_kind(kind)
         window = self.window_now(kind=kind)
         if window is None:
             raise RaidError(
@@ -571,6 +609,9 @@ class RaidService:
             raise RaidError("В этой ветке уже собирают рейд или дерутся.")
         if self._busy.get(opener.user_id):
             raise RaidError("Ты уже записан в рейд.")
+        # Лобби запоминает рейд целиком, расписание в том числе: час
+        # города спрашиваем до того, как рейд в него лёг
+        await self.ask_the_city()
         kind = self._tuned(kind)
         await self._admit(opener, buy, kind)
 

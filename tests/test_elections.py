@@ -544,12 +544,15 @@ async def test_the_city_shelf_rides_with_the_administration(db, client):
     city = body["city"]
     assert [row["code"] for row in city["levers"]] == [
         "fine_licence", "fine_plate", "bail_rate",
-        "parking_rate", "quota_bonus",
+        "parking_rate", "quota_bonus", "raid_hour",
     ]
     # У каждого числа на экране своя вилка: без неё поле не заполнить
     for row in city["levers"]:
         assert row["low"] <= row["value"] <= row["high"]
         assert row["locked"] is False
+    # У часа рейдов вилка своя — сутки, а не «вдвое в обе стороны»
+    hour = city["levers"][-1]
+    assert (hour["low"], hour["high"], hour["unit"]) == (0, 23, "ч")
     # Казна в списке копилок первая: это кошелёк города, а не службы
     assert city["purses"][0]["code"] == "city"
     assert city["purses"][0]["title"] == "Казна города"

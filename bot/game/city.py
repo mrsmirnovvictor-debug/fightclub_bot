@@ -75,15 +75,20 @@ def tithe(amount: int) -> int:
 
 # ---------- что назначает мэр ----------
 #
-# Пять чисел, которыми город дорог или дёшев для живущих в нём. Все
-# пять город берёт сам — это его сборы, а не чужие цены: лицензию на
-# нападение, к примеру, мэр не трогает, её продаёт семья своим.
+# Числа, которыми город дорог или дёшев для живущих в нём, и час, в
+# который город дерётся. Сборы тут только свои, а не чужие цены:
+# лицензию на нападение, к примеру, мэр не трогает, её продаёт семья
+# своим.
 #
 # **Вилка — от половины до двух базовых цен.** Числа в правилах стоят
 # не случайно: штраф за руль без прав сопоставим с недельным
 # жалованьем патрульного, премия участку — с месячным. Мэр двигает их
 # вдвое в обе стороны: этого хватает, чтобы город при одном мэре
 # ощущался иначе, чем при другом, и мало, чтобы сломать экономику.
+#
+# **У часа рейдов вилка своя — сутки.** Двигать его вдвое нечего:
+# суток ровно двадцать четыре, и полночь — такой же час, как любой
+# другой. Такие границы Lever держит руками, в `span`.
 #
 # **Меняют раз в неделю.** Иначе числа крутили бы туда-сюда под каждый
 # случай: поднять штраф перед чужим задержанием и опустить перед
@@ -101,15 +106,23 @@ class Lever:
     title: str
     base: int
     note: str
-    # Чем мерить на экране: кредиты или проценты от базовой цены
+    # Чем мерить на экране: кредиты, проценты от базовой цены или часы
     unit: str = "💰"
+    # Границы, заданные руками, вместо вилки «вдвое в обе стороны». У
+    # денег вилка считается от цены, а у часов считать её нечего: суток
+    # ровно двадцать четыре, и шире них час не поставить
+    span: tuple[int, int] | None = None
 
     @property
     def low(self) -> int:
+        if self.span:
+            return self.span[0]
         return max(1, int(self.base * FORK_LOW))
 
     @property
     def high(self) -> int:
+        if self.span:
+            return self.span[1]
         return int(self.base * FORK_HIGH)
 
     def fits(self, value: int) -> bool:
@@ -121,6 +134,7 @@ FINE_PLATE = "fine_plate"
 BAIL_RATE = "bail_rate"
 PARKING_RATE = "parking_rate"
 QUOTA_BONUS = "quota_bonus"
+RAID_HOUR = "raid_hour"
 
 
 def levers() -> tuple[Lever, ...]:
@@ -133,6 +147,7 @@ def levers() -> tuple[Lever, ...]:
     from bot.game.police import BAIL_RATE as BAIL_BASE
     from bot.game.police import FINE_NO_LICENCE, FINE_RESTAMPED
     from bot.game.police import QUOTA_BONUS as QUOTA_BASE
+    from bot.game.raid import RAID_HOUR as RAID_HOUR_BASE
 
     return (
         Lever(
@@ -166,6 +181,14 @@ def levers() -> tuple[Lever, ...]:
             QUOTA_BASE,
             "Платит казна города, раз в неделю, за выполненную норму.",
         ),
+        Lever(
+            RAID_HOUR,
+            "Час начала рейдов",
+            RAID_HOUR_BASE,
+            "Стадион и военная база. Казино открывается по жребию.",
+            unit="ч",
+            span=(0, 23),
+        ),
     )
 
 
@@ -197,6 +220,7 @@ __all__ = [
     "Lever",
     "PARKING_RATE",
     "QUOTA_BONUS",
+    "RAID_HOUR",
     "lever",
     "levers",
     "MAYOR_SALARY",
