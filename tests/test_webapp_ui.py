@@ -4839,10 +4839,13 @@ async def test_the_autofight_button_stands_in_the_strike_row(server):
 
     Автобой нажимает тот же ход, только за игрока, поэтому кнопка
     стоит в строке удара, а не под ней. Знак говорит, что сделает
-    нажатие (▶ — «играй за меня», ⏹ — «стоп, дальше сам»), а строка
-    под рядом — что происходит сейчас: включённый автобой надо видеть,
-    а не угадывать по цвету. Число в строке приходит с сервера:
-    поменяется задержка там — поменяется и здесь.
+    нажатие (треугольник — «играй за меня», квадрат — «стоп, дальше
+    сам»), а строка под рядом — что происходит сейчас: включённый
+    автобой надо видеть, а не угадывать по цвету. Число в строке
+    приходит с сервера: поменяется задержка там — поменяется и здесь.
+
+    Знаки нарисованы, а не взяты эмодзи: ⏹ рисует система, и на
+    телефоне он приходит чужим — то серым, то в рамке.
 
     И ещё одно: кнопка удара гаснет, пока ход не собран, а автобой не
     гаснет никогда — ход он собирает сам, и погасший автобой нечем
@@ -4885,17 +4888,76 @@ async def test_the_autofight_button_stands_in_the_strike_row(server):
         # сразу
         said = await page.locator(".auto-said").inner_text()
         assert "этот ход сразу" in said and "2 сек" in said, said
-        assert await auto.inner_text() == "▶"
+        assert await page.locator(".auto-btn .auto-mark.play").count() == 1
+        assert await auto.inner_text() == "", "знак рисуем, а не пишем"
         assert await page.get_by_role("button", name="Автобой").count() == 1
 
         await auto.click()
-        await page.wait_for_selector(".go-row .auto-btn >> text=⏹")
+        await page.wait_for_selector(".go-row .auto-btn .auto-mark.stop")
+        # Квадрат именно белый: кнопка синяя, и серый эмодзи-квадрат на
+        # ней читался бы погасшим
+        paint = await page.locator(".auto-btn .auto-mark.stop").evaluate(
+            "one => getComputedStyle(one).backgroundColor"
+        )
+        assert paint == "rgb(255, 255, 255)", paint
 
         assert sent == [{"action": "auto"}]
         # Включённый: нажатие вернёт ход себе, строка говорит о задержке
         said = await page.locator(".auto-said").inner_text()
         assert "Игра бьёт за тебя" in said and "2 сек" in said, said
         assert await page.get_by_role("button", name="Бить самому").count() == 1
+        await browser.close()
+
+
+async def test_the_autofight_switch_answers_the_press_at_once(server):
+    """Нажатие видно сразу, не дожидаясь ответа сервера.
+
+    Ответ приходит перерисовкой, а перерисовка ждёт конца анимации:
+    кнопка, которая «нажмётся» через секунду показа, читается как
+    сломанная, и по ней жмут второй раз. Поэтому знак переключается на
+    месте, а снятый автобой гасит отсчёт тут же — ход, за который уже
+    никто не отвечает, бить за игрока нечем.
+    """
+    import asyncio
+
+    sent = []
+    state = ring_with_duel()
+    state["duel"]["auto"] = True
+    state["duel"]["auto_delay"] = 1
+
+    async with async_playwright() as pw:
+        browser, page = await open_ring(pw, server, state)
+
+        async def catch(route):
+            body = route.request.post_data_json
+            sent.append(body)
+            # Сервер думает: столько же мог бы доигрывать и показ
+            await asyncio.sleep(1.5)
+            # С этого мига автобой снят и для опроса тоже: сервер один
+            state["duel"]["auto"] = False
+            answer = json.loads(json.dumps(state))
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/fight", catch)
+        await page.wait_for_selector(".go-row .auto-btn .auto-mark.stop")
+
+        await page.locator(".go-row .auto-btn").click()
+        # Сервер ещё молчит, а кнопка уже показывает «дальше сам»
+        await page.wait_for_selector(
+            ".go-row .auto-btn .auto-mark.play", timeout=400
+        )
+        said = await page.locator(".auto-said").inner_text()
+        assert "Игра будет выбирать удар за тебя" in said, said
+
+        # Ответ пришёл — знак тот же: показанное нажатием и то, что
+        # ответил сервер, сходятся, и кнопка не мигает туда-сюда
+        await page.wait_for_timeout(2_000)
+        assert await page.locator(".auto-btn .auto-mark.play").count() == 1
+        # И нажатие ушло одно: второй раз по кнопке не жали
+        assert sent == [{"action": "auto"}], sent
         await browser.close()
 
 

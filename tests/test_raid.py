@@ -1452,6 +1452,32 @@ async def test_a_squad_fighter_works_the_wave_without_pressing(bot, db):
     await service.shutdown()
 
 
+async def test_a_fallen_squad_fighter_grows_all_the_same(bot, db):
+    """Упал в бою — опыт всё равно идёт, и в ведомости это видно.
+
+    Боец дрался, и его урон валил банду: рейд не разбирает, на своих
+    ногах ты ушёл или тебя вынесли, — так же, как не разбирает этого
+    доля кошелька. Денег бойцу не платят вовсе, и без строки про опыт
+    хозяин читал бы ведомость так, будто за рейд бойцу не дали ничего.
+    """
+    service = make_service(bot, db)
+    players, npc, session = await raid_with_a_companion(service, db)
+    # Бойца вынесли: дальше рейд дожимают люди
+    session.fighters[npc.user_id].hp = 0
+    assert not session.fighters[npc.user_id].alive
+    weaken(session)
+    await storm(service, session, players)
+
+    assert service.raid_of_user(players[0].user_id) is None
+    saved = await db.get_player(npc.user_id)
+    assert saved.total_exp > 0, "упавший боец тоже дрался"
+    assert session.exp.get(npc.user_id) == saved.total_exp
+    # И в ведомости это написано словами, а не домыслами хозяина
+    said = "\n".join(session.summary)
+    assert f"+{saved.total_exp} опыта" in said, said
+    await service.shutdown()
+
+
 async def test_a_won_raid_grows_the_squad_fighter_by_the_boss_level(bot, db):
     """За победу боец получает ставку босса и долю за свой урон.
 

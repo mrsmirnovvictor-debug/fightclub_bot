@@ -258,6 +258,10 @@ class RaidSession:
     summary: list[str] = field(default_factory=list)
     # Кому сколько досталось из кошелька: считается один раз на итоге
     shares: dict[int, int] = field(default_factory=dict)
+    # Кому сколько опыта: бойцам отряда. Денег им не платят, и без
+    # этой строки в ведомости о росте бойца хозяин не узнаёт вовсе —
+    # выглядит это так, будто за рейд бойцу не дали ничего
+    exp: dict[int, int] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     # ---------- кто против кого ----------
@@ -1231,7 +1235,9 @@ class RaidService:
             prizes = await self._apply_results(session, outcome)
         except Exception:
             logger.exception("Добыча рейда %s не посчиталась", session.id)
-        text = raid_result(session, outcome, prizes, session.shares)
+        text = raid_result(
+            session, outcome, prizes, session.shares, session.exp
+        )
         await self.voice.send(session.chat_id, session.thread_id, text)
         session.finished = True
         session.summary = [plain(line) for line in text.split("\n")]
@@ -1306,6 +1312,7 @@ class RaidService:
         shares = session.kind.shares(len(everyone)) if outcome.won else []
         mine = dict(zip(everyone, shares))
         session.shares = {}
+        session.exp = {}
         for user_id, share in mine.items():
             taker = user_id
             if user_id < 0:
@@ -1439,6 +1446,8 @@ class RaidService:
             max(1, len(party)),
         )
         await add_exp(self.db, npc, int(row["stars"]), owner, got)
+        # В ведомость: бойцу платят ростом, и рост должен быть виден
+        session.exp[npc.user_id] = got
 
     def _cancel_timer(self, session: RaidSession) -> None:
         timer = session.timer

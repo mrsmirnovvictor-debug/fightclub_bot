@@ -7668,6 +7668,31 @@ body.dark .hero-split > div + div {
   padding: 11px 12px;
   font-size: 16px;
   line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Знак на кнопке рисуем сами. Эмодзи рисует система: ⏹ приходит то
+   серым квадратом, то квадратом в рамке, то картинкой чужого цвета —
+   и на кнопке читается как чужой значок, а не как «стоп». Квадрат и
+   треугольник нарисовать проще, чем договориться со шрифтом */
+.auto-mark { display: block; }
+.auto-mark.stop {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: #fff;
+}
+.auto-mark.play {
+  width: 0;
+  height: 0;
+  /* Треугольник вправо: три прозрачные стороны и одна в цвет текста.
+     Сдвинут на пиксель вправо — у «проигрывателя» зрительный центр
+     левее геометрического */
+  margin-left: 2px;
+  border-style: solid;
+  border-width: 7px 0 7px 12px;
+  border-color: transparent transparent transparent currentColor;
 }
 .auto-said {
   color: var(--muted);

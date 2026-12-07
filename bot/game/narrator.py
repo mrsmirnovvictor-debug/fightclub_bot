@@ -1167,8 +1167,14 @@ def raid_break(session, seconds: int) -> str:
 def raid_result(
     session, outcome, prizes: dict[int, list[str]] | None = None,
     shares: dict[int, int] | None = None,
+    exp: dict[int, int] | None = None,
 ) -> str:
-    """Итог рейда: чем кончилось, кто сколько набил и кому что досталось."""
+    """Итог рейда: чем кончилось, кто сколько набил и кому что досталось.
+
+    Бойцу отряда денег не платят — ему от рейда рост, — и без строки
+    про опыт ведомость читалась бы так, будто за рейд ему не дали
+    ничего. Опыт идёт и упавшему: он дрался, и его урон валил банду.
+    """
     from bot.game.raid import prize_of
 
     whom = (
@@ -1204,6 +1210,7 @@ def raid_result(
     lines += ["", "<b>📊 Кто сколько набил</b>"]
     prizes = prizes or {}
     shares = shares or {}
+    exp = exp or {}
     for place, (user_id, damage) in enumerate(outcome.damage, start=1):
         fighter = session.fighters[user_id]
         mark = "💀" if not fighter.alive else fighter.fclass.emoji
@@ -1211,6 +1218,9 @@ def raid_result(
         share = shares.get(user_id)
         if share:
             row += f", +{share} 💰"
+        grown = exp.get(user_id)
+        if grown:
+            row += f", +{grown} опыта"
         # Призом бывает и вещь, и склянка, и то и другое разом: кто
         # больше всех набил, мог снять с банды и шмотку, и склянку
         won = [prize_of(code) for code in prizes.get(user_id) or ()]
