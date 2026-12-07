@@ -110,9 +110,16 @@ async def with_car(
     return row
 
 
-async def officer(db: Database, user_id: int = 9) -> Player:
-    """Патрульный: значок решают рабочие места, а не список."""
-    cop = make_player(user_id, "Патруль", where=STATION)
+async def officer(
+    db: Database, user_id: int = 9, where: str = STATION
+) -> Player:
+    """Патрульный: значок решают рабочие места, а не список.
+
+    По умолчанию он в участке — туда ему и дорога, когда проверка идёт
+    про «до машины надо доехать». Штрафы и изъятия выписывают на
+    месте, и там его ставят руками: `officer(db, where="bar")`.
+    """
+    cop = make_player(user_id, "Патруль", where=where)
     cop.job_code = "police_patrol"
     await db.save_player(cop)
     return cop
@@ -191,7 +198,7 @@ async def test_the_patrol_fines_the_driver_without_a_licence(db):
     driver = await stand(db, make_player(credits=50_000))
     row = await with_car(db, driver)
     before = (await db.get_player(driver.user_id)).credits
-    cop = await officer(db)
+    cop = await officer(db, where=driver.location)
 
     said = await fine_driver(db, cop, int(row["id"]), NOW)
 
@@ -208,7 +215,7 @@ async def test_the_licensed_driver_is_not_fined(db):
     """С правами штрафовать не за что, и своего не штрафуют тоже."""
     driver = await licensed(db, make_player(credits=5_000))
     row = await with_car(db, driver)
-    cop = await officer(db)
+    cop = await officer(db, where=driver.location)
 
     with pytest.raises(PoliceError, match="Права у него есть"):
         await fine_driver(db, cop, int(row["id"]), NOW)
@@ -227,7 +234,7 @@ async def test_the_empty_pocket_pays_what_it_has(db):
     driver = await db.get_player(driver.user_id)
     driver.credits = 100
     await db.save_player(driver)
-    cop = await officer(db)
+    cop = await officer(db, where=driver.location)
 
     await fine_driver(db, cop, int(row["id"]), NOW)
 
@@ -507,6 +514,128 @@ async def test_the_empty_pocket_keeps_the_old_plate(db):
         await restamp(db, player, HATCH, NOW)
 
     assert str((await db.car_row(1, HATCH))["plate"]) == str(row["plate"])
+
+
+async def test_a_restamped_plate_is_a_violation_of_its_own(db):
+    """Перебитый номер забирают и штрафуют, даже если угона не было.
+
+    Пока мойка стоила только флажка розыска, перебить номер было
+    чистым выигрышем. Номера в городе выдаёт полиция, и первый знак
+    остаётся в базе навсегда: ездить с чужим нельзя, и заплатив тоже.
+    """
+    from bot.game.cars import parking_fee
+    from bot.game.police import FINE_RESTAMPED
+    from bot.police_service import seize_restamped
+
+    driver = await stand(db, make_player(where="car_wash", credits=50_000))
+    row = await with_car(db, driver)
+    await restamp(db, await db.get_player(driver.user_id), HATCH, NOW)
+    before = (await db.get_player(driver.user_id)).credits
+    cop = await officer(db, where="car_wash")
+
+    said = await seize_restamped(db, cop, int(row["id"]), NOW)
+
+    assert "номер перебит" in said
+    fresh = await db.get_player(driver.user_id)
+    assert fresh.credits == before - FINE_RESTAMPED
+    assert await db.service_vault("police") == FINE_RESTAMPED
+    # Машина на складе участка, и ключи у хозяина вынули
+    car = await db.car_by_id(int(row["id"]))
+    assert str(car["parked"]) == "impound"
+    assert str(car["at_place"]) == STATION
+    assert fresh.driving(NOW) == ""
+    # Выдача платная: платит тот, за чью вину её и забрали
+    assert int(car["release_fee"]) == parking_fee(HATCH)
+
+
+async def test_the_honest_plate_is_not_touched(db):
+    """Номер родной — изымать не за что, и издали тоже не изымают."""
+    from bot.police_service import seize_restamped
+
+    driver = await stand(db, make_player(where="car_wash"))
+    row = await with_car(db, driver)
+    cop = await officer(db, where="car_wash")
+
+    with pytest.raises(PoliceError, match="родной"):
+        await seize_restamped(db, cop, int(row["id"]), NOW)
+
+    await restamp(db, await db.get_player(driver.user_id), HATCH, NOW)
+    far = await officer(db, 10, where=STATION)
+    with pytest.raises(PoliceError, match="не здесь"):
+        await seize_restamped(db, far, int(row["id"]), NOW)
+
+
+async def test_the_fine_is_written_on_the_spot(db):
+    """Штраф выписывают там, где водитель, а не по бумаге из участка.
+
+    Автоучёт — это «кого искать», а не пульт: пока штраф уходил по
+    нему через весь город, патруль мог не вставать со стула.
+    """
+    driver = await stand(db, make_player())
+    row = await with_car(db, driver)
+    far = await officer(db, where=STATION)
+
+    with pytest.raises(PoliceError, match="на месте"):
+        await fine_driver(db, far, int(row["id"]), NOW)
+
+    assert (await db.get_player(driver.user_id)).driving(NOW) == HATCH
+    # И кнопки на его строке учёта нет: до машины надо доехать
+    sheet = {one["id"]: one for one in await traffic_sheet(db, far, NOW)}
+    mine = sheet[int(row["id"])]
+    assert mine["can_fine"] is False and mine["here"] is False
+
+
+async def test_the_victim_takes_his_car_back_for_free(db):
+    """Угнанную машину жертве отдают даром, изъятую за вину — за плату.
+
+    Жертву обокрали: брать с неё ещё и за возврат своего — второе
+    наказание за чужую вину. Платит тот, за чьё нарушение машину и
+    забрали, и платит он по цене стоянки — склад участка тот же
+    асфальт под фонарём.
+    """
+    from bot.game.cars import parking_fee
+    from bot.police_service import seize_restamped
+
+    owner = await stand(db, make_player(1, "Жертва", seen=0))
+    row = await with_car(db, owner)
+    # Угонщик спит: машину у него забирают молча, без драки
+    thief = await mafioso(db, make_player(2, "Вор"))
+    await steal(db, thief, int(row["id"]), NOW)
+    asleep = await db.get_player(2)
+    asleep.seen_at = 0
+    await db.save_player(asleep)
+    victim = await db.get_player(1)
+    victim.location = STATION
+    await db.save_player(victim)
+    await file_theft(db, victim, int(row["id"]), NOW)
+    cop = await officer(db, where=asleep.location)
+    await take_from_thief(db, cop, int(row["id"]), NOW)
+
+    victim = await db.get_player(1)
+    purse = victim.credits
+    said = await claim_car(db, victim, int(row["id"]), NOW)
+
+    assert "снова при тебе" in said
+    assert (await db.get_player(1)).credits == purse, "с жертвы не берут"
+
+    # А нарушитель за ту же полку платит
+    breaker = await stand(db, make_player(3, "Ловкач", where="car_wash"))
+    his = await with_car(db, breaker)
+    await restamp(db, await db.get_player(3), HATCH, NOW)
+    await seize_restamped(
+        db, await officer(db, 11, where="car_wash"), int(his["id"]), NOW
+    )
+    breaker = await db.get_player(3)
+    breaker.location = STATION
+    await db.save_player(breaker)
+    money = breaker.credits
+    said = await claim_car(db, breaker, int(his["id"]), NOW)
+
+    fee = parking_fee(HATCH)
+    assert str(fee) in said
+    assert (await db.get_player(3)).credits == money - fee
+    # Второй раз за ту же вину не берут: плата гасится выдачей
+    assert int((await db.car_by_id(int(his["id"])))["release_fee"]) == 0
 
 
 # ---------- машина у здания ----------

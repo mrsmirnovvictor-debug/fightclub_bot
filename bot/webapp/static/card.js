@@ -13460,6 +13460,11 @@ function renderPolice(data) {
     return;
   }
 
+  // Ордер на себя — выше своих дел: человек, которого ищут, пришёл в
+  // участок не читать сводку, а решать, что с этим делать
+  if (data.warrant && data.warrant.cases) {
+    body.appendChild(warrantBox(data.warrant));
+  }
   // Свои дела — всем, сводка по городу — только при значке
   if ((data.mine || []).length) body.appendChild(myCasesBox(data));
   // Угнанное у тебя: заявление пишут здесь, и пишет его хозяин
@@ -13558,9 +13563,12 @@ function impoundBox(data) {
     name.textContent = one.title + " · " + one.plate + " · " + one.owner;
     row.appendChild(name);
     if (one.mine) {
-      const take = button("Забрать", {
-        onClick: () => policeAction({ action: "claim", car: one.id }),
-      });
+      // Цена стоит на кнопке: угнанное возвращают даром, а изъятое за
+      // своё же нарушение — за плату, и знать это надо до нажатия
+      const take = button(
+        one.fee ? "Забрать · " + num(one.fee) + " 💰" : "Забрать",
+        { onClick: () => policeAction({ action: "claim", car: one.id }) }
+      );
       take.classList.add("btn-small");
       row.appendChild(take);
     }
@@ -13690,7 +13698,9 @@ function trafficBox(data) {
   const said = document.createElement("p");
   said.className = "thing-note";
   said.textContent = "Штраф за руль без прав — " + num(data.fine)
-    + " 💰. Машину в розыске изымают и возвращают хозяину.";
+    + " 💰, за перебитый номер — " + num(data.fine_plate)
+    + " 💰 и машина на склад. Кнопки работают на месте: учёт говорит, "
+    + "кого искать, а не заменяет дорогу.";
   box.appendChild(said);
 
   data.traffic.forEach((one) => {
@@ -13725,17 +13735,34 @@ function trafficBox(data) {
       fake.textContent = "Номер перебит: в базе — " + one.plate_first;
       row.appendChild(fake);
     }
-    if (!one.can_fine) {
+    if (!one.can_fine && !one.can_seize) {
+      // Нарушение видно, а руки коротки: до машины надо доехать
+      if ((one.restamped || (one.driving && !one.licence)) && !one.here) {
+        const far = document.createElement("p");
+        far.className = "case-note";
+        far.textContent = "Не здесь: за этим надо доехать.";
+        row.appendChild(far);
+      }
       box.appendChild(row);
       return;
     }
     const buttons = document.createElement("div");
     buttons.className = "thing-buttons";
-    buttons.appendChild(
-      button("Оштрафовать", {
-        onClick: () => policeAction({ action: "fine", car: one.id }),
-      })
-    );
+    if (one.can_fine) {
+      buttons.appendChild(
+        button("Оштрафовать", {
+          onClick: () => policeAction({ action: "fine", car: one.id }),
+        })
+      );
+    }
+    if (one.can_seize) {
+      buttons.appendChild(
+        button("Изъять за номер", {
+          secondary: true,
+          onClick: () => policeAction({ action: "seize", car: one.id }),
+        })
+      );
+    }
     row.appendChild(buttons);
     box.appendChild(row);
   });
@@ -14023,6 +14050,54 @@ function jailBox(term) {
 }
 
 /** Свои дела: по какому написать заявление и где забрать деньги. */
+/** Ордер на самого игрока и повинная.
+ *
+ * Свой ордер видит каждый, а не только значок: сводка по городу — дело
+ * полиции, а свой ордер — своё. Сдаются ногами, поэтому кнопка живая
+ * только в самом участке: прийти с повинной — это прийти. */
+function warrantBox(warrant) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "🚨 На тебя ордер · "
+    + warrant.cases + " " + plural(warrant.cases, "дело", "дела", "дел");
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  const lines = [
+    "Задержать тебя может любой сотрудник, пока ордер жив: "
+      + leftText(warrant.left) + ".",
+  ];
+  if (warrant.loot) {
+    lines.push("По делам числится " + num(warrant.loot) + " 💰.");
+  }
+  if (warrant.jailed) {
+    lines.push("Ты уже сидишь — сдаваться не в чем.");
+  } else {
+    lines.push(
+      "Придёшь сам — сядешь на " + spell(warrant.term)
+        + " вместо полного срока, а награбленное вернётся хозяину."
+    );
+  }
+  note.textContent = lines.join(" ");
+  box.appendChild(note);
+
+  if (!warrant.jailed) {
+    const buttons = document.createElement("div");
+    buttons.className = "thing-buttons";
+    buttons.appendChild(
+      button("Сдаться", {
+        disabled: !warrant.at_station,
+        onClick: () => policeAction({ action: "surrender" }),
+      })
+    );
+    box.appendChild(buttons);
+  }
+  return box;
+}
+
 function myCasesBox(data) {
   const box = document.createElement("section");
   box.className = "shelf";
@@ -19420,6 +19495,8 @@ function renderPrison(data) {
 
   // Свой срок — первой полкой: сидящему всё остальное пока не важно
   if (data.mine) body.appendChild(myTermBox(data.mine));
+  // Залог — сразу под сроком: это единственная дверь отсюда наружу
+  if (data.bail && data.bail.price) body.appendChild(bailBox(data.bail));
   body.appendChild(inmatesBox(data));
   startPrisonClock();
 }
@@ -19446,6 +19523,58 @@ function myTermBox(term) {
     + term.out_text + ". Из тюрьмы не выходят — ждут.";
   box.appendChild(note);
   return box;
+}
+
+/** Залог: выйти деньгами. Привод при этом остаётся в деле.
+ *
+ * Цену считает сервер по ступени лестницы, а не по остатку часов:
+ * платят за привод, а не за неудобство. Кнопка гаснет, когда денег не
+ * хватает, — но цену видно всегда, иначе копить не на что. */
+function bailBox(bail) {
+  const box = document.createElement("section");
+  box.className = "shelf";
+  const head = document.createElement("h2");
+  head.className = "shelf-head";
+  head.textContent = "💰 Залог · " + num(bail.price) + " 💰";
+  box.appendChild(head);
+
+  const note = document.createElement("p");
+  note.className = "thing-note";
+  note.textContent = bail.enough
+    ? "Внесёшь залог — выйдешь сейчас. Привод остаётся в деле: "
+      + "следующий срок будет ступенью выше, и залог дороже."
+    : "У тебя " + num(bail.purse) + " 💰 — на залог не хватает.";
+  box.appendChild(note);
+
+  const buttons = document.createElement("div");
+  buttons.className = "thing-buttons";
+  buttons.appendChild(
+    button("Внести залог", {
+      disabled: !bail.enough,
+      onClick: () => prisonAction({ action: "bail" }),
+    })
+  );
+  box.appendChild(buttons);
+  return box;
+}
+
+let prisonBusy = false;
+
+async function prisonAction(payload) {
+  if (prisonBusy) return;
+  prisonBusy = true;
+  try {
+    const data = await post("api/prison", payload);
+    haptic((feedback) => feedback.impactOccurred("medium"));
+    if (data.card) render(data.card, true);
+    renderPrison(data);
+    if (data.said) popup("Тюрьма", data.said);
+  } catch (error) {
+    popup("Тюрьма", error.message);
+    await loadPrison();
+  } finally {
+    prisonBusy = false;
+  }
 }
 
 /** Кто сидит сейчас: имя, который это раз и сколько осталось. */

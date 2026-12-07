@@ -33,11 +33,14 @@ from bot.game.police import (
     POLICE_TERM,
     PRISON,
     QUOTA_BONUS,
+    SURRENDER_SHARE,
+    bail_price,
     jail_left,
     jail_seconds,
     quota_done,
     quota_target,
     shares,
+    surrender_seconds,
     term_head,
 )
 from bot.game.services import get_service
@@ -233,11 +236,27 @@ async def traffic_sheet(
                 "stolen": bool(row["stolen_from"]),
                 "wanted": bool(row["stolen_filed"]),
                 "online": is_online(int(row["seen_at"] or 0), moment),
+                # Здесь ли она: учёт — бумага «кого искать», а кнопки
+                # работают на месте, как и задержание
+                "here": bool(
+                    (str(row["at_place"] or "") or str(row["location"] or ""))
+                    == officer.where(moment)
+                ),
                 # Штрафуют того, кто едет без прав. Себя не штрафуют:
                 # патрульный без прав — тоже нарушитель, но не сам себе
                 "can_fine": bool(
                     driving and not licence
                     and int(row["user_id"]) != officer.user_id
+                    and (str(row["at_place"] or "") or str(row["location"] or ""))
+                    == officer.where(moment)
+                ),
+                # Перебитый номер изымают там же, где нашли
+                "can_seize": bool(
+                    row["restamped"]
+                    and str(row["parked"]) != IN_IMPOUND
+                    and int(row["user_id"]) != officer.user_id
+                    and (str(row["at_place"] or "") or str(row["location"] or ""))
+                    == officer.where(moment)
                 ),
                 # Перебитый номер виден только полиции: город выдавал
                 # другой, и в базе он остался. Это и есть сверка с базой
@@ -252,7 +271,14 @@ async def traffic_sheet(
 async def fine_driver(
     db: Database, officer: Player, car_id: int, now: int | None = None
 ) -> str:
-    """Выписать штраф за руль без прав. Деньги идут в копилку участка."""
+    """Выписать штраф за руль без прав. Деньги идут в копилку участка.
+
+    **Штрафуют на месте.** Автоучёт — это бумага «кого искать», а не
+    пульт: пока штраф выписывался по ней из участка, патруль мог не
+    вставать со стула и обирать весь город, не сходя с места. Теперь
+    сотрудник обязан стоять там же, где водитель, — как и при
+    задержании.
+    """
     moment = now_ts() if now is None else now
     if not serves_in_police(officer):
         raise PoliceError("Штрафы выписывает полиция.")
@@ -264,6 +290,8 @@ async def fine_driver(
         raise PoliceError("Хозяина этой машины в городе нет.")
     if driver.driving(moment) != str(row["code"]):
         raise PoliceError("Он не за рулём: штрафовать не за что.")
+    if driver.where(moment) != officer.where(moment):
+        raise PoliceError("Он не здесь: штраф выписывают на месте.")
     if driver.school.has_licence:
         raise PoliceError("Права у него есть — всё в порядке.")
     if driver.user_id == officer.user_id:
@@ -451,7 +479,14 @@ async def take_from_thief(
 async def claim_car(
     db: Database, owner: Player, car_id: int, now: int | None = None
 ) -> str:
-    """Забрать свою машину со стоянки участка."""
+    """Забрать свою машину со склада изъятых.
+
+    **Платит нарушитель, а не жертва.** Угнанную машину хозяину
+    возвращают даром: его обокрали, и брать с него ещё и за возврат
+    своего — второе наказание за чужую вину. Плата стоит на той
+    машине, которую изъяли за его собственное нарушение, и считается
+    она по цене стоянки: склад участка — тот же асфальт под фонарём.
+    """
     from bot.car_service import _check_room
 
     moment = now_ts() if now is None else now
@@ -463,14 +498,104 @@ async def claim_car(
     if int(row["user_id"]) != owner.user_id:
         raise PoliceError("Эта машина не твоя.")
     from bot.car_service import CarError
+    from bot.game.locations import Service
 
     try:
         await _check_room(db, owner, moment)
     except CarError as error:
         raise PoliceError(str(error)) from error
+    fee = owner.price_here(int(row["release_fee"] or 0), moment, Service.POLICE)
+    if fee and not owner.can_afford(fee, moment, Service.POLICE):
+        raise PoliceError(
+            f"Выдача стоит {fee} 💰, а "
+            f"{owner.purse_note(moment, Service.POLICE)}."
+        )
     await db.unpark_car(owner.user_id, str(row["code"]))
-    logger.info("Боец %s забрал %s из участка", owner.user_id, row["plate"])
+    if fee:
+        owner.pay(fee, moment, Service.POLICE, about="Выдача со склада")
+        await db.save_player(owner)
+        await db.add_to_service_vault(POLICE, fee)
+    logger.info(
+        "Боец %s забрал %s из участка за %s", owner.user_id, row["plate"], fee
+    )
+    if fee:
+        return f"Машина {row['plate']} снова при тебе. Выдача — {fee} 💰."
     return f"Машина {row['plate']} снова при тебе."
+
+
+async def seize_restamped(
+    db: Database, officer: Player, car_id: int, now: int | None = None
+) -> str:
+    """Изъять машину с перебитым номером и оштрафовать хозяина.
+
+    **Перебитый номер — нарушение само по себе.** Номера в городе
+    выдаёт полиция, и первый знак машины остаётся в её базе навсегда.
+    Пока мойка стоила только флажка розыска, перебить номер было
+    чистым выигрышем: дело об угоне оставалось, а машина ездила
+    дальше. Теперь это видят и забирают, даже если заявления об угоне
+    никто не писал: ездить с чужим знаком нельзя, и заплатив тоже.
+
+    **Берут на месте**, как и штрафуют: сотрудник стоит там же, где
+    машина. Забрать её со склада хозяин сможет за плату — он и есть
+    нарушитель.
+    """
+    from bot.game.cars import get_car, parking_fee
+    from bot.game.police import FINE_RESTAMPED
+
+    moment = now_ts() if now is None else now
+    if not serves_in_police(officer):
+        raise PoliceError("Машины изымает полиция.")
+    row = await db.car_by_id(car_id)
+    if row is None:
+        raise PoliceError("Такой машины в городе нет.")
+    if not int(row["restamped"] or 0):
+        raise PoliceError("Номер у неё родной: изымать не за что.")
+    if str(row["parked"]) == IN_IMPOUND:
+        raise PoliceError("Она и так в участке.")
+    holder = await db.get_player(int(row["user_id"]))
+    if holder is None:  # pragma: no cover - машина без хозяина не живёт
+        raise PoliceError("Хозяина этой машины в городе нет.")
+    if holder.user_id == officer.user_id:
+        raise PoliceError("Свою машину себе же не изымают.")
+    # Где она стоит: брошенная — у дома, остальная — при том, у кого
+    # она в руках. До машины надо доехать, бумагой её не забрать
+    place = str(row["at_place"] or "") or holder.where(moment)
+    if place != officer.where(moment):
+        raise PoliceError("Машина не здесь: до неё надо доехать.")
+
+    paid = min(
+        FINE_RESTAMPED, max(0, holder.credits) + max(0, holder.account_balance)
+    )
+    if paid:
+        take = min(max(0, holder.credits), paid)
+        holder.credits -= take
+        rest = paid - take
+        if rest:
+            holder.account_balance -= rest
+            holder.note_card(
+                -rest, PAY, "Полиция", moment, "Штраф: перебитый номер"
+            )
+        await db.save_player(holder)
+        await db.add_to_service_vault(POLICE, paid)
+    back = await db.impound_car(
+        car_id,
+        STATION,
+        moment,
+        owner_id=holder.user_id,
+        fee=parking_fee(str(row["code"])),
+    )
+    if back is None:  # pragma: no cover - строку только что читали
+        raise PoliceError("Машину уже забрали.")
+    car = get_car(str(row["code"]))
+    name = car.title if car else str(row["code"])
+    logger.info(
+        "Сотрудник %s изъял %s за перебитый номер, штраф %s",
+        officer.user_id, row["plate"], paid,
+    )
+    return (
+        f"{name} {row['plate']} изъята: номер перебит. Штраф {paid} 💰 "
+        "в копилку участка, машина ждёт хозяина на складе."
+    )
 
 
 # ---------- городская стоянка ----------
@@ -547,6 +672,9 @@ async def impound_rows(
                 "plate": str(row["plate"]),
                 "owner": str(row["nickname"]),
                 "mine": int(row["user_id"]) == player.user_id,
+                # Почём выдача: ноль — отдают даром. Платит тот, за чью
+                # вину машину изъяли, а не жертва угона
+                "fee": int(row["release_fee"] or 0),
             }
         )
     return out
@@ -605,16 +733,61 @@ async def file_theft(
 # ---------- тюрьма ----------
 
 
-async def jail(db: Database, user_id: int, now: int | None = None) -> int:
+async def take_loot(
+    db: Database, suspect_id: int, amount: int, now: int | None = None
+) -> int:
+    """Взять награбленное у самого мафиози. Отдаёт, сколько нашлось.
+
+    Берут сколько есть: пустой карман не повод отпускать, но и долгов
+    город не пишет — то же правило, что у дорожного штрафа. Остаток до
+    полной суммы жертве добавит город: её ограбили на всю, и считать
+    ей чужую бережливость незачем.
+
+    Деньги уходят из кармана и со счёта, в этом порядке: карман — то,
+    что отняли, счёт — то, куда успели спрятать.
+    """
+    moment = now_ts() if now is None else now
+    if amount <= 0:
+        return 0
+    robber = await db.get_player(suspect_id)
+    if robber is None:  # pragma: no cover - бойца стёрли между делами
+        return 0
+    taken = min(amount, max(0, robber.credits) + max(0, robber.account_balance))
+    if taken <= 0:
+        return 0
+    left = taken
+    from_pocket = min(max(0, robber.credits), left)
+    robber.credits -= from_pocket
+    left -= from_pocket
+    if left:
+        robber.account_balance -= left
+        robber.note_card(-left, PAY, "Полиция", moment, "Возврат награбленного")
+    await db.save_player(robber)
+    logger.info("С бойца %s взыскано награбленного: %s", suspect_id, taken)
+    return taken
+
+
+async def jail(
+    db: Database,
+    user_id: int,
+    now: int | None = None,
+    share: float = 1.0,
+) -> int:
     """Посадить бойца. Возвращает, до какого часа он сидит.
 
     Срок растёт от числа отсидок, и сажаем мы заодно физически: боец
     переезжает в тюрьму и выйти оттуда не может, пока срок идёт.
+
+    `share` — какую часть ступени он сидит. Привод при этом считается
+    целым в любом случае: половину срока даёт приход с повинной, а не
+    половину биографии.
     """
     moment = now_ts() if now is None else now
     _, times = await db.jail_term(user_id)
     times += 1
-    until = moment + jail_seconds(times)
+    until = moment + (
+        jail_seconds(times) if share >= 1.0 else surrender_seconds(times)
+    )
     # Начало отсидки пишем сюда же: срок на экране берётся из него, а не
     # пересчитывается обратно из числа задержаний
     await db.put_in_jail(
@@ -725,6 +898,101 @@ async def collect(
     await db.save_player(player)
     logger.info("Боец %s забрал из участка %s", player.user_id, total)
     return f"Возвращено {total} 💰. Участок своё отдал."
+
+
+async def surrender(
+    db: Database, player: Player, now: int | None = None
+) -> str:
+    """Прийти с повинной. Полсрока, дела закрыты, награбленное возвращено.
+
+    **Сдаются ногами.** Кнопка стоит в участке, и дойти до него надо
+    самому: прийти с повинной — это прийти, а не нажать из подвала.
+
+    **Сидит он половину своей ступени**, но ступенью эта отсидка
+    считается целой: половину срока даёт приход с повинной, а не
+    половину биографии. Следующий привод придёт к нему с прежним
+    счётом.
+
+    **Награбленное возвращается так же, как при задержании**: дела
+    закрываются, деньги берут у него самого, и жертва забирает их в
+    участке. Разница только в том, что премии за работу никто не
+    получает — работы не было, человек пришёл сам.
+    """
+    moment = now_ts() if now is None else now
+    if player.where(moment) != STATION:
+        raise PoliceError("С повинной приходят в участок.")
+    if jail_left(int((await db.jail_sitting(player.user_id))["until"]), moment):
+        raise PoliceError("Ты и так сидишь.")
+    if not await has_warrant(db, player.user_id, moment):
+        raise PoliceError("Тебя никто не ищет: сдаваться не в чем.")
+
+    # Сдающийся сам себе и задержавший: в деле остаётся его же номер,
+    # чтобы по журналу было видно, что человек пришёл, а не был взят
+    recovered = await db.close_cases(player.user_id, player.user_id, moment)
+    await take_loot(db, player.user_id, recovered, moment)
+    if recovered:
+        # Копилка держит деньги жертвы, пока та не придёт. Премии за
+        # задержание тут нет: её платят за работу, а работы не было
+        await db.add_to_service_vault(POLICE, recovered)
+    until = await jail(db, player.user_id, moment, share=SURRENDER_SHARE)
+    hours = max(1, (until - moment) // 3600)
+    logger.info(
+        "Боец %s сдался сам: до %s, возвращено %s",
+        player.user_id, until, recovered,
+    )
+    said = f"Ты сдался сам. Срок вдвое меньше: {hours} ч."
+    if recovered:
+        said += f" Награбленное — {recovered} 💰 — ушло в участок."
+    return said
+
+
+async def bail_out(
+    db: Database, player: Player, now: int | None = None
+) -> str:
+    """Выкупиться из камеры. Цена — по ступени, деньги в копилку участка.
+
+    **Платят за привод, а не за неудобство.** Цена считается по
+    ступени лестницы, а не по остатку часов: иначе выгоднее было бы
+    дождаться последнего часа и выкупиться за копейки, то есть почти
+    отсидеть.
+
+    **Привод остаётся.** Деньгами покупается время, а не чистое имя:
+    следующий срок придёт ступенью выше, и выкуп с него будет дороже.
+
+    **Приговор суда залогом не отменяют.** У суда своя мера и свой
+    способ её заплатить (`docs/court.md`); смешивать два счёта нельзя.
+    """
+    moment = now_ts() if now is None else now
+    sitting = await db.jail_sitting(player.user_id)
+    left = jail_left(int(sitting["until"]), moment)
+    if not left:
+        raise PoliceError("Ты и так свободен.")
+    if str(sitting["reason"]) != POLICE_TERM:
+        raise PoliceError("Это приговор суда: его залогом не отменяют.")
+    times = int(sitting["times"])
+    price = bail_price(times)
+    if player.credits + player.account_balance < price:
+        raise PoliceError(f"Залог {price} 💰 — столько у тебя не наберётся.")
+
+    from_pocket = min(max(0, player.credits), price)
+    player.credits -= from_pocket
+    rest = price - from_pocket
+    if rest:
+        player.account_balance -= rest
+        player.note_card(-rest, PAY, "Полиция", moment, "Залог")
+    await db.save_player(player)
+    await db.add_to_service_vault(POLICE, price)
+    # Срок закрыт этим мигом, а ступень и тот, кто посадил, остаются:
+    # привод засчитан, и следующий раз будет дороже
+    await db.put_in_jail(
+        player.user_id,
+        moment,
+        times,
+        since=int(sitting["since"]),
+        reason=str(sitting["reason"]),
+    )
+    logger.info("Боец %s внёс залог %s и вышел", player.user_id, price)
+    return f"Залог {price} 💰 внесён. Привод остаётся в деле: следующий раз дороже."
 
 
 async def settle_week(db: Database, now: int | None = None) -> dict[str, int]:

@@ -22,6 +22,7 @@ from bot.game.clock import club_moment
 from bot.game.health import format_term, now_ts
 from bot.game.locations import get_location
 from bot.game.police import (
+    FINE_RESTAMPED,
     ARREST_FEE,
     FINE_NO_LICENCE,
     QUOTA_BONUS,
@@ -231,7 +232,11 @@ async def build_police_board(
         "traffic": [],
         "found": [],
         "fine": FINE_NO_LICENCE,
+        "fine_plate": FINE_RESTAMPED,
     }
+    # Свой ордер человек видит всегда, значок тут ни при чём: это его
+    # дело, а не городская сводка, — и сдаться он может только зная
+    body["warrant"] = await own_warrant(db, player, moment)
     if not badge:
         return body
 
@@ -262,6 +267,7 @@ async def build_police_board(
     # Розыск машин: где стоит каждая и что с ней делать на месте
     body["found"] = await found_cars(db, player, moment)
     body["fine"] = FINE_NO_LICENCE
+    body["fine_plate"] = FINE_RESTAMPED
     body["bonus"] = await build_bonus(
         db, owner_of_service("police"), moment,
         can_split=player.job_code == CHIEF_JOB,
@@ -291,6 +297,39 @@ async def garage_shelf(db, player: Player, now: int) -> list[dict[str, Any]]:
         await garage_row(db, car, player, now, own)
         for car in garage_of(POLICE_PLACE)
     ]
+
+
+async def own_warrant(db, player: Player, now: int) -> dict[str, Any]:
+    """Ордер на самого игрока: сколько дел и чем кончится повинная.
+
+    Пусто — его никто не ищет. Этот блок видит каждый, а не только
+    значок: сводка по городу — дело полиции, а свой ордер — дело
+    своё, и прийти с повинной нельзя, не зная, что тебя ищут.
+    """
+    from bot.game.police import surrender_seconds, warrant_left
+    from bot.police_service import STATION
+
+    mine = [
+        one
+        for one in await db.wanted(now)
+        if int(one["suspect_id"]) == player.user_id
+    ]
+    if not mine:
+        return {}
+    row = mine[0]
+    _, times = await db.jail_term(player.user_id)
+    sitting = await db.jail_sitting(player.user_id)
+    return {
+        "cases": int(row["cases"]),
+        "loot": int(row["loot"] or 0),
+        # Сколько ордеру ещё жить: продержался две недели — и его снимут
+        "left": warrant_left(int(row["since"]), now),
+        # Что он получит, если придёт сам: половина следующей ступени
+        "term": surrender_seconds(times + 1),
+        "jailed": bool(jail_left(int(sitting["until"]), now)),
+        # Сдаются ногами: кнопка живая только в самом участке
+        "at_station": player.where(now) == STATION,
+    }
 
 
 def armoury_payload(player: Player) -> dict[str, Any]:

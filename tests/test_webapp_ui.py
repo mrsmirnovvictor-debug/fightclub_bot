@@ -15283,6 +15283,115 @@ async def test_the_prison_counts_the_term_and_lists_the_inmates(server, db):
         await browser.close()
 
 
+async def test_the_cell_offers_bail_and_says_what_it_costs(server, db):
+    """Залог: цена по ступени, кнопка под сроком, привод остаётся.
+
+    Платят за привод, а не за неудобство, поэтому цена считается по
+    ступени, а не по остатку часов. Строка под ценой говорит главное:
+    деньгами покупается время, а не чистое имя.
+    """
+    from bot.game.health import now_ts
+    from bot.game.police import bail_price
+    from bot.police_service import jail
+    from bot.webapp.prison import build_prison
+    from tests.test_robbery import make_player as a_fighter
+
+    now = now_ts()
+    rich = a_fighter(53, "Тайлер")
+    rich.credits = 10_000
+    await db.save_player(rich)
+    await jail(db, 53, now)
+    sitting = await db.get_player(53)
+    body = await build_prison(db, sitting, now)
+    card = build_card(sitting, TOKEN, viewer_id=sitting.user_id)
+    sent: list[dict] = []
+
+    async def catch(route):
+        if route.request.method == "POST":
+            sent.append(route.request.post_data_json)
+        await route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        )
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card)
+        await page.route("**/api/prison*", catch)
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "prison")
+        await page.wait_for_selector("#prison-body .shelf")
+
+        shelf = page.locator("#prison-body .shelf", has_text="Залог")
+        said = await shelf.inner_text()
+        assert str(bail_price(1)) in said, said
+        assert "Привод остаётся" in said, said
+
+        await shelf.get_by_role("button", name="Внести залог").click()
+        for _ in range(50):
+            if sent:
+                break
+            await page.wait_for_timeout(20)
+        assert sent == [{"action": "bail"}], sent
+
+        await page.evaluate("stopPrisonClock()")
+        await browser.close()
+
+
+async def test_the_wanted_man_can_give_himself_up_at_the_station(server, db):
+    """Свой ордер видно в участке, и под ним кнопка «Сдаться».
+
+    Сводка по городу — дело полиции, а свой ордер — своё: без этого
+    блока человек не знает, что его ищут, и прийти с повинной не может.
+    Сдаются ногами, поэтому кнопка живая только в самом участке.
+    """
+    from bot.game.health import now_ts
+    from bot.webapp.driving import build_police
+    from bot.webapp.police import build_police_board
+    from tests.test_police import a_case
+    from tests.test_robbery import make_player as a_fighter
+
+    now = now_ts()
+    robber = a_fighter(54, "Тайлер")
+    robber.location = "vcpd"
+    await db.save_player(robber)
+    victim = a_fighter(55, "Марла")
+    await db.save_player(victim)
+    await a_case(db, 55, 54, loot=300, filed=True)
+
+    wanted = await db.get_player(54)
+    body = build_police(wanted)
+    body.update(await build_police_board(db, wanted, now))
+    card = build_card(wanted, TOKEN, viewer_id=wanted.user_id)
+    sent: list[dict] = []
+
+    async def catch(route):
+        if route.request.method == "POST":
+            sent.append(route.request.post_data_json)
+        await route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        )
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, police=body)
+        await page.route("**/api/police", catch)
+        await page.wait_for_selector("#hero:not(.hidden)")
+        await open_screen(page, "police")
+        await page.wait_for_selector("#police-body .shelf")
+
+        shelf = page.locator("#police-body .shelf", has_text="На тебя ордер")
+        said = await shelf.inner_text()
+        assert "1 дело" in said, said
+        assert "300" in said, said
+        assert "вместо полного срока" in said, said
+
+        await shelf.get_by_role("button", name="Сдаться").click()
+        for _ in range(50):
+            if sent:
+                break
+            await page.wait_for_timeout(20)
+        assert sent == [{"action": "surrender"}], sent
+        await browser.close()
+
+
 async def test_the_court_term_on_the_screen_is_not_a_zero(server, db):
     """Осуждённый видит свои часы и «по приговору суда», а не «0-я, 0 ч».
 

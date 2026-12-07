@@ -43,6 +43,7 @@ from bot.game.police import (
 from bot.game.work import week_of
 from bot.police_service import (
     PoliceError,
+    bail_out,
     collect,
     file_report,
     has_warrant,
@@ -50,6 +51,8 @@ from bot.police_service import (
     officers,
     serves_in_police,
     settle_week,
+    surrender,
+    take_loot,
     term_of,
 )
 from bot.robbery_service import RobberyError, RobberyService
@@ -1386,3 +1389,167 @@ async def test_the_other_pair_has_its_own_names(db, client):
         "Патрульный Нил Барроу", "Сержант Макс Ортис"
     ]
     assert body["patrol"] == 1
+
+
+# ---------- повинная и залог ----------
+#
+# Отсидка была единственным ответом на ордер: беги две недели или сиди.
+# Обе двери ниже ведут наружу, и обе чего-то стоят — одна времени, где
+# человек сам пришёл, другая денег.
+
+
+async def test_a_man_who_comes_in_himself_sits_half_the_step(db):
+    """Пришёл с повинной — сидит половину своей ступени.
+
+    Половину, а не ничего: срок остаётся сроком, иначе повинная была бы
+    не ответом, а отпиской. И не полный, иначе приходить незачем —
+    проще бегать две недели, пока ордер не протухнет.
+    """
+    from bot.game.police import surrender_seconds
+
+    robber = make_player(60, "Тайлер", where=VCPD)
+    await db.save_player(robber)
+    victim = make_player(61, "Марла", where=BAR)
+    await db.save_player(victim)
+    await a_case(db, victim.user_id, robber.user_id, loot=0, filed=True)
+    assert await has_warrant(db, robber.user_id, NOW)
+
+    said = await surrender(db, await db.get_player(60), NOW)
+
+    assert "сдался" in said
+    term = await term_of(db, 60, NOW)
+    assert term["left"] == surrender_seconds(1) == jail_seconds(1) // 2
+    # Привод засчитан целым: половину даёт приход, а не биография
+    assert term["times"] == 1
+    assert term["reason"] == POLICE_TERM
+    # Ордера больше нет: дела закрыты повинной
+    assert not await has_warrant(db, 60, NOW)
+    assert (await db.get_player(60)).location == PRISON
+
+
+async def test_the_loot_comes_back_from_his_own_pocket(db):
+    """Награбленное возвращает сам мафиози, а не город за него.
+
+    Иначе ограбление деньгами не наказывалось вовсе: жертве платил
+    участок, а взявший её деньги оставался при них. Берут сколько
+    нашлось — долга городу не пишут, как и со штрафом за руль.
+    """
+    robber = make_player(62, "Тайлер", where=VCPD)
+    robber.credits = 500
+    await db.save_player(robber)
+    victim = make_player(63, "Марла", where=BAR)
+    await db.save_player(victim)
+    await a_case(db, victim.user_id, robber.user_id, loot=200, filed=True)
+
+    await surrender(db, await db.get_player(62), NOW)
+
+    assert (await db.get_player(62)).credits == 300
+    # Деньги лежат в участке и ждут жертву
+    assert await db.service_vault("police") == 200
+    victim = await db.get_player(63)
+    victim.location = VCPD
+    await db.save_player(victim)
+    said = await collect(db, await db.get_player(63), NOW)
+    assert "200" in said
+
+
+async def test_an_empty_pocket_is_not_a_debt(db):
+    """Пустой карман не повод отпускать, но и долгов город не пишет."""
+    robber = make_player(64, "Тайлер", where=VCPD)
+    robber.credits = 50
+    robber.account_balance = 0
+    await db.save_player(robber)
+
+    taken = await take_loot(db, 64, 200, NOW)
+
+    assert taken == 50
+    poor = await db.get_player(64)
+    assert poor.credits == 0
+    assert poor.account_balance == 0
+
+
+async def test_the_surrender_is_for_the_wanted_and_for_the_station(db):
+    """Сдаются ногами и по живому ордеру."""
+    clean = make_player(65, "Прохожий", where=VCPD)
+    await db.save_player(clean)
+    with pytest.raises(PoliceError, match="никто не ищет"):
+        await surrender(db, await db.get_player(65), NOW)
+
+    far = make_player(66, "Тайлер", where=BAR)
+    await db.save_player(far)
+    await a_case(db, 61, 66, loot=0, filed=True)
+    with pytest.raises(PoliceError, match="в участок"):
+        await surrender(db, await db.get_player(66), NOW)
+
+
+def test_the_price_of_the_door_grows_with_the_ladder():
+    """Числа залога и повинной — те, на которых сошлись.
+
+    Три часа стоят ровно в штраф за руль без прав, сутки — в восемь
+    таких штрафов: откупиться с первого привода может почти всякий, с
+    четвёртого — только тот, кто на ограблениях и зарабатывает. Цена
+    обязана расти вместе с лестницей, иначе рецидивист платит за выход
+    столько же, сколько новичок.
+    """
+    from bot.game.police import FINE_NO_LICENCE, bail_price, surrender_seconds
+
+    assert [bail_price(one) for one in (1, 2, 3, 4)] == [900, 1800, 3600, 7200]
+    assert bail_price(1) == FINE_NO_LICENCE
+    assert bail_price(5) == bail_price(4), "выше четвёртой ступени лестницы нет"
+    # Повинная — ровно половина своей ступени, но не меньше часа
+    assert [surrender_seconds(one) // 60 for one in (1, 2, 3, 4)] == [
+        90, 180, 360, 720
+    ]
+
+
+async def test_bail_opens_the_cell_and_keeps_the_record(db):
+    """Залог покупает время, а не чистое имя.
+
+    Цена считается по ступени, а не по остатку часов: иначе выгоднее
+    было бы дождаться последнего часа и выкупиться за копейки. Привод
+    остаётся в деле — следующий срок придёт ступенью выше.
+    """
+    from bot.game.police import bail_price
+
+    sitting = make_player(67, "Тайлер", where=PRISON)
+    sitting.credits = 5_000
+    await db.save_player(sitting)
+    await jail(db, 67, NOW)
+    assert (await term_of(db, 67, NOW))["left"] == jail_seconds(1)
+
+    said = await bail_out(db, await db.get_player(67), NOW + 60)
+
+    assert str(bail_price(1)) in said
+    assert (await term_of(db, 67, NOW + 60))["left"] == 0
+    assert (await db.get_player(67)).credits == 5_000 - bail_price(1)
+    assert await db.service_vault("police") == bail_price(1)
+    # Привод остался: следующая отсидка — вторая ступень
+    await jail(db, 67, NOW + 120)
+    assert (await term_of(db, 67, NOW + 120))["left"] == jail_seconds(2)
+
+
+async def test_a_court_sentence_is_not_bought_off(db):
+    """Приговор суда залогом не отменяют: у суда своя мера."""
+    from bot.game.police import bail_price
+
+    convict = make_player(68, "Тайлер", where=PRISON)
+    convict.credits = 50_000
+    await db.save_player(convict)
+    await db.put_in_jail(68, NOW + 3 * 3600, 1, since=NOW, reason=COURT_TERM)
+
+    with pytest.raises(PoliceError, match="суда"):
+        await bail_out(db, await db.get_player(68), NOW)
+
+
+async def test_bail_needs_the_whole_price(db):
+    """Не хватает на залог — сидит дальше, частями не берут."""
+    from bot.game.police import bail_price
+
+    poor = make_player(69, "Тайлер", where=PRISON)
+    poor.credits = bail_price(1) - 1
+    await db.save_player(poor)
+    await jail(db, 69, NOW)
+
+    with pytest.raises(PoliceError, match="наберётся"):
+        await bail_out(db, await db.get_player(69), NOW)
+    assert (await term_of(db, 69, NOW))["left"] == jail_seconds(1)

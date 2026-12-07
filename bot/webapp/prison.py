@@ -24,6 +24,7 @@ from bot.game.health import now_ts
 from bot.game.police import (
     JAIL_TERMS,
     POLICE_TERM,
+    bail_price,
     jail_left,
     term_head,
     term_hours,
@@ -65,6 +66,20 @@ def term_row(
     }
 
 
+def bail_offer(player: Player, mine: dict[str, Any] | None) -> dict[str, Any]:
+    """Чего стоит выйти отсюда деньгами. Пусто — выкупать нечего.
+
+    Цена считается по ступени лестницы, а не по остатку часов: платят
+    за привод, а не за неудобство. Привод после выкупа остаётся в
+    деле — деньгами покупается время, а не чистое имя.
+    """
+    if not mine or not mine["left"] or str(mine["reason"]) != POLICE_TERM:
+        return {}
+    price = bail_price(int(mine["times"]))
+    purse = player.credits + player.account_balance
+    return {"price": price, "purse": purse, "enough": purse >= price}
+
+
 async def build_prison(
     db, player: Player, now: int | None = None
 ) -> dict[str, Any]:
@@ -94,6 +109,9 @@ async def build_prison(
         "title": "Тюрьма",
         # Свой срок — первым делом: сидящему всё остальное пока не важно
         "mine": mine,
+        # Залог: выкупиться можно из полицейской отсидки, но не из
+        # приговора суда — у суда своя мера и свой способ её заплатить
+        "bail": bail_offer(player, mine),
         "inmates": rows,
         "total": len(rows),
         # Лестница сроков: по ней видно, чем кончится следующая отсидка

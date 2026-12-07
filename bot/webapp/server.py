@@ -220,6 +220,7 @@ from bot.election_service import (
 from bot.court_service import CourtError, apply_pending
 from bot.police_service import (
     PoliceError,
+    bail_out as police_bail,
     choose_split as police_split,
     collect as police_collect,
     file_report as police_report,
@@ -227,6 +228,8 @@ from bot.police_service import (
     deliver as deliver_car,
     file_theft,
     fine_driver,
+    seize_restamped,
+    surrender as police_surrender,
     take_from_thief,
     settle_week as police_settle,
 )
@@ -2135,6 +2138,11 @@ async def api_police_action(request: web.Request) -> web.Response:
             said = await police_report(db, player, _int_field(data, "case"))
         elif action == "collect":
             said = await police_collect(db, player)
+        elif action == "surrender":
+            # Повинная: полсрока, дела закрыты, награбленное в участок.
+            # Разбор — в `bot.police_service`
+            said = await police_surrender(db, player)
+            player = await db.get_player(player.user_id) or player
         elif action == "hire":
             # В полицию берут в полиции: тест агентства заменила академия
             place = await hire_at_house(db, player, str(data.get("job") or ""))
@@ -2146,6 +2154,10 @@ async def api_police_action(request: web.Request) -> web.Response:
             said = f"Заявка отозвана: {seat.title}."
         elif action == "fine":
             said = await fine_driver(db, player, _int_field(data, "car"))
+        elif action == "seize":
+            # Перебитый номер: машину на склад, хозяину штраф. Берут на
+            # месте, как и штрафуют
+            said = await seize_restamped(db, player, _int_field(data, "car"))
         elif action == "deliver":
             said = await deliver_car(db, player, _int_field(data, "car"))
         elif action == "take":
@@ -4104,6 +4116,29 @@ async def api_transfers_action(request: web.Request) -> web.Response:
     return await _transfers_state(request, fresh, said)
 
 
+async def api_prison_action(request: web.Request) -> web.Response:
+    """Тюрьма: залог. Сидящий платит по своей ступени и выходит."""
+    from bot.webapp.prison import build_prison
+
+    data = await _payload(request)
+    action = str(data.get("action") or "")
+    db = request.app[DB_KEY]
+    config = request.app[CONFIG_KEY]
+    player = await _at(request, Service.PRISON)
+    try:
+        if action == "bail":
+            said = await police_bail(db, player)
+        else:
+            return web.json_response({"error": "Непонятное действие."}, status=400)
+    except PoliceError as error:
+        return web.json_response({"error": str(error)}, status=409)
+    fresh = await db.get_player(player.user_id) or player
+    body = await build_prison(db, fresh, now_ts())
+    body["said"] = said
+    body["card"] = build_card(fresh, config.bot_token, fresh.user_id)
+    return web.json_response(body)
+
+
 async def api_prison(request: web.Request) -> web.Response:
     """Тюрьма: свой срок и все, кто сидит сейчас.
 
@@ -4844,6 +4879,7 @@ def create_app(
             web.get("/api/arena", api_arena),
             web.post("/api/arena", api_arena_action),
             web.get("/api/prison", api_prison),
+            web.post("/api/prison", api_prison_action),
             web.get("/api/dorm", api_dorm),
             web.post("/api/dorm", api_dorm_action),
             web.get("/api/casino", api_casino),

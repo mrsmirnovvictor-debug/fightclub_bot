@@ -884,11 +884,27 @@ class RobberyService:
         # Покой ограбленного — от развязки, кто бы ни победил
         await self.db.mark_robbed(raid.victim, moment)
         # Дело заводится на любое нападение, а не только на удачное:
-        # полиция видит и то, от чего отбились
-        await self.db.open_case(
-            raid.victim, raid.attacker, raid.place, raid.loot,
-            int(raid.won), moment,
-        )
+        # полиция видит и то, от чего отбились.
+        #
+        # И на каждого, кто бил, а не на одного зачинщика: влезть в
+        # чужое ограбление помощником было бесплатным, и четверо на
+        # одного отвечали вчетвером меньше, чем один на одного.
+        # Добыча записана зачинщику — деньги взял он, — у помощников
+        # дело пустое, но пустое дело сажает так же.
+        #
+        # Бойцы отряда дела не получают: они руки своего хозяина, а не
+        # люди города. Отвечает тот, кто их привёл, — его дело здесь же
+        for user_id in raid.side_ids(RED):
+            if user_id <= 0:
+                continue
+            await self.db.open_case(
+                raid.victim,
+                user_id,
+                raid.place,
+                raid.loot if user_id == raid.attacker else 0,
+                int(raid.won),
+                moment,
+            )
         clan_id = raid.clans.get(raid.attacker, 0)
         if clan_id:
             await self._count_for_clan(raid, clan_id, moment)
@@ -903,7 +919,11 @@ class RobberyService:
         if not raid.won:
             # Отбился — ордер остаётся, и его возьмут в следующий раз
             return
-        from bot.police_service import reward_arrest, seize_held_cars
+        from bot.police_service import (
+            reward_arrest,
+            seize_held_cars,
+            take_loot,
+        )
 
         # Ордер спрашиваем до того, как закроем дела, а не после.
         # Наоборот выходило так: дело с нулевой добычей закрывалось,
@@ -918,6 +938,11 @@ class RobberyService:
         raid.recovered = await self.db.close_cases(
             raid.victim, raid.attacker, moment
         )
+        # Награбленное берут у самого мафиози, а не кладёт за него
+        # город: иначе ограбление деньгами не наказывалось вовсе.
+        # Сколько нашлось — то и взяли, долга ему не пишут; остаток
+        # жертве добавит участок
+        await take_loot(self.db, raid.victim, raid.recovered, moment)
         if raid.recovered or jailed:
             await reward_arrest(self.db, raid.attacker, raid.recovered, moment)
             # Сажает ордер, а не семья: задержание шло по заявлению

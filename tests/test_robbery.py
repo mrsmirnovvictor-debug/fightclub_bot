@@ -508,6 +508,37 @@ async def test_the_helper_gets_nothing(db):
     assert helper.credits == before, "помощнику не досталось ни кредита"
 
 
+async def test_everyone_who_struck_gets_his_own_case(db):
+    """Дело заводится на каждого, кто бил, а не на одного зачинщика.
+
+    Влезть в чужое ограбление помощником было бесплатным: ордер
+    получал тот, кто начал, а четверо на одного отвечали вчетвером
+    меньше, чем один на одного. Добыча при этом записана зачинщику —
+    деньги взял он, — а у помощника дело пустое. Пустое дело сажает
+    так же: взяли — значит ответил.
+    """
+    service = RobberyService(db, rng=random.Random(3))
+    don, squad, _ = await family(db)
+    victim = make_player(50, "Прохожий", level=1, credits=3_000)
+    victim.strength = victim.agility = 5
+    await db.save_player(victim)
+    await licensed(db, [don.user_id, squad[1]], 1)
+
+    raid = await service.rob(don, victim.user_id, now=NOW)
+    await service.join(raid.id, await db.get_player(squad[1]), now=NOW)
+    await fight_out(service, raid)
+
+    cases = {
+        int(one["suspect_id"]): one
+        for one in await db.cases_of_victim(victim.user_id)
+    }
+    assert set(cases) == {don.user_id, squad[1]}, cases
+    assert int(cases[don.user_id]["loot"]) == raid.loot
+    assert int(cases[squad[1]]["loot"]) == 0, "деньги взял зачинщик"
+    # Бойцы отряда дела не получают: они руки хозяина, а не люди города
+    assert all(one > 0 for one in cases)
+
+
 # ---------- недельная цель ----------
 
 

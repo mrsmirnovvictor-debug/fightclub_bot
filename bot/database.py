@@ -2100,6 +2100,11 @@ class Database:
         # Угон: у кого машину увели и когда. Ноль — машина не угнана.
         # Заявление хозяина (`stolen_filed`) и есть розыск: до него
         # полиция машину не изымает, после — изымает у кого угодно
+        # Плата за выдачу со склада изъятых. Ноль — отдают даром:
+        # угнанную машину жертве возвращают бесплатно, она ни в чём не
+        # виновата. Число ставят при изъятии за нарушение — платит тот,
+        # за чью вину машину и забрали
+        ("release_fee", "INTEGER NOT NULL DEFAULT 0"),
         ("stolen_from", "INTEGER NOT NULL DEFAULT 0"),
         ("stolen_at", "INTEGER NOT NULL DEFAULT 0"),
         ("stolen_filed", "INTEGER NOT NULL DEFAULT 0"),
@@ -6487,7 +6492,7 @@ class Database:
             SELECT c.id, c.user_id, c.code, c.until, c.took_at, c.parked,
                    c.parked_id, c.driven, c.plate, c.stolen_from,
                    c.stolen_at, c.stolen_filed, c.at_place, c.plate_first,
-                   c.restamped,
+                   c.restamped, c.release_fee,
                    p.nickname, p.car AS driving, p.seen_at,
                    p.location, p.travel_to, p.arrives_at
             FROM cars c JOIN players p ON p.user_id = c.user_id
@@ -6571,7 +6576,8 @@ class Database:
         return cursor.rowcount > 0
 
     async def impound_car(
-        self, car_id: int, place: str, now: int, owner_id: int = 0
+        self, car_id: int, place: str, now: int, owner_id: int = 0,
+        fee: int = 0,
     ) -> dict | None:
         """Изъять машину на хранение в участок и вернуть её хозяину.
 
@@ -6582,6 +6588,10 @@ class Database:
         `owner_id` — кому возвращать, если на самой машине отметки
         угона уже нет: у перебитой её стирает новый номер, и хозяина
         тогда называет дело, а не строка.
+
+        `fee` — во сколько хозяину обойдётся забрать её обратно. Ноль —
+        отдают даром: угнанную машину жертве возвращают бесплатно, она
+        ни в чём не виновата. Число ставят при изъятии за нарушение.
         """
         async with self.conn.execute(
             "SELECT id, user_id, code, plate, stolen_from FROM cars "
@@ -6606,9 +6616,10 @@ class Database:
             await self.conn.execute(
                 "UPDATE cars SET user_id = ?, parked = 'impound', "
                 "parked_id = 0, at_place = ?, took_at = ?, "
+                "release_fee = ?, "
                 "stolen_from = 0, stolen_at = 0, stolen_filed = 0 "
                 "WHERE id = ?",
-                (owner, place, now, car_id),
+                (owner, place, now, max(0, fee), car_id),
             )
         await self.conn.execute(
             "UPDATE players SET car = '', car_until = 0 "
@@ -6631,7 +6642,7 @@ class Database:
             """
             SELECT c.id, c.user_id, c.code, c.plate, c.plate_first,
                    c.restamped, c.parked, c.at_place, c.until,
-                   c.stolen_from, c.stolen_filed, p.nickname
+                   c.release_fee, c.stolen_from, c.stolen_filed, p.nickname
             FROM cars c JOIN players p ON p.user_id = c.user_id
             WHERE c.at_place = ? AND c.parked IN ('street', 'impound')
               AND (c.until = 0 OR c.until > ?)
@@ -6995,9 +7006,15 @@ class Database:
         return cursor.rowcount > 0
 
     async def unpark_car(self, user_id: int, code: str) -> bool:
-        """Забрать машину с парковки. False — её там нет."""
+        """Забрать машину с парковки. False — её там нет.
+
+        Плата за выдачу гасится здесь же: она берётся один раз, при
+        получении, и забытое число сделало бы следующую выдачу платной
+        за ту же вину.
+        """
         cursor = await self.conn.execute(
-            "UPDATE cars SET parked = '', parked_id = 0, at_place = '' "
+            "UPDATE cars SET parked = '', parked_id = 0, at_place = '', "
+            "release_fee = 0 "
             "WHERE user_id = ? AND code = ? AND parked <> ''",
             (user_id, code),
         )
