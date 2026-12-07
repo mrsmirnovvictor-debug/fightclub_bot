@@ -5037,7 +5037,7 @@ async def test_pressing_stop_calls_off_the_pause(server):
         await page.route("**/api/fight", catch)
 
         await page.locator(".go-row .auto-btn").click()
-        await page.wait_for_selector(".go-row .auto-btn >> text=\u25b6")
+        await page.wait_for_selector(".go-row .auto-btn .auto-mark.play")
 
         await page.wait_for_timeout(900)
         assert sent == [{"action": "auto"}], sent
@@ -5071,7 +5071,7 @@ async def test_the_stop_button_stays_while_the_rival_is_thinking(server):
         assert await page.locator("#turn-go").count() == 0, "ход уже сделан"
         stop = page.locator(".auto-row .auto-btn")
         assert await stop.count() == 1
-        assert await stop.inner_text() == "\u23f9"
+        assert await stop.locator(".auto-mark.stop").count() == 1
         assert await stop.is_enabled()
 
         await page.wait_for_timeout(600)
