@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from bot.game.armed import (
+    APPROACH,
     ARMED_KITS,
+    ART_FACES,
     FRAMES_PER_STRIP,
     GROUPS,
     MOVE_ROWS,
@@ -88,6 +90,7 @@ def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
     for name, row in rows_of(kit):
         url = strip_url(kit, name, row)
         sets[name]["rows"][row] = {
+            "name": row,
             "url": url,
             "file": kit.strips.get(strip_key(name, row), ""),
             "frames": _frames(kit, name, row, book),
@@ -133,6 +136,9 @@ def build_armed(static: Path) -> dict[str, Any]:
         "move_rows": list(MOVE_ROWS),
         "zones": ZONE_GROUP,
         "loops": LOOPS,
+        # Куда смотрит фигура на полосе и насколько боец подаётся вперёд
+        "facing": ART_FACES,
+        "approach": APPROACH,
         "strip": {
             "width": STRIP_WIDTH,
             "height": STRIP_HEIGHT,

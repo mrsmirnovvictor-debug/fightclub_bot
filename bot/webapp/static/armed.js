@@ -12,9 +12,15 @@
 // Появится манифест рядом с полосами — те же поля придут из него, и
 // менять здесь будет нечего.
 //
-// **Правого бойца отражаем целиком.** Зеркалим холст вместе с опорой,
-// а не картинку отдельно: иначе фигура уезжает от своей точки на полу,
-// и оружие оказывается не в той руке.
+// **Бойца разворачиваем к сопернику целиком.** Зеркалим холст вместе с
+// опорой, а не картинку отдельно: иначе фигура уезжает от своей точки
+// на полу. Куда смотрит фигура на самой полосе, знает сервер
+// (`facing`), а кнопка «⇄» рядом с выбором снаряжения позволяет
+// проверить это глазами, не правя код.
+//
+// **И бойцы сходятся.** Замах и шаг подают фигуру к сопернику: без
+// этого удар выглядит ударом по воздуху — оба стоят на своих местах и
+// машут.
 
 var ARMED = null;
 var scene = {
@@ -39,6 +45,26 @@ var scene = {
 // кулачной сцены: боец с топором обязан стоять на том же полу и быть
 // того же роста, иначе две сцены нельзя поставить рядом
 var SCENE = { width: 740, height: 370, floor: 332 };
+
+// Куда смотрит фигура на полосе: сервер говорит один раз на всю
+// графику, кнопка «⇄» правит это на месте, когда полосы перерисуют
+var mirrored = { left: false, right: false };
+
+/** Насколько боец подан к сопернику на этом кадре: от нуля до единицы.
+ *
+ * Замах: первые кадры — сближение, середина — на дистанции удара,
+ * последний — отход. Шаг идёт ровно от кадра к кадру: он и есть
+ * сближение. Остальное на месте: реакция и уклонение — это ответ на
+ * чужой удар, и уходить на них вперёд незачем.
+ */
+function lean(set, row, step, frames) {
+  var last = Math.max(1, frames - 1);
+  if (set === "move" && row === "step") return step / last;
+  if (set !== "attack") return 0;
+  if (step <= 1) return step / 2;
+  if (step >= last) return 0.55;
+  return 1;
+}
 
 function el(id) {
   return document.getElementById(id);
@@ -97,7 +123,7 @@ function warm(kit) {
 
 // ---------- показ ----------
 
-function drawFighter(ctx, kit, side, row, step) {
+function drawFighter(ctx, kit, side, set, row, step) {
   if (!kit || !row || !row.frames.length) return;
   var image = picture(row.url);
   if (!image || !image.complete || !image.naturalWidth) return;
@@ -107,12 +133,16 @@ function drawFighter(ctx, kit, side, row, step) {
   var scale = (SCENE.floor - 20) / ARMED.strip.height;
   var width = rect.w * scale;
   var height = rect.h * scale;
-  var anchor = side === "left" ? SCENE.width * 0.33 : SCENE.width * 0.67;
+  // Куда ему идти: левый сходится вправо, правый влево
+  var toward = side === "left" ? 1 : -1;
+  var close = lean(set, row.name, step, row.frames.length) * ARMED.approach;
+  var anchor = (side === "left" ? SCENE.width * 0.33 : SCENE.width * 0.67)
+    + toward * close;
 
   ctx.save();
   ctx.translate(anchor, SCENE.floor);
-  // Правый смотрит влево: зеркалим вместе с опорой, а не картинку
-  ctx.scale(side === "left" ? 1 : -1, 1);
+  // Боец смотрит на соперника: отражаем того, кто на полосе отвёрнут
+  ctx.scale(mirrored[side] ? -1 : 1, 1);
   ctx.drawImage(
     image, rect.x, rect.y, rect.w, rect.h,
     -width / 2, -height, width, height
@@ -139,11 +169,10 @@ function drawScene() {
     var kit = scene[side];
     if (!kit) return;
     // Тот, кого показывают, играет выбранный ряд; второй стоит в стойке
-    var row = side === scene.who
-      ? rowNow()
-      : kit.sets.move.rows.idle;
-    var step = side === scene.who ? scene.step : 0;
-    drawFighter(ctx, kit, side, row, step);
+    var mine = side === scene.who;
+    var row = mine ? rowNow() : kit.sets.move.rows.idle;
+    var set = mine ? scene.set : "move";
+    drawFighter(ctx, kit, side, set, row, mine ? scene.step : 0);
   });
 }
 
@@ -290,8 +319,27 @@ function pickKit(side) {
   }
 }
 
+/** Кого разворачивать, чтобы оба смотрели друг на друга.
+ *
+ * Фигура на полосе смотрит в одну сторону, и к сопернику её
+ * разворачивает сцена: смотрящего влево отражаем слева, смотрящего
+ * вправо — справа.
+ */
+function faceEachOther() {
+  var left = ARMED.facing === "left";
+  mirrored.left = left;
+  mirrored.right = !left;
+}
+
+function flip(side) {
+  mirrored[side] = !mirrored[side];
+  var key = document.getElementById(side + "-flip");
+  key.classList.toggle("secondary", !mirrored[side]);
+}
+
 function start(data) {
   ARMED = data;
+  faceEachOther();
   var canvas = el("armed-canvas");
   var ratio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = SCENE.width * ratio;
@@ -309,6 +357,11 @@ function start(data) {
       pickKit(side);
     });
     pickKit(side);
+    var key = document.getElementById(side + "-flip");
+    key.classList.toggle("secondary", !mirrored[side]);
+    key.addEventListener("click", function () {
+      flip(side);
+    });
   });
 
   el("who").addEventListener("change", function () {

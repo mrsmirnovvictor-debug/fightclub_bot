@@ -163,3 +163,30 @@ def test_the_mockup_knows_the_sets_and_the_shape_of_a_strip():
     # Повтор ряда — тоже правило, а не выдумка страницы
     assert body["loops"]["ko"] == "hold"
     assert body["loops"]["idle"] == "pingpong"
+
+
+# ---------- разворот и сближение ----------
+
+
+def test_the_scene_knows_which_way_the_figure_looks():
+    """Куда смотрит фигура на полосе — факт о графике, а не решение.
+
+    Сцена разворачивает бойца к сопернику, и ошибка здесь видна сразу:
+    оружие оказывается не с той стороны. Поэтому сторона записана один
+    раз в правилах, а не угадывается страницей.
+    """
+    from bot.game.armed import APPROACH, ART_FACES
+
+    assert ART_FACES in ("left", "right")
+    body = build_armed(STATIC_DIR)
+    assert body["facing"] == ART_FACES
+    # И подача вперёд: без неё удар выглядит ударом по воздуху
+    assert body["approach"] == APPROACH > 0
+
+
+def test_every_row_carries_its_own_name():
+    """Ряд знает, как он зовётся: по имени считают подачу вперёд."""
+    kit = armed_kit("warrior-axe-offhand")
+    body = kit_payload(kit)
+    for name, row in rows_of(kit):
+        assert body["sets"][name]["rows"][row]["name"] == row
