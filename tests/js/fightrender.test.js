@@ -553,8 +553,9 @@ const scene = JSON.parse(
 // Загрузчик на стенде: настоящие манифесты, картинки — метки.
 // `away` — наборы, полосы которых ещё не приехали: у вооружённых линий
 // ряды догоняют при открытой сцене, и сцена обязана это переживать
-function shelf(away) {
+function shelf(away, turned) {
   const late = away || [];
+  const faces = turned || {};
   const books = {};
   for (const line of ["warrior", "tank", "warrior-axe-two"]) {
     books[line] = JSON.parse(
@@ -573,8 +574,10 @@ function shelf(away) {
       late.indexOf(name) >= 0
         ? undefined
         : line + "/" + name + "/" + (row || 0),
-    // Куда смотрит фигура на картинках. Кулачные нарисованы вправо
-    facing: (line) => books[line].facing || "right",
+    // Куда смотрит фигура на картинках. Сегодня вправо и у кулачных,
+    // и у вооружённых; стенд умеет подменить сторону, чтобы проверить
+    // само правило, а не сегодняшнюю графику
+    facing: (line) => faces[line] || books[line].facing || "right",
     // Ряд ищется по зоне, и перевод зон берётся из манифеста — ровно
     // как у настоящего загрузчика: у вооружённых линий рядов меньше,
     // чем зон, и без перевода ни один замах не нашёлся бы
@@ -597,10 +600,10 @@ function shelf(away) {
   };
 }
 
-function paint(it, when, away) {
+function paint(it, when, away, turned) {
   const tape = recorder();
   it.at(when);
-  sandbox.drawStage(tape.ctx, it, shelf(away), scene);
+  sandbox.drawStage(tape.ctx, it, shelf(away, turned), scene);
   return tape.calls;
 }
 
@@ -619,10 +622,11 @@ check("правый боец зеркален, левый — нет", () => {
   same(fighters[1].mirrored, true, "правый зеркален");
 });
 
-// Вооружённые линии нарисованы в другую сторону: фигура с топором
-// смотрит влево, кулачная вправо. Сцена разворачивает бойца к
-// сопернику, а не к стороне экрана, — иначе оружие оказывается не с
-// той стороны, и это видно с первого взгляда
+// Разворот идёт от линии, а не от стороны экрана. Сегодня вооружённые
+// полосы нарисованы вправо, как и кулачные, — и вооружённый слева
+// стоит как есть. Пришлют нарисованные влево — отразить придётся
+// левого, и решать это должен манифест: со «left» в нём бойцы вставали
+// спиной друг к другу, и видно это было с первого взгляда
 check("вооружённого разворачивают по его линии, а не по стороне", () => {
   const it = fightStage({ timing: T });
   it.cast(
@@ -633,11 +637,17 @@ check("вооружённого разворачивают по его лини�
   queue.push(turn([strike()]));
   it.feed(queue.drain());
 
-  const drawn = paint(it, 10);
-  const fighters = drawn.images.filter((one) => !one.background);
-  same(fighters.length, 2, "оба бойца на месте");
-  same(fighters[0].mirrored, true, "левый с топором развёрнут к сопернику");
-  same(fighters[1].mirrored, true, "правый кулачный зеркален, как и был");
+  const drawn = paint(it, 10).images.filter((one) => !one.background);
+  same(drawn.length, 2, "оба бойца на месте");
+  same(drawn[0].mirrored, false, "левый с топором нарисован лицом к правому");
+  same(drawn[1].mirrored, true, "правого отражают, как и в кулачном бою");
+
+  // Та же пара, но полосы нарисованы в другую сторону: отражают
+  // теперь левого, а правый остаётся как есть
+  const back = paint(it, 10, null, { "warrior-axe-two": "left" })
+    .images.filter((one) => !one.background);
+  same(back[0].mirrored, true, "смотрящего влево отражают слева");
+  same(back[1].mirrored, true, "правый кулачный зеркален, как и был");
 });
 
 // Сходятся бойцы навстречу друг другу всегда: связать подход с

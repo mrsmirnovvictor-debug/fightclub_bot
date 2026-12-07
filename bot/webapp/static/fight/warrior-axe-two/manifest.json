@@ -2,7 +2,7 @@
   "version": 1,
   "kit": "warrior-axe-two",
   "title": "Двуручная секира",
-  "facing": "left",
+  "facing": "right",
   "referenceBodyHeight": 230,
   "exact": false,
   "zones": [
