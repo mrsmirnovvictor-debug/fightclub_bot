@@ -36,7 +36,7 @@ import random
 from dataclasses import dataclass, field
 
 from bot.database import Database
-from bot.game.combat import Fighter, random_action, resolve_round
+from bot.game.combat import Fighter, npc_action, resolve_round
 from bot.game.health import now_ts
 from bot.game.services import get_service
 from bot.game.turf import (
@@ -508,9 +508,9 @@ def _fight(
                     break
                 resolve_round(
                     one,
-                    random_action(one, rng),
+                    npc_action(one, rng),
                     target,
-                    random_action(target, rng),
+                    npc_action(target, rng),
                     wave,
                     rng,
                     limit=MAX_WAVES,

@@ -50,7 +50,7 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
-    random_action,
+    npc_action,
     resolve_round,
     spread_heal,
 )
@@ -518,7 +518,7 @@ class TurfWar:
         ]
         if mine:
             for one in mine:
-                self._exchange(siege, one, random_action(siege.party[one], self.rng))
+                self._exchange(siege, one, npc_action(siege.party[one], self.rng))
                 if self._judge(siege) is not None:
                     break
             await count_deeds(self.db, siege.party)
@@ -640,7 +640,7 @@ class TurfWar:
             fighter,
             action,
             foe,
-            random_action(foe, self.rng),
+            npc_action(foe, self.rng),
             siege.wave,
             self.rng,
             # Усталость растянута на длину штурма, а не дуэли

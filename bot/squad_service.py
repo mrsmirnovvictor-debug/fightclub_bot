@@ -30,6 +30,7 @@ from bot.database import Database
 from bot.game.classes import FIGHTER_CLASSES, get_class
 from bot.game.health import now_ts
 from bot.game.squad import (
+    ABILITY_LEVEL,
     SHOWCASE_SIZE,
     SQUAD_LIMIT,
     can_hold,
@@ -38,6 +39,7 @@ from bot.game.squad import (
     reroll_price,
     rerolls_left,
     roll_stars,
+    squad_ability,
 )
 from bot.game.turf import MAX_POSTED, PER_PERSON
 from bot.game.work import week_of
@@ -83,7 +85,46 @@ def restat(npc: Player, stars: int) -> Player:
     npc.intuition = stats.intuition
     npc.endurance = stats.endurance
     npc.free_points = 0
+    # Приём считается по тем же трём числам, что и характеристики, и
+    # выдаётся там же: класс, звёзды, уровень — и ничего больше
+    teach(npc, stars)
     return npc
+
+
+def teach(npc: Player, stars: int) -> str:
+    """Выдать бойцу его классовый приём, если он ему положен.
+
+    Отдаёт код выданного приёма; пусто — выдавать было нечего или он
+    уже выучен. Записи в базу не делает: её делает тот, кто позвал.
+
+    Приёма у бойца не больше одного, и второго правилом не
+    предусмотрено: ступень у него та же, что уровень выдачи, — по ней
+    судья потом и расскажет, что именно сработало.
+    """
+    code = squad_ability(npc.class_code, stars, npc.level)
+    if not code or code in npc.loadout:
+        return ""
+    npc.loadout.slots[code] = ABILITY_LEVEL
+    return code
+
+
+async def ensure_ability(db: Database, npc: Player, stars: int) -> str:
+    """Доучить бойца, который дорос до приёма раньше, чем правило завели.
+
+    Приём выдаёт повышение (`restat`), но бойцы в отрядах доросли до
+    третьего уровня до того, как правило появилось, и ждать от них
+    нового повышения значило бы не выдать приём вовсе — у хозяйского
+    потолка боец может стоять месяцами. Поэтому его доучивает тот, кто
+    первым заглянул в отряд: тем же приёмом, каким в клубе сводят
+    неделю участка и жалованье мэра.
+    """
+    code = teach(npc, stars)
+    if code:
+        # Приёмы лежат своей таблицей, а не полем карточки: сохранять их
+        # надо тем же, чем сохраняет их школа боевых искусств
+        await db.save_abilities(npc.user_id, npc.loadout)
+        logger.info("Боец %s выучил приём %s", npc.user_id, code)
+    return code
 
 
 async def fighters(db: Database, owner_id: int) -> list[tuple[dict, Player]]:
@@ -99,6 +140,7 @@ async def fighters(db: Database, owner_id: int) -> list[tuple[dict, Player]]:
         if npc is None:
             logger.warning("В отряде %s нет карточки бойца %s", owner_id, row["npc_id"])
             continue
+        await ensure_ability(db, npc, int(row["stars"]))
         out.append((row, npc))
     return out
 
@@ -718,6 +760,9 @@ async def companions(
             continue
         if not npc.can_fight(moment):
             continue
+        # В бой боец идёт со своим приёмом, а не с тем, что было до
+        # правила: `Fighter.from_player` берёт слоты из карточки
+        await ensure_ability(db, npc, int(row["stars"]))
         out.append((row, npc))
     return out
 
@@ -754,6 +799,9 @@ async def add_exp(
         levels += 1
     if levels:
         restat(npc, stars)
+        # Приёмы лежат своей таблицей, и карточкой они не сохраняются:
+        # дорос до приёма — записываем его тем же ходом
+        await db.save_abilities(npc.user_id, npc.loadout)
     await db.save_player(npc)
     return levels
 
@@ -761,6 +809,8 @@ async def add_exp(
 __all__ = [
     "SquadError",
     "add_exp",
+    "ensure_ability",
+    "teach",
     "companions",
     "leave_behind",
     "take_along",

@@ -25,6 +25,7 @@ from bot.game.squad import (
     reroll_price,
     rerolls_left,
     roll_stars,
+    squad_ability,
 )
 from bot.game.work import week_of
 from bot.models import Player
@@ -40,6 +41,7 @@ from bot.squad_service import (
     leave_behind,
     reroll,
     showcase,
+    restat,
     take_along,
     to_hospital,
 )
@@ -1073,3 +1075,142 @@ async def test_the_old_npc_rating_is_cleared_on_boot(db):
     assert (await db.get_player(npc.user_id)).rating == 0
     # Живого игрока это не трогает
     assert (await db.get_player(player.user_id)).rating == player.rating
+
+
+# ---------- приём пятизвёздочного ----------
+#
+# Звёздность до сих пор была только скоростью роста: 5⭐ отличался от
+# 1⭐ бонусными очками характеристик — числом в карточке и больше
+# ничем. Приём делает эту разницу видимой в бою.
+
+
+async def a_star_fighter(db, stars: int = 5, level: int = 3):
+    """Боец этой звёздности и этого уровня в отряде игрока."""
+    owner, npc = await a_fighter(db, level=max(level, 1))
+    await db.conn.execute(
+        "UPDATE squad SET stars = ? WHERE npc_id = ?", (stars, npc.user_id)
+    )
+    await db.conn.commit()
+    npc.level = level
+    npc.loadout.slots.clear()
+    await db.save_player(npc)
+    return owner, await db.get_player(npc.user_id)
+
+
+def test_the_five_star_fighter_learns_the_trick_of_his_class():
+    """На третьем уровне пятёрка берёт классовый приём своей ступени.
+
+    Ровно то, что взял бы на этом уровне человек его класса: третья
+    ступень, первый в развилке. Выбора у бойца нет, как нет его и в
+    характеристиках — иначе один и тот же боец у двух игроков вышел бы
+    разным, и объяснить это было бы нечем.
+    """
+    from bot.content.abilities import CHOICES
+    from bot.game.squad import ABILITY_LEVEL, squad_ability
+
+    for code in ("warrior", "rogue", "assassin", "tank"):
+        got = squad_ability(code, 5, ABILITY_LEVEL)
+        assert got == CHOICES[code][ABILITY_LEVEL][0], code
+    # Названия — чтобы правило читалось глазами, а не только кодами
+    assert squad_ability("warrior", 5, 3) == "power_hit"
+    assert squad_ability("tank", 5, 3) == "will_to_win"
+
+
+def test_the_trick_is_the_privilege_of_the_fifth_star():
+    """Четвёрка не получает ничего, и второй уровень тоже.
+
+    Приём — привилегия пятёрки, и в ней вся разница: будь он у всех,
+    звёзды снова читались бы одними бонусными очками.
+    """
+    from bot.game.squad import squad_ability
+
+    for stars in (1, 2, 3, 4):
+        assert squad_ability("warrior", stars, 10) == "", stars
+    for level in (1, 2):
+        assert squad_ability("warrior", 5, level) == "", level
+    # А дальше третьего уровня приём остаётся: он не отбирается
+    assert squad_ability("warrior", 5, 9) == "power_hit"
+
+
+async def test_a_level_up_hands_the_trick_over(db):
+    """Повышение до третьего уровня выдаёт приём само.
+
+    Считается он по тем же трём числам, что и характеристики, и
+    выдаётся там же, где они пересчитываются.
+    """
+    owner, npc = await a_star_fighter(db, stars=5, level=2)
+    assert not npc.loadout.slots, "на втором уровне приёма нет"
+
+    row = await db.squad_row(npc.user_id)
+    npc.level = 3
+    restat(npc, int(row["stars"]))
+
+    # Класс бойца берётся с витрины и каждый раз свой: сверяемся с
+    # правилом, а не с одним выписанным кодом
+    want = squad_ability(npc.class_code, 5, 3)
+    assert want, npc.class_code
+    assert npc.loadout.slots == {want: 3}
+
+
+async def test_the_squad_teaches_those_who_grew_up_before_the_rule(db):
+    """Доросшего раньше правила доучивает первый, кто заглянул в отряд.
+
+    Приём выдаёт повышение, но бойцы в отрядах доросли до третьего
+    уровня до того, как правило появилось: ждать от них нового
+    повышения значило бы не выдать приём вовсе — у хозяйского потолка
+    боец может стоять месяцами.
+    """
+    owner, npc = await a_star_fighter(db, stars=5, level=6)
+    assert not npc.loadout.slots, "правила ещё не было"
+
+    want = squad_ability(npc.class_code, 5, npc.level)
+    rows = await fighters(db, owner.user_id)
+    assert rows[0][1].loadout.slots == {want: 3}
+    # И это записано, а не только показано: в бой боец идёт со своим
+    saved = await db.get_player(npc.user_id)
+    assert saved.loadout.slots == {want: 3}
+
+
+async def test_the_fighter_goes_to_the_fight_with_his_trick(db):
+    """Взятый в бой боец выходит с приёмом в слоте.
+
+    Сам бой читает слоты из карточки (`Fighter.from_player`), и если
+    приём не доехал до карточки — в бою его нет вовсе.
+    """
+    from bot.game.combat import Fighter
+
+    owner, npc = await a_star_fighter(db, stars=5, level=4)
+    await take_along(db, owner, npc.user_id)
+
+    party = await companions(db, owner.user_id, WEEK)
+    assert [one[1].user_id for one in party] == [npc.user_id]
+    fighter = Fighter.from_player(party[0][1])
+    assert squad_ability(npc.class_code, 5, npc.level) in fighter.loadout
+
+
+async def test_the_four_star_fighter_goes_to_the_fight_without_a_trick(db):
+    """Четвёрке приёма не выдают ни на каком уровне."""
+    owner, npc = await a_star_fighter(db, stars=4, level=9)
+    await take_along(db, owner, npc.user_id)
+
+    party = await companions(db, owner.user_id, WEEK)
+    assert not party[0][1].loadout.slots
+
+
+async def test_the_trick_survives_the_level_up_that_gave_it(db):
+    """Выданный повышением приём записан, а не остался в памяти.
+
+    Приёмы лежат своей таблицей, и карточкой бойца не сохраняются:
+    забудь их записать — в бой он выйдет без приёма, и понять почему
+    будет нечем.
+    """
+    owner, npc = await a_star_fighter(db, stars=5, level=2)
+    row = await db.squad_row(npc.user_id)
+    owner = await db.get_player(owner.user_id)
+
+    levels = await add_exp(db, npc, int(row["stars"]), owner, 100_000)
+
+    assert levels >= 1, "опыта хватило на уровень"
+    want = squad_ability(npc.class_code, 5, npc.level)
+    saved = await db.get_player(npc.user_id)
+    assert saved.loadout.slots == {want: 3}

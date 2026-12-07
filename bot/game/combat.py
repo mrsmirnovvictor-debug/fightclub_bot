@@ -748,6 +748,52 @@ def random_action(fighter: Fighter, rng: random.Random | None = None) -> Action:
     )
 
 
+# Пока здоровье выше этой доли, лечебный приём боец не трогает. Нажатый
+# на полном здоровье, он вылечил бы ноль и сгорел зря: цена списывается
+# нажатием, а не исцелением
+HEAL_FLOOR = 0.9
+
+
+def npc_press(fighter: Fighter) -> list[str]:
+    """Какие приёмы нажимает боец без кнопок. Отдаёт нажатое.
+
+    **Жмёт при первой возможности.** У бойца нет ни глаз, ни расчёта:
+    своего ума ему не пишут нарочно — отряд должен помогать хозяину, а
+    не играть за него. Накопилось на приём — пускает в дело.
+
+    **Кроме лечения.** Его он бережёт, пока здоровье почти целое:
+    нажатый на полном, оно вылечило бы ноль и сгорело бы впустую.
+    Правило идёт от действия приёма, а не от класса: лечит у танка
+    классовый, но завтра лечебный может достаться кому угодно, и
+    второе такое же правило разошлось бы с первым.
+    """
+    from bot.content.abilities import CATALOGUE
+
+    pressed: list[str] = []
+    for code in list(fighter.loadout.slots):
+        if not fighter.can_use(code):
+            continue
+        ability = CATALOGUE.get(code)
+        if ability is None:  # pragma: no cover - приём стёрли из каталога
+            continue
+        if ability.heal and fighter.hp > fighter.max_hp * HEAL_FLOOR:
+            continue
+        fighter.use(code)
+        pressed.append(code)
+    return pressed
+
+
+def npc_action(fighter: Fighter, rng: random.Random | None = None) -> Action:
+    """Ход того, у кого нет кнопок: сперва приём, потом удар и блок.
+
+    Один вход на все службы, где ходят не игроки: рейд, групповой бой,
+    ограбление и точки города. Разойдись они — боец отряда в рейде
+    дрался бы иначе, чем на точке, и объяснить это было бы нечем.
+    """
+    npc_press(fighter)
+    return random_action(fighter, rng)
+
+
 def validate_action(action: Action, fighter: Fighter) -> None:
     """Неполный выбор допустим, чужие блоки — нет."""
     if action.block and action.block not in fighter.block_options():

@@ -37,7 +37,7 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
-    random_action,
+    npc_action,
     resolve_round,
     spread_heal,
 )
@@ -925,7 +925,7 @@ class RaidService:
             return
         for user_id in mine:
             self._exchange(
-                session, user_id, random_action(session.fighters[user_id], self.rng)
+                session, user_id, npc_action(session.fighters[user_id], self.rng)
             )
             if self._judge(session) is not None:
                 break

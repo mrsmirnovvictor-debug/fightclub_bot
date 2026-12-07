@@ -54,7 +54,7 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
-    random_action,
+    npc_action,
     resolve_round,
     spread_heal,
 )
@@ -720,7 +720,7 @@ class RobberyService:
         # У патрульного нет ни аккаунта, ни кнопок: он бьёт и
         # закрывается сам, тем же броском, каким дерётся охрана точки
         if user_id < 0:
-            return random_action(fighter, self.rng)
+            return npc_action(fighter, self.rng)
         return raid.choices.get(user_id, Choice()).to_action(
             fighter.attacks_per_round
         )

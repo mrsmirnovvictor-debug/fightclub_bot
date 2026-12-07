@@ -10163,6 +10163,13 @@ def squad_state(rows: int = 2) -> dict:
             "state_text": "В больнице" if number == 1 else "Свободен",
             "spot": "",
             "in_party": False,
+            # Приём есть только у пятизвёздочного; здесь им становится
+            # третий, чтобы в списке было видно и с приёмом, и без
+            "trick": (
+                {"code": "breach", "title": "Пролом", "icon": "💥", "note": ""}
+                if number == 2
+                else None
+            ),
         }
         for number in range(rows)
     ]
@@ -10191,6 +10198,12 @@ async def test_the_squad_lists_its_fighters_with_class_and_stars(server):
         hurt = page.locator(".squad-row.hurt")
         assert await hurt.count() == 1
         assert "В больнице" in await hurt.inner_text()
+
+        # Приём пятизвёздочного виден в списке: отряд собирают здесь же,
+        # и ходить за этим в карточку пришлось бы перед каждым боем
+        rows_said = await page.locator(".squad-row .squad-said").all_inner_texts()
+        assert "💥 Пролом" in rows_said[2], rows_said[2]
+        assert "Пролом" not in rows_said[0] and "Пролом" not in rows_said[1]
         await browser.close()
 
 

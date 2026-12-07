@@ -978,7 +978,7 @@ async def test_a_siege_splashes_the_garrison_and_blesses_the_squad(db, monkeypat
     # Гарнизон закрывает ноги и бьёт по ним же: тогда удар в голову
     # дойдёт наверняка, и мимо блока он не пройдёт
     monkeypatch.setattr(
-        "bot.turf_war.random_action",
+        "bot.turf_war.npc_action",
         lambda fighter, rng: Action(attacks=[LEGS], block=[LEGS]),
     )
     try:
@@ -1368,3 +1368,90 @@ def test_every_ability_the_engine_can_name_is_in_the_catalogue():
     for code, ability in CATALOGUE.items():
         assert ability.code == code, code
         assert ability.title, code
+
+
+# ---------- приём у того, у кого нет кнопок ----------
+#
+# Боец отряда и городская охрана ходят броском: своего ума им не пишут
+# нарочно — отряд должен помогать хозяину, а не играть за него. Но
+# приём, который никто не нажимает, это не приём, а надпись в карточке.
+
+
+def armed_npc(class_code: str = "warrior", code: str = "power_hit"):
+    """Боец с выученным приёмом и полной шкалой энергии."""
+    from bot.game.abilities import Loadout
+    from bot.game.classes import get_class
+    from bot.game.combat import Fighter
+
+    one = get_class(class_code)
+    fighter = Fighter(
+        user_id=-100, name="Боец", fclass=one, stats=one.base_stats, level=3
+    )
+    fighter.hp = fighter.max_hp
+    fighter.loadout = Loadout(slots={code: 3})
+    fighter.energy = 99
+    return fighter
+
+
+def test_the_npc_presses_his_trick_at_the_first_chance():
+    """Накопилось — нажал. Ждать удобного случая боец не умеет."""
+    from bot.game.combat import npc_press
+
+    fighter = armed_npc()
+    assert npc_press(fighter) == ["power_hit"]
+    assert [one.ability.code for one in fighter.charges] == ["power_hit"]
+    # Цена списана, и второй раз тот же приём не кладётся
+    assert fighter.energy == 99 - fighter.loadout.cost_of("power_hit")
+    assert npc_press(fighter) == []
+
+
+def test_the_npc_saves_the_healing_for_a_wound():
+    """Лечение боец бережёт, пока здоровье почти целое.
+
+    Нажатое на полном здоровье, оно вылечило бы ноль и сгорело бы
+    впустую: цена списывается нажатием, а не исцелением.
+    """
+    from bot.game.combat import HEAL_FLOOR, npc_press
+
+    fighter = armed_npc("tank", "will_to_win")
+    assert npc_press(fighter) == [], "на целом здоровье лечение не жмут"
+
+    fighter.hp = int(fighter.max_hp * HEAL_FLOOR) - 1
+    assert npc_press(fighter) == ["will_to_win"]
+
+
+def test_the_npc_without_energy_presses_nothing():
+    """Без энергии приёма нет — как и у человека."""
+    from bot.game.combat import npc_press
+
+    fighter = armed_npc()
+    fighter.energy = 0
+    assert npc_press(fighter) == []
+    assert not fighter.charges
+
+
+def test_the_npc_turn_is_a_trick_and_a_random_swing():
+    """Ход бойца — это приём плюс обычный бросок удара и блока."""
+    import random
+
+    from bot.game.combat import npc_action
+
+    fighter = armed_npc()
+    action = npc_action(fighter, random.Random(3))
+    assert len(action.attacks) == len(fighter.weapons)
+    assert action.block in fighter.block_options()
+    assert [one.ability.code for one in fighter.charges] == ["power_hit"]
+
+
+def test_a_fighter_without_tricks_acts_as_before():
+    """Без выученного приёма ход — тот же чистый бросок."""
+    import random
+
+    from bot.game.combat import npc_action, random_action
+
+    bare = armed_npc()
+    bare.loadout.slots.clear()
+    mine = npc_action(bare, random.Random(5))
+    theirs = random_action(armed_npc(), random.Random(5))
+    assert mine.attacks == theirs.attacks and mine.block == theirs.block
+    assert not bare.charges

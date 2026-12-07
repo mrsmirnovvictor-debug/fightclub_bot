@@ -73,7 +73,32 @@ def fighter_row(row: dict, npc: Player, now: int | None = None) -> dict[str, Any
         "spot": row["spot"],
         # Идёт ли с хозяином в групповой бой и в рейд
         "in_party": bool(row["in_party"]),
+        # Приём пятизвёздочного: без этой строки звёздность снова
+        # читалась бы одними бонусными очками характеристик
+        "trick": trick_of(npc),
     }
+
+
+def trick_of(npc: Player) -> dict[str, Any] | None:
+    """Приём бойца для экрана. Пусто — приёма у него нет.
+
+    Приём у бойца один, и выбирать из слотов не приходится: берём
+    первый, какой есть. Появись у бойцов второй — правило придётся
+    написать здесь же, а не раздать по экранам.
+    """
+    from bot.content.abilities import get_ability
+
+    for code in npc.loadout.slots:
+        ability = get_ability(code)
+        if ability is None:  # pragma: no cover - приём стёрли из каталога
+            continue
+        return {
+            "code": ability.code,
+            "title": ability.title,
+            "icon": ability.icon,
+            "note": ability.note,
+        }
+    return None
 
 
 async def build_squad(
@@ -194,6 +219,7 @@ async def build_gear(
         "face": recruit_face(int(row["face"])),
         "state": state,
         "state_text": said,
+        "trick": trick_of(npc),
         # На бойце, при бойце и у хозяина. Третий список — то, что
         # можно выдать: надетое с себя хозяин снимает сам
         "worn": [item_payload(npc, owned) for owned in npc.equipped],

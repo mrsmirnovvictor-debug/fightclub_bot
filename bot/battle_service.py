@@ -46,7 +46,7 @@ from bot.game.combat import (
     Fighter,
     group_aftermath,
     heal_line,
-    random_action,
+    npc_action,
     resolve_round,
     spread_heal,
 )
@@ -908,7 +908,7 @@ class BattleService:
         # дерётся охрана точки. Своего ума ему не пишем: отряд должен
         # помогать хозяину, а не играть за него
         if user_id < 0:
-            return random_action(fighter, self.rng)
+            return npc_action(fighter, self.rng)
         return session.choices.get(user_id, Choice()).to_action(
             fighter.attacks_per_round
         )

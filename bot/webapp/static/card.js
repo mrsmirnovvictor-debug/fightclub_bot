@@ -11878,6 +11878,13 @@ function squadRow(one) {
   body.append(name, said);
   row.appendChild(body);
 
+  // Приём пятизвёздочного: его видно в списке, а не только в
+  // карточке. Отряд собирают перед боем и сравнивают бойцов здесь же —
+  // ходить за этим в шесть карточек пришлось бы каждый раз
+  if (one.trick) {
+    said.textContent += " · " + one.trick.icon + " " + one.trick.title;
+  }
+
   const stars = document.createElement("span");
   stars.className = "squad-stars";
   stars.textContent = starMark(one.stars);
@@ -11894,7 +11901,8 @@ async function openFighter(npcId) {
     el("sheet-title").textContent =
       card.name + " [" + card.level + "] " + starMark(card.stars);
     el("sheet-note").textContent =
-      card.fclass.emoji + " " + card.fclass.title + " · " + card.state_text;
+      card.fclass.emoji + " " + card.fclass.title + " · " + card.state_text
+      + (card.trick ? " · " + card.trick.icon + " " + card.trick.title : "");
     const list = el("sheet-list");
     list.textContent = "";
     list.appendChild(fighterCard(card));
