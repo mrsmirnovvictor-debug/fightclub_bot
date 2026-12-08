@@ -10,18 +10,22 @@
 сцены одни. Разойдись они — боец и босс встали бы в одном кадре
 разного роста.
 
-**Кадры пока режутся ровной сеткой.** Полоса — шесть поз в картинке
-2172×724, и ровная нарезка по 362 точки режет кувалду на широком
-замахе: в карточке художника сказано, что плотные пиксели пересекают
-границы ячеек на всех 23 полосах босса. Точную разметку по силуэтам
-даёт `--measure`, но для неё нужны сами полосы, а до бакета
-дотягивается не всякая машина. Поэтому сетка честно помечена в
-манифесте (`exact: false`).
+**Кадры режутся по силуэтам, если есть по чему.** Полоса — шесть поз в
+картинке 2172×724, и ровная нарезка по 362 точки режет кувалду на
+широком замахе: в карточке художника сказано, что плотные пиксели
+пересекают границы ячеек на всех 23 полосах босса. Разметку считает
+`scripts/stripmeasure.py`; где полос нет, остаётся сетка, и манифест
+честно говорит об этом (`exact: false`).
 
 Запуск:
 
     python3 scripts/raid_manifest.py              # сеткой, из таблицы
     python3 scripts/raid_manifest.py --measure ./strips   # по силуэтам
+    python3 scripts/raid_manifest.py --fetch      # скачать и обмерить
+
+`--measure` берёт полосы из папки, где они лежат по тем же путям, что
+в бакете (`<линия>/<файл>`), `--fetch` докачивает недостающие туда же.
+Качать их умеет только машина, которой открыт бакет.
 """
 
 from __future__ import annotations
@@ -38,10 +42,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from armed_manifest import (  # noqa: E402
     REFERENCE_BODY,
     ROW_ALIAS,
+    SCALE,
     STATIC,
+    STRIPS,
     TIMING_MS,
     grid_frames,
 )
+from stripmeasure import frame_body, gather  # noqa: E402
 from bot.game.armed import FRAMES_PER_STRIP  # noqa: E402
 from bot.game.raidart import (  # noqa: E402
     RAID_LINES,
@@ -80,10 +87,17 @@ def alias_of(line: RaidLine) -> dict[str, str]:
     return dict(ROW_ALIAS)
 
 
-def build(line: RaidLine) -> dict:
-    """Манифест линии: наборы, ряды, кадры и адреса полос."""
+def build(line: RaidLine, measured: dict[str, list] | None = None) -> dict:
+    """Манифест линии: наборы, ряды, кадры и адреса полос.
+
+    `measured` — обмеренные кадры по ключу полосы. Чего в нём нет, то
+    уедет ровной сеткой, и манифест скажет об этом честно: `exact`
+    стоит только у линии, обмеренной целиком.
+    """
+    measured = measured or {}
     sets: dict[str, dict] = {}
     row_map: dict[str, list[str]] = {}
+    exact = bool(measured)
     for name, row in rows_of(line):
         set_body = sets.setdefault(
             name, {"rows": 0, "columns": FRAMES_PER_STRIP, "urls": [], "frames": []}
@@ -91,7 +105,16 @@ def build(line: RaidLine) -> dict:
         names = row_map.setdefault(name, [])
         names.append(scene_row(row))
         set_body["urls"].append(strip_url(line, name, row))
-        set_body["frames"].extend(grid_frames(len(names) - 1))
+        number = len(names) - 1
+        shots = measured.get(strip_key(name, row))
+        if shots:
+            set_body["frames"].extend(
+                frame_body(shot, number, step, SCALE, HOLD_MS.get(name, 100))
+                for step, shot in enumerate(shots)
+            )
+        else:
+            exact = False
+            set_body["frames"].extend(grid_frames(number))
         set_body["rows"] = len(names)
 
     return {
@@ -103,8 +126,9 @@ def build(line: RaidLine) -> dict:
         "facing": line.facing,
         "referenceBodyHeight": REFERENCE_BODY,
         # Размечены ли кадры по силуэтам. Ложь здесь дороже пустоты:
-        # по этому полю видно, можно ли верить прямоугольникам
-        "exact": False,
+        # по этому полю видно, можно ли верить прямоугольникам, — и
+        # стоит она только у линии, обмеренной целиком
+        "exact": exact,
         "zones": list(ZONES),
         "rowAlias": alias_of(line),
         "rowMap": row_map,
@@ -117,34 +141,62 @@ def build(line: RaidLine) -> dict:
     }
 
 
+def measure(line: RaidLine, into: Path, download: bool) -> dict[str, list]:
+    """Обмерить полосы линии по силуэтам."""
+    return gather(
+        [
+            (
+                strip_key(name, row),
+                line.folder,
+                line.strips.get(strip_key(name, row), ""),
+                strip_url(line, name, row),
+            )
+            for name, row in rows_of(line)
+        ],
+        into,
+        FRAMES_PER_STRIP,
+        download,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--measure", metavar="DIR",
-        help="папка со скачанными полосами: размечать по силуэтам",
+        help="папка с полосами: размечать по силуэтам",
+    )
+    parser.add_argument(
+        "--fetch", action="store_true",
+        help="скачать недостающие полосы из бакета и обмерить",
     )
     asked = parser.parse_args()
-    if asked.measure:
-        print(
-            "Разметка по силуэтам ещё не написана: для неё нужны сами "
-            "полосы, а до бакета дотягивается не всякая машина.",
-            file=sys.stderr,
-        )
-        return 2
+    into = Path(asked.measure) if asked.measure else STRIPS
+    if asked.fetch and not asked.measure:
+        into.mkdir(parents=True, exist_ok=True)
 
     for line in RAID_LINES:
+        shots = (
+            measure(line, into, asked.fetch)
+            if (asked.measure or asked.fetch)
+            else {}
+        )
         where = STATIC / line.code
         where.mkdir(parents=True, exist_ok=True)
-        book = build(line)
+        book = build(line, shots)
         (where / "manifest.json").write_text(
             json.dumps(book, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         rows = sum(one["rows"] for one in book["sets"].values())
         walks = "шаг есть" if "step" in line.moves else "бьёт с места"
+        how = (
+            "по силуэтам" if book["exact"]
+            else f"сеткой, обмерено {len(shots)} из {rows}"
+            if shots else "ровной сеткой"
+        )
         print(
             f"{line.code}: рядов {rows}, "
-            f"кадров {rows * FRAMES_PER_STRIP}, {walks}"
+            f"кадров {rows * FRAMES_PER_STRIP}, {walks}, {how}"
         )
     return 0
 

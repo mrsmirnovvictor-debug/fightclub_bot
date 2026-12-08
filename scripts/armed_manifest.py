@@ -5,21 +5,24 @@
 этим скриптом: полос сорок восемь, кадров под триста, и выписанный
 руками список разошёлся бы с таблицей снаряжений в первый же день.
 
-**Пока кадры режутся ровной сеткой.** Полоса — шесть поз в одной
-картинке 2172×724, и ровная нарезка по 362 точки режет оружие на
+**Кадры режутся по силуэтам, если есть по чему.** Полоса — шесть поз в
+одной картинке 2172×724, и ровная нарезка по 362 точки режет оружие на
 широких замахах и на падении: на полосе нокаута все пять границ
-пересекают видимые пиксели. Точную разметку даёт `--measure`, но для
-неё нужны сами полосы — а до бакета дотягивается не всякая машина.
-Поэтому сетка остаётся запасным вариантом и честно помечена в
-манифесте (`exact: false`).
+пересекают видимые пиксели. Разметку по силуэтам считает
+`scripts/stripmeasure.py` — разрезы по просветам между позами, плотные
+прямоугольники и опора под подошвами. Для неё нужны сами полосы, а до
+бакета дотягивается не всякая машина; где их нет, остаётся сетка, и
+манифест честно говорит об этом (`exact: false`).
 
 Запуск:
 
     python3 scripts/armed_manifest.py              # сеткой, из таблицы
     python3 scripts/armed_manifest.py --measure ./strips   # по силуэтам
+    python3 scripts/armed_manifest.py --fetch      # скачать и обмерить
 
-Во втором случае в папке лежат скачанные полосы теми же именами, что в
-таблице снаряжений.
+`--measure` берёт полосы из папки, где они лежат по тем же путям, что
+в бакете (`<снаряжение>/<файл>`), `--fetch` докачивает недостающие
+туда же. Качать их умеет только машина, которой открыт бакет.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 from bot.game.armed import (  # noqa: E402
     ARMED_KITS,
@@ -43,6 +47,7 @@ from bot.game.armed import (  # noqa: E402
     strip_key,
     strip_url,
 )
+from stripmeasure import frame_body, gather  # noqa: E402
 from bot.webapp.armed import (  # noqa: E402
     CELL_WIDTH,
     FOOT_PAD,
@@ -51,6 +56,11 @@ from bot.webapp.armed import (  # noqa: E402
 )
 
 STATIC = ROOT / "bot" / "webapp" / "static" / "fight"
+
+# Куда складывать скачанные полосы. Отдельная папка и не в репозитории:
+# полосы — чужие данные и весят десятки мегабайт, держать их рядом с
+# кодом незачем. Путь переопределяется ключом `--measure`
+STRIPS = ROOT.parent / "fightclub-strips"
 
 # Рост эталонного тела в логических единицах сцены. То же число, что у
 # кулачных линий: боец с топором обязан быть ростом с безоружного,
@@ -143,10 +153,17 @@ def grid_frames(row_number: int) -> list[dict]:
     return out
 
 
-def build(kit: ArmedKit) -> dict:
-    """Манифест снаряжения: наборы, ряды, кадры и адреса полос."""
+def build(kit: ArmedKit, measured: dict[str, list] | None = None) -> dict:
+    """Манифест снаряжения: наборы, ряды, кадры и адреса полос.
+
+    `measured` — обмеренные кадры по ключу полосы. Чего в нём нет, то
+    уедет ровной сеткой, и манифест скажет об этом честно: `exact`
+    стоит только у снаряжения, обмеренного целиком.
+    """
+    measured = measured or {}
     sets: dict[str, dict] = {}
     row_map: dict[str, list[str]] = {}
+    exact = bool(measured)
     for name, row in rows_of(kit):
         set_body = sets.setdefault(
             name, {"rows": 0, "columns": FRAMES_PER_STRIP, "urls": [], "frames": []}
@@ -159,7 +176,16 @@ def build(kit: ArmedKit) -> dict:
         # когда до неё доедет номер руки
         names.append(scene_row(row))
         set_body["urls"].append(strip_url(kit, name, row))
-        set_body["frames"].extend(grid_frames(len(names) - 1))
+        number = len(names) - 1
+        shots = measured.get(strip_key(name, row))
+        if shots:
+            set_body["frames"].extend(
+                frame_body(shot, number, step, SCALE, HOLD_MS.get(name, 100))
+                for step, shot in enumerate(shots)
+            )
+        else:
+            exact = False
+            set_body["frames"].extend(grid_frames(number))
         set_body["rows"] = len(names)
 
     return {
@@ -169,8 +195,9 @@ def build(kit: ArmedKit) -> dict:
         "facing": ART_FACES,
         "referenceBodyHeight": REFERENCE_BODY,
         # Размечены ли кадры по силуэтам. Ложь здесь дороже пустоты:
-        # по этому полю видно, можно ли верить прямоугольникам
-        "exact": False,
+        # по этому полю видно, можно ли верить прямоугольникам, — и
+        # стоит она только у снаряжения, обмеренного целиком
+        "exact": exact,
         "zones": ["head", "chest", "belly", "belt", "legs"],
         "rowAlias": alias_of(kit),
         "rowMap": row_map,
@@ -181,33 +208,64 @@ def build(kit: ArmedKit) -> dict:
     }
 
 
+def measure(kit: ArmedKit, into: Path, download: bool) -> dict[str, list]:
+    """Обмерить полосы снаряжения по силуэтам."""
+    return gather(
+        [
+            (
+                strip_key(name, row),
+                kit.folder,
+                kit.strips.get(strip_key(name, row), ""),
+                strip_url(kit, name, row),
+            )
+            for name, row in rows_of(kit)
+        ],
+        into,
+        FRAMES_PER_STRIP,
+        download,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--measure", metavar="DIR",
-        help="папка со скачанными полосами: размечать по силуэтам",
+        help="папка с полосами: размечать по силуэтам",
+    )
+    parser.add_argument(
+        "--fetch", action="store_true",
+        help="скачать недостающие полосы из бакета и обмерить",
     )
     asked = parser.parse_args()
-    if asked.measure:
-        print(
-            "Разметка по силуэтам ещё не написана: для неё нужны сами "
-            "полосы, а до бакета дотягивается не всякая машина.",
-            file=sys.stderr,
-        )
-        return 2
+    into = Path(asked.measure) if asked.measure else STRIPS
+    if asked.fetch and not asked.measure:
+        into.mkdir(parents=True, exist_ok=True)
 
     for kit in ARMED_KITS:
         if not kit.folder:
             continue
+        shots = (
+            measure(kit, into, asked.fetch)
+            if (asked.measure or asked.fetch)
+            else {}
+        )
         where = STATIC / kit.code
         where.mkdir(parents=True, exist_ok=True)
-        book = build(kit)
+        book = build(kit, shots)
         (where / "manifest.json").write_text(
             json.dumps(book, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         rows = sum(one["rows"] for one in book["sets"].values())
-        print(f"{kit.code}: рядов {rows}, кадров {rows * FRAMES_PER_STRIP}")
+        how = (
+            "по силуэтам" if book["exact"]
+            else f"сеткой, обмерено {len(shots)} из {rows}"
+            if shots else "ровной сеткой"
+        )
+        print(
+            f"{kit.code}: рядов {rows}, "
+            f"кадров {rows * FRAMES_PER_STRIP}, {how}"
+        )
     return 0
 
 
