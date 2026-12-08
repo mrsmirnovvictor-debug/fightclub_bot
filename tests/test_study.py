@@ -299,8 +299,14 @@ async def test_the_road_is_locked_while_the_lesson_runs(db):
     player = await stand(db, make_player())
     await enrol(db, player, "cadet", moment_at())
     player.location = RANGE
+    # Ждём не просто открытой двери, а часа, в который занятие ещё
+    # влезает целиком: дверь открыта и за час до закрытия, но
+    # двухчасовое занятие с него не начинают. Без второго условия
+    # проверка падала по настоящим часам — в тот час, когда прогон до
+    # неё доходил
+    course = get_course("cadet")
     moment = now_ts()
-    while not get_course("cadet").open_now(moment):
+    while not (course.open_now(moment) and course.fits_today(moment)):
         moment += 60 * 60
     await attend(db, player, moment)
 
