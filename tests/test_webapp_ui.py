@@ -25302,6 +25302,35 @@ async def test_the_armed_mockup_steps_frame_by_frame_and_picks_the_hand(server):
         await browser.close()
 
 
+async def test_the_boss_does_not_turn_his_back_on_the_squad(server):
+    """Босса, нарисованного влево, стенд справа не разворачивает.
+
+    Та самая ошибка, что была с вооружённым воином: одна сторона на
+    всю графику — и бойцы встают спиной друг к другу. У босса полосы
+    нарисованы уже смотрящими на игрока, у охраны — вправо, как у
+    всех, и зеркалит стенд их по-разному.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_armed(pw, server)
+
+        # Слева снаряжение игрока (вправо), справа босс (влево)
+        await page.select_option("#left-kit", "tank-bat")
+        await page.select_option("#right-kit", "cellar_boss")
+        looks = await page.evaluate("() => [mirrored.left, mirrored.right]")
+        assert looks == [False, False], "оба уже смотрят друг на друга"
+
+        # Поставили справа охрану — её разворачивать надо
+        await page.select_option("#right-kit", "military_guard-sword")
+        looks = await page.evaluate("() => [mirrored.left, mirrored.right]")
+        assert looks == [False, True]
+
+        # А босса слева — наоборот
+        await page.select_option("#left-kit", "cellar_boss")
+        looks = await page.evaluate("() => [mirrored.left, mirrored.right]")
+        assert looks == [True, True]
+        await browser.close()
+
+
 async def test_the_bench_shows_the_raid_rows_each_line_really_has(server):
     """Босс казино даёт пять зон и шаг, охрана — три группы и бой с места.
 

@@ -44,7 +44,6 @@ from armed_manifest import (  # noqa: E402
 )
 from bot.game.armed import FRAMES_PER_STRIP  # noqa: E402
 from bot.game.raidart import (  # noqa: E402
-    ART_FACES,
     RAID_LINES,
     ZONES,
     RaidLine,
@@ -99,7 +98,9 @@ def build(line: RaidLine) -> dict:
         "version": 1,
         "line": line.code,
         "title": line.title,
-        "facing": ART_FACES,
+        # Сторона у каждой линии своя: босса нарисовали смотрящим
+        # влево, под его место справа, охрану — вправо
+        "facing": line.facing,
         "referenceBodyHeight": REFERENCE_BODY,
         # Размечены ли кадры по силуэтам. Ложь здесь дороже пустоты:
         # по этому полю видно, можно ли верить прямоугольникам

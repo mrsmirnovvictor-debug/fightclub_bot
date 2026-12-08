@@ -337,6 +337,9 @@ function pickKit(side) {
   var code = el(side + "-kit").value;
   scene[side] = kitOf(code);
   warm(scene[side]);
+  // Сторона своя у каждой линии: сменили линию — пересчитали разворот,
+  // иначе босс, нарисованный влево, встал бы спиной к сопернику
+  faceEachOther();
   if (side === scene.who) {
     pickRows();
     aimRow();
@@ -344,16 +347,32 @@ function pickKit(side) {
   }
 }
 
+/** Куда смотрит фигура этой линии на своей полосе.
+ *
+ * Сторона у каждой линии своя: босса казино нарисовали смотрящим
+ * влево, сразу под его место справа, а снаряжения игрока и охрану
+ * базы — вправо. Общее поле выдачи остаётся запасным ответом: оно
+ * верно для всей графики игрока.
+ */
+function facingOf(kit) {
+  return (kit && kit.facing) || ARMED.facing;
+}
+
 /** Кого разворачивать, чтобы оба смотрели друг на друга.
  *
  * Фигура на полосе смотрит в одну сторону, и к сопернику её
  * разворачивает сцена: смотрящего влево отражаем слева, смотрящего
- * вправо — справа.
+ * вправо — справа. Спрашиваем у каждой стороны свою линию: поставь
+ * босса, нарисованного влево, рядом с бойцом, нарисованным вправо, —
+ * и общий ответ развернул бы спиной одного из них.
  */
 function faceEachOther() {
-  var left = ARMED.facing === "left";
-  mirrored.left = left;
-  mirrored.right = !left;
+  ["left", "right"].forEach(function (side) {
+    var looks = facingOf(scene[side]);
+    mirrored[side] = side === "left" ? looks === "left" : looks !== "left";
+    var key = document.getElementById(side + "-flip");
+    if (key) key.classList.toggle("secondary", !mirrored[side]);
+  });
 }
 
 function flip(side) {
@@ -364,7 +383,6 @@ function flip(side) {
 
 function start(data) {
   ARMED = data;
-  faceEachOther();
   var canvas = el("armed-canvas");
   var ratio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = SCENE.width * ratio;

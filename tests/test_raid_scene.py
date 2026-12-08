@@ -21,7 +21,6 @@ import pytest
 from bot.game.armed import FRAMES_PER_STRIP, GROUPS, SETS
 from bot.game.raidart import (
     ALL_RAID_LINES,
-    ART_FACES,
     CELLAR_BOSS,
     GUARD_PISTOL,
     GUARD_SWORD,
@@ -131,6 +130,26 @@ def test_the_strips_live_under_the_raid_folder_of_the_bucket():
             assert file.endswith(".png") and "-strip-v" in file, file
 
 
+def test_the_boss_is_drawn_facing_his_own_place_and_the_guard_is_not():
+    """Сторона — свойство линии: босса нарисовали влево, охрану вправо.
+
+    Босс стоит справа, игрок слева — и художник нарисовал его уже
+    смотрящим на игрока, разворачивать его не надо. Охрану рисовали в
+    полоборота вправо, как и всю остальную графику. Один общий ответ
+    на двоих развернул бы спиной кого-то одного, и видно это с первого
+    взгляда на экран.
+    """
+    from bot.game.armed import ART_FACES as PLAYER_FACES
+    from bot.game.raidart import FACES_LEFT, FACES_RIGHT
+
+    assert CELLAR_BOSS.facing == FACES_LEFT
+    assert GUARD_PISTOL.facing == GUARD_SWORD.facing == FACES_RIGHT
+    # У снаряжений игрока сторона своя и прежняя: правая
+    assert PLAYER_FACES == FACES_RIGHT
+    for line in RAID_LINES:
+        assert line.facing in (FACES_LEFT, FACES_RIGHT), line.code
+
+
 def test_a_raid_line_is_not_a_class_and_not_a_kit():
     """Линию рейда узнают по коду, и чужой код ею не считается."""
     from bot.game.armed import ALL_ARMED_LINES
@@ -176,7 +195,7 @@ def test_the_raid_manifest_holds_together(code):
     book = manifest(code)
     line = raid_line(code)
 
-    assert book["facing"] == ART_FACES
+    assert book["facing"] == line.facing
     assert book["line"] == code
     # Сетка честно помечена: по этому полю видно, можно ли верить
     # прямоугольникам, и пока полос никто не мерил — нельзя
@@ -296,6 +315,11 @@ def test_the_bench_asks_the_line_how_many_rows_it_has():
     page = (STATIC_DIR / "armed.js").read_text(encoding="utf-8")
     assert "kit.moves || ARMED.move_rows" in page
     assert "kit.rows || ARMED.groups" in page
+    # И сторону стенд тоже спрашивает у линии, а не у общего поля
+    assert "kit.facing" in page
+    facings = {one["code"]: one["facing"] for one in body["raids"]}
+    assert facings["cellar_boss"] == "left"
+    assert facings["military_guard-pistol"] == "right"
 
 
 def test_a_raid_line_asks_for_its_row_by_zone_and_not_by_hand():

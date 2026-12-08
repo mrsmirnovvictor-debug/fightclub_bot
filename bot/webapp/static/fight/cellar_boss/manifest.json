@@ -2,7 +2,7 @@
   "version": 1,
   "line": "cellar_boss",
   "title": "Босс Казино",
-  "facing": "right",
+  "facing": "left",
   "referenceBodyHeight": 230,
   "exact": false,
   "zones": [
