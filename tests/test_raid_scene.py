@@ -25,7 +25,6 @@ from bot.game.raidart import (
     GUARD_PISTOL,
     GUARD_SWORD,
     RAID_LINES,
-    SHOTS_IN_CLIP,
     ZONES,
     is_raid_line,
     missing_strips,
@@ -102,15 +101,69 @@ def test_the_guard_has_no_step_and_the_boss_has_one():
 def test_the_guard_changes_the_pistol_for_the_sword_and_keeps_the_shield():
     """Смена оружия — это второй набор той же фигуры, а не вторая линия.
 
-    Щит на обеих пачках тот же, фигура та же; меняются полосы. Восьмой
-    выстрел последний: обойма, а не случай, — боец, у которого оружие
-    меняется когда попало, читается как сломанный.
+    Щит на обеих пачках тот же, фигура та же; меняются полосы.
     """
-    assert SHOTS_IN_CLIP == 8
     assert GUARD_PISTOL.switches_to == GUARD_SWORD.code
     assert GUARD_SWORD.switches_to == "", "меч — последний набор"
     assert CELLAR_BOSS.switches_to == "", "у босса оружие одно"
     assert raid_line(GUARD_PISTOL.switches_to) is GUARD_SWORD
+
+
+def test_the_clip_is_counted_by_the_engine_and_not_by_the_scene():
+    """Восьмой выстрел последний — и это правило каталога, а не сцены.
+
+    Обойма записана у самого пистолета (`shots`), и меч, который
+    берут взамен, — там же (`spent_into`). Второй счётчик на стороне
+    картинки разошёлся бы с первым на первой же правке обоймы, и боец
+    махал бы мечом, продолжая стрелять.
+    """
+    from bot.game.equipment import get_item
+
+    gun = get_item(GUARD_PISTOL.weapon)
+    assert gun.shots == 8
+    assert gun.spent_into == GUARD_SWORD.weapon
+    assert get_item(CELLAR_BOSS.weapon).shots == 0, "кувалда не стреляет"
+
+
+def test_the_set_follows_the_weapon_that_is_in_his_hand():
+    """Пока в руке пистолет — пистолетный набор, с мечом — мечевой.
+
+    Перекладывает оружие движок, когда кончается обойма. Сцена только
+    смотрит, что в руке сейчас: так она не может разойтись с боем.
+    """
+    from bot.game.raid import MILITARY_GUARDS, boss_fighter
+    from bot.game.raidart import raid_line_of
+
+    guard = MILITARY_GUARDS[0]
+    foe = boss_fighter(guard, [12, 12])
+
+    assert raid_line_of(guard.code, foe) == GUARD_PISTOL.code
+    for _ in range(8):
+        foe.spend_shot(0)
+    assert foe.equipment.weapon.item.code == GUARD_SWORD.weapon
+    assert raid_line_of(guard.code, foe) == GUARD_SWORD.code
+
+
+def test_only_a_raid_foe_is_drawn_by_a_raid_line():
+    """Линию выбирает то, кем противник пришёл в бой, а не его оружие.
+
+    Армейский меч лежит в добыче, и ассасин двенадцатого уровня
+    дерётся им законно. Выйди он на сцену солдатом охраны — игрок
+    решил бы, что сломалась игра.
+    """
+    from bot.game.equipment import get_item
+    from bot.game.raid import MILITARY_GUARDS
+    from bot.game.raidart import lines_by_foe, raid_line_of
+
+    assert get_item(GUARD_SWORD.weapon).for_classes == ("assassin",)
+    assert raid_line_of("", None) == ""
+    assert raid_line_of("нет такого") == ""
+
+    # А все, кто в рейде, свою линию находят
+    known = lines_by_foe()
+    assert known[CELLAR_BOSS.code] == CELLAR_BOSS.code
+    assert len(known) == 1 + len(MILITARY_GUARDS)
+    assert all(known[one.code] == GUARD_PISTOL.code for one in MILITARY_GUARDS)
 
 
 def test_the_strips_live_under_the_raid_folder_of_the_bucket():

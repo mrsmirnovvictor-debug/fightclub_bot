@@ -5433,12 +5433,19 @@ def raid_with_wave(over=None) -> dict:
     return {**EMPTY_RAID, "raid": raid, "boss": live, "roster": [live]}
 
 
-async def open_raid(pw, server, raid=None, telegram="", images=False):
+async def open_raid(pw, server, raid=None, telegram="", images=False,
+                    combat=False):
     """Открыть подвал.
 
     Пузыря «Рейд» среди разделов клуба больше нет: в подвал спускаются из
     казино на карте. Сам раздел жив, и тесты рейда — про него, а не про
     дорогу до казино; её проверяет test_locations_app.
+
+    `combat=True` подменяет пикселем графику сцены боя. Своим правилом,
+    а не общим `images`: у полос сцены к адресу приписан выкат
+    (`?v=…`), и образец `**/*.webp` на него не ложится. Правило
+    ставится до того, как откроется подвал: сцена начинается на первом
+    же опросе, и позднее правило до неё не успеет.
     """
     # Дорога та же, что у человека: карта, дверь казино, кнопка «Рейд» в
     # шапке зала. Дверь открывает игорный зал — в казино приходят
@@ -5447,6 +5454,10 @@ async def open_raid(pw, server, raid=None, telegram="", images=False):
         pw, server, build_card(make_player("casino"), TOKEN, viewer_id=42),
         raid=raid, city=city_map("casino"), telegram=telegram, images=images,
     )
+    if combat:
+        await page.route("**/combat/**", lambda route: route.fulfill(
+            status=200, content_type="image/png", body=PIXEL
+        ))
     await page.wait_for_selector("#hero:not(.hidden)")
     await page.locator("#tab-map").click()
     await page.wait_for_selector(".zone-house")
@@ -5488,6 +5499,65 @@ def raid_with_gang(over=None) -> dict:
     }
     body["roster"] = [{**BOSS_CARD, "live": True, "alone": False}]
     return body
+
+
+def raid_with_scene(over=None) -> dict:
+    """Та же волна, но у обеих сторон есть папка образов.
+
+    Без них сцена не открывается вовсе: грузить нечего, и панель
+    остаётся табло. Так оно и было до рейдовых линий, и так и
+    останется у тех противников, которых ещё не рисовали.
+    """
+    body = raid_with_wave(over)
+    raid = body["raid"]
+    raid["boss"] = {**raid["boss"], "art_line": "cellar_boss"}
+    raid["gang"] = [raid["boss"]]
+    raid["party"] = [
+        {**one, "art_line": "warrior" if one["you"] else ""}
+        for one in raid["party"]
+    ]
+    return body
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_the_raid_fight_is_shown_as_a_scene(server):
+    """Рейд идёт сценой: свой боец слева, босс справа.
+
+    До рейдовых линий сцены у рейда не было вовсе — только табло.
+    Машинка та же, что на ринге и в зале: меняется лишь то, откуда
+    берётся ход и кто выходит напротив.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_raid(
+            pw, server, raid_with_scene(), combat=True
+        )
+        await page.wait_for_selector("#raid-body .fight-scene canvas", timeout=10000)
+
+        # Табло остаётся над сценой: шкалы отряда смотрят поверх боя
+        assert await page.locator("#raid-body .raid-foes").count() == 1
+        # Ключ показа — рейд и номер противника: пока босс стоит, сцена
+        # живёт, а добьют его — начнётся заново, уже со следующим
+        assert await page.evaluate("() => raidScene.show.key") == "1:-1"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
+async def test_without_a_drawn_foe_the_raid_keeps_the_board(server):
+    """Противника не рисовали — сцены нет, и это не поломка.
+
+    Табло честнее выдуманной фигуры: подставить боссу чужие кадры
+    значило бы показать бой, которого не было.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_raid(pw, server, raid_with_wave())
+        await page.evaluate("data => { renderRaid(data); }", raid_with_wave())
+
+        assert await page.locator("#raid-body .fight-scene").count() == 0
+        assert await page.locator("#raid-body .raid-foes").count() == 1
+        assert await page.evaluate("() => raidScene.show") is None
+        await browser.close()
 
 
 async def test_the_gang_stands_on_the_board_one_card_each(server):

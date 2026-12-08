@@ -521,3 +521,53 @@ async def test_the_panel_shows_the_hour_the_mayor_named(cellar):
     assert "с 09:00 до 15:00" in body["gate"]["schedule"]
     # А подвал остался на жребии: его расписание называется «сегодня»
     assert (await state(client, 42))["kind"]["schedule"].startswith("сегодня")
+
+
+# ---------- сцена рейда ----------
+
+
+async def test_the_raid_tells_the_scene_which_figures_to_draw(cellar):
+    """В выдаче рейда есть папки образов: и свои, и противника.
+
+    Без них сцене нечего грузить, и она не открывается вовсе — панель
+    остаётся табло. Поэтому поле обязано приезжать с обеих сторон: у
+    бойца оно считается тем же разбором, что в дуэли, у противника —
+    по тому, кем он пришёл в бой.
+    """
+    client, raids, _ = cellar
+    body = await start(client, raids)
+
+    raid = body["raid"]
+    me = next(one for one in raid["party"] if one["you"])
+    assert me["art_line"], "у бойца своя папка образов"
+    assert raid["boss"]["art_line"] == "cellar_boss"
+    assert all(one["art_line"] == "cellar_boss" for one in raid["gang"])
+    # Номер противника отрицательный: он не игрок, и сцена находит его
+    # в журнале по этому же номеру
+    assert raid["boss"]["number"] == BOSS_ID
+
+
+async def test_the_scene_finds_its_turns_by_the_same_numbers(cellar):
+    """Размен в журнале записан теми же номерами, что стоят на табло.
+
+    По ним сцена и разбирает, чей это был удар: свой номер — слева,
+    номер противника — справа. Разойдись они — сцена не нашла бы в
+    журнале ни одного своего размена и осталась бы пустой.
+    """
+    client, raids, _ = cellar
+    await start(client, raids)
+    await act(client, 42, action="turn", attack="head", block="head")
+    await act(client, 43, action="turn", attack="head", block="head")
+
+    raid = (await state(client, 42))["raid"]
+    mine = [
+        turn for turn in raid["log"]
+        if str(42) in (turn.get("hp_after") or {})
+    ]
+
+    assert mine, "свой размен в журнале есть"
+    first = mine[0]
+    assert str(BOSS_ID) in first["hp_after"], "и противник в нём тот же"
+    assert {strike["attacker_id"] for strike in first["strikes"]} <= {42, BOSS_ID}
+    # Здоровье до удара тоже есть: с него сцена и начинает показ
+    assert str(42) in first["hp_before"]

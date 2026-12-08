@@ -35,12 +35,19 @@ from bot.game.raid import (
     kind_of_boss,
 )
 from bot.game.potions import get_potion
+from bot.game.raidart import raid_line_of
 from bot.game.scout import Move, habits_of_temper, moves_of, trend
 from bot.models import Player
 from bot.webapp.fight import abilities_payload
 from bot.raid_service import RaidLobby, RaidService, RaidSession
 from bot.webapp.card import slot_payload
-from bot.webapp.fight import ATTACK_BUTTONS, BLOCK_BUTTONS, block_buttons, hands_payload
+from bot.webapp.fight import (
+    ATTACK_BUTTONS,
+    BLOCK_BUTTONS,
+    art_line_of,
+    block_buttons,
+    hands_payload,
+)
 
 
 def boss_scout(
@@ -115,6 +122,16 @@ def foe_payload(
         "title": enemy.name,
         "emoji": template.emoji,
         "image": template.image,
+        # Какой линией образов его рисует сцена. Пусто — такого
+        # противника ещё не рисовали, и сцена не открывается: табло
+        # честнее выдуманной фигуры.
+        #
+        # Спрашиваем по шаблону, а не по оружию в руке: армейский меч
+        # лежит и в добыче, и ассасин двенадцатого уровня дерётся им
+        # законно — выйди он на сцену солдатом охраны, игрок решил бы,
+        # что сломалась игра. Набор внутри линии оружие всё же решает:
+        # обойму считает движок, и он же перекладывает меч в руку
+        "art_line": raid_line_of(template.code, enemy),
         "fclass": enemy.fclass.title,
         "fclass_emoji": enemy.fclass.emoji,
         "level": enemy.level,
@@ -143,6 +160,9 @@ def member_payload(session: RaidSession, user_id: int, viewer_id: int) -> dict[s
         "name": fighter.name,
         "level": fighter.level,
         "emoji": fighter.fclass.emoji,
+        # Папка образов бойца — тем же разбором, что в дуэли и в зале:
+        # с оружием в руках он и в рейде выходит вооружённой линией
+        "art_line": art_line_of(fighter),
         "hp": fighter.hp,
         "max_hp": fighter.max_hp,
         "percent": round(fighter.hp_percent * 100),

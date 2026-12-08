@@ -5598,6 +5598,154 @@ function partySceneBox() {
   return partyScene.show ? partyScene.show.box : null;
 }
 
+// ---------- сцена рейда ----------
+//
+// Третье место для той же машинки. Устроено оно как зал: смотрящий
+// видит только свой размен, чужие остаются словами в журнале, — но
+// напротив стоит не игрок, а босс казино или солдат охраны. Их линии
+// едут с сервера тем же полем `art_line`, и сцена об этом ничего не
+// знает: для неё это очередная папка образов.
+//
+// Противника меняют не каждую волну, а когда добьют: пока гопник
+// стоит, боец весь рейд работает его одного. Поэтому ключ показа —
+// рейд и номер противника, и живёт сцена ровно столько, сколько стоит
+// этот противник.
+
+var raidScene = {
+  show: null,
+  awaits: false,
+  paint: paintRaid,
+  // Какой рейд смотрим и какой его размен уже показан
+  raid: null,
+  seen: 0,
+};
+
+function paintRaid() {
+  if (raidData) renderRaid(raidData);
+}
+
+// Размены этого бойца: ход записывает здоровье обоих, и по своему
+// номеру в нём размен и узнаётся
+function raidRounds(raid, meId) {
+  const me = String(meId);
+  return (raid.log || []).filter(
+    (turn) => turn && turn.hp_after && turn.hp_after[me] !== undefined
+  );
+}
+
+// Кто стоял напротив в этом размене. У противника рейда номер
+// отрицательный: он не игрок, и с чужим user_id не путается
+function raidFoeOf(turn, meId) {
+  const me = String(meId);
+  const ids = Object.keys(turn.hp_after || {}).filter((one) => one !== me);
+  return ids.length ? Number(ids[0]) : null;
+}
+
+function raidMe(raid) {
+  return (raid.party || []).find((one) => one.you) || null;
+}
+
+/** Что из журнала этот экран ещё не показывал.
+ *
+ * Вошли в рейд на пятой волне — предыдущие не отыгрываем: это живая
+ * сцена, а не запись. Поэтому при первом взгляде весь журнал
+ * записывается в «уже было».
+ */
+function raidFresh(raid) {
+  const me = raidMe(raid);
+  if (!me) return [];
+  const mine = raidRounds(raid, me.user_id);
+  if (raidScene.raid !== raid.id) {
+    raidScene.raid = raid.id;
+    raidScene.seen = mine.length ? mine[mine.length - 1].number : 0;
+  }
+  return mine.filter((turn) => turn.number > raidScene.seen);
+}
+
+function raidCast(one, id, hp) {
+  const at = hp ? hp[String(id)] : undefined;
+  return {
+    user_id: id,
+    name: one.name || one.title,
+    art_line: one.art_line,
+    hp: at === undefined || at === null ? one.hp : at,
+    max_hp: one.max_hp,
+  };
+}
+
+// Двое на сцене: свой слева, противник справа — как на ринге
+function raidSides(raid, me, number, hp) {
+  const foe = (raid.gang || []).find((one) => one.number === number);
+  if (!foe || !foe.art_line || !me.art_line) return null;
+  return [raidCast(me, me.user_id, hp), raidCast(foe, foe.number, hp)];
+}
+
+/** Открыть или накормить показ своего размена в рейде.
+ *
+ * Зовётся ДО перерисовки панели: размен приходит вместе с новым
+ * здоровьем, и сцена обязана начаться с тех полос, какие были до
+ * удара.
+ */
+function raidScenePlay(raid) {
+  const me = raidMe(raid);
+  if (!me || !me.art_line) {
+    sceneStop(raidScene);
+    return;
+  }
+  const mine = raidRounds(raid, me.user_id);
+  const fresh = raidFresh(raid);
+  const show = raidScene.show;
+  // Кого ставим напротив: того, с кем только что был размен, — а если
+  // показывать нечего, того, на кого боец нацелен сейчас. Пока сцена
+  // доигрывает, противника не меняем: добитого уже сменил следующий,
+  // а на экране ещё идёт бой с прежним
+  const foe = fresh.length
+    ? raidFoeOf(fresh[0], me.user_id)
+    : sceneBusy(raidScene)
+      ? show.foe
+      : raid.foe
+        ? raid.foe.number
+        : raid.boss
+          ? raid.boss.number
+          : null;
+  if (foe === null || foe === undefined) {
+    sceneStop(raidScene);
+    return;
+  }
+  const his = mine.filter((turn) => raidFoeOf(turn, me.user_id) === foe);
+  const live = fresh.filter((turn) => raidFoeOf(turn, me.user_id) === foe);
+  const sides = raidSides(raid, me, foe, null);
+  if (!sides) {
+    sceneStop(raidScene);
+    return;
+  }
+  const key = raid.id + ":" + foe;
+  if (show && show.key === key) {
+    sceneFeed(raidScene, his, sides);
+  } else {
+    sceneHold(raidScene, {
+      key: key,
+      foe: foe,
+      sides: sides,
+      // Полосы на открытии — те, что были ДО показываемого размена:
+      // иначе урон окажется на экране раньше удара
+      cast: raidSides(raid, me, foe, live.length ? live[0].hp_before : null),
+      turns: his,
+      fresh: live,
+      fallback: document.createElement("div"),
+    });
+  }
+  his.forEach((turn) => {
+    if (turn.number > raidScene.seen) raidScene.seen = turn.number;
+  });
+}
+
+// Полотно рейда — в панель. Собирает его `raidScenePlay`: к
+// перерисовке сцена уже открыта и накормлена
+function raidSceneBox() {
+  return raidScene.show ? raidScene.show.box : null;
+}
+
 function standoff(duel) {
   // Гонг даёт тот, кто звал: соперник вышел, и его надо разглядеть до
   // первого удара. Второй в это время ждёт и может уйти.
@@ -5924,6 +6072,25 @@ function renderRaid(data) {
   // неизвестно, началось ли что-нибудь
   if (raidTimer) armRaidPoll(raidPollRate(data));
 
+  // Сцена — до перерисовки панели: размен приходит вместе с новым
+  // здоровьем, и начаться она обязана с тех полос, какие были до
+  // удара. Пока она доигрывает, панель остаётся той, какую человек
+  // видел: иначе урон оказался бы на экране раньше удара, которым его
+  // нанесли
+  if (data.raid) raidScenePlay(data.raid);
+  else sceneStop(raidScene);
+  if (data.raid && scenePlaying(raidScene)) {
+    raidScene.awaits = true;
+    return;
+  }
+  raidScene.awaits = false;
+  // Полотно только что открылось и в панели его ещё нет. Панель при
+  // этом могла не измениться ничем — и тогда её сторож «ничего не
+  // поменялось» оставил бы сцену за кадром: показ идёт, кадры
+  // считаются, а смотреть не на что
+  const fresh = raidSceneBox();
+  if (fresh && !fresh.isConnected) raidPainted = null;
+
   // Ничего не поменялось — не трогаем экран. Опрос идёт каждые две секунды,
   // и перерисовка схлопывала бы под пальцем открытый список, гасила фокус и
   // сбрасывала прокрутку. Часы в объявлениях тикают отдельно, сами.
@@ -6211,6 +6378,13 @@ function raidPanel(data) {
     box.appendChild(head);
   }
   box.appendChild(raidBoard(raid));
+
+  // Сцена — под табло: шкалы всего отряда человек смотрит поверх
+  // своего боя, а не вместо него. Чужие размены на сцену не выходят,
+  // их бой остаётся словами в журнале. Нет нарисованной линии у
+  // противника — нет и сцены: табло честнее выдуманной фигуры
+  const scene = raidSceneBox();
+  if (scene) box.appendChild(scene);
 
   if (raid.finished) {
     box.appendChild(raidFinish(raid));

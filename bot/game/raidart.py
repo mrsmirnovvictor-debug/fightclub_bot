@@ -80,6 +80,11 @@ class RaidLine:
     switches_to: str = ""
     # Куда смотрит фигура на полосе этой линии
     facing: str = FACES_RIGHT
+    # Что у него в основной руке на этих полосах. По нему и узнают,
+    # какой набор показывать: движок сам перекладывает оружие
+    # (`Fighter.spend_shot`), и считать выстрелы второй раз здесь
+    # значило бы завести второе правило про ту же обойму
+    weapon: str = ""
 
     @property
     def line(self) -> str:
@@ -98,6 +103,7 @@ CELLAR_BOSS = RaidLine(
     note="кувалда и щит, пять зон порознь",
     folder="cellar_boss",
     rows=ZONES,
+    weapon="boss_sledge",
     # Нарисован сразу под своё место: игрок слева, босс справа, —
     # и смотрит он уже влево. Зеркалить его на сцене не надо
     facing=FACES_LEFT,
@@ -138,6 +144,7 @@ GUARD_PISTOL = RaidLine(
     note="стреляет с места, вспышка в третьем кадре",
     folder="military_guard/pistol",
     moves=("idle", "ko"),
+    weapon="soldier_pistol",
     strips={
         "idle": "idle-strip-v3.png",
         "ko": "knockout-back-strip-v2.png",
@@ -167,6 +174,7 @@ GUARD_SWORD = RaidLine(
     note="после восьмого выстрела, щит тот же",
     folder="military_guard/sword",
     moves=("idle", "ko"),
+    weapon="military_sword",
     strips={
         "idle": "idle-strip-v5.png",
         "ko": "knockout-back-strip-v2.png",
@@ -188,13 +196,6 @@ GUARD_SWORD = RaidLine(
 RAID_LINES: tuple[RaidLine, ...] = (CELLAR_BOSS, GUARD_PISTOL, GUARD_SWORD)
 
 ALL_RAID_LINES: tuple[str, ...] = tuple(one.code for one in RAID_LINES)
-
-# С какого выстрела охрана берётся за меч. Число от владельца и из
-# карточки художника: восьмой выстрел — последний из пистолета, после
-# него идёт меч. Обойма, а не случай: боец, у которого оружие меняется
-# когда попало, читается как сломанный
-SHOTS_IN_CLIP = 8
-
 
 def raid_line(code: str) -> RaidLine | None:
     """Линия по коду. Пусто — такой в игре не рисовали."""
@@ -256,6 +257,54 @@ def zone_row(line: RaidLine, zone: str) -> str:
     return ZONE_GROUP.get(zone, zone)
 
 
+def lines_by_foe() -> dict[str, str]:
+    """Каким противникам какая линия. Ключ — код шаблона из рейда.
+
+    Код шаблона, а не оружие в руке: армейский меч лежит и в добыче,
+    и ассасин двенадцатого уровня дерётся им законно — выйди он на
+    сцену солдатом охраны, игрок решил бы, что сломалась игра. Кто
+    рисуется рейдовой линией, решает то, кем он пришёл в бой.
+
+    Список солдат берём у самого рейда: он там и заводится
+    (`MILITARY_GUARDS`), и переписывать десять фамилий сюда значило бы
+    завести второй состав караула.
+    """
+    from bot.game.raid import MILITARY_GUARDS
+
+    out = {CELLAR_BOSS.code: CELLAR_BOSS.code}
+    out.update({one.code: GUARD_PISTOL.code for one in MILITARY_GUARDS})
+    return out
+
+
+def raid_line_of(code: str, fighter=None) -> str:
+    """Какой линией рисуется этот противник. Пусто — такого не рисовали.
+
+    **Набор выбирает оружие в руке, а не счётчик выстрелов.** Обойма
+    солдатского пистолета — восемь патронов, и кончается она в движке
+    (`Fighter.spend_shot`), который сам перекладывает в руку армейский
+    меч. Сцене остаётся посмотреть, что в руке сейчас: второй счётчик
+    здесь разошёлся бы с первым на первой же правке обоймы, и боец
+    махал бы мечом, продолжая стрелять.
+    """
+    line = raid_line(lines_by_foe().get(code, ""))
+    if line is None:
+        return ""
+    held = _in_hand(fighter)
+    while line.switches_to:
+        later = raid_line(line.switches_to)
+        if later is None or not later.weapon or held != later.weapon:
+            break
+        line = later
+    return line.code
+
+
+def _in_hand(fighter) -> str:
+    """Код оружия в основной руке. Пусто — руки пусты или бойца нет."""
+    gear = getattr(fighter, "equipment", None)
+    weapon = gear.weapon if gear is not None else None
+    return weapon.item.code if weapon is not None else ""
+
+
 def is_raid_line(line: str) -> bool:
     """Это рейдовая линия образов, а не класс и не снаряжение игрока."""
     return line in ALL_RAID_LINES
@@ -272,9 +321,10 @@ __all__ = [
     "RAID_LINES",
     "RaidLine",
     "SETS",
-    "SHOTS_IN_CLIP",
     "ZONES",
     "is_raid_line",
+    "lines_by_foe",
+    "raid_line_of",
     "missing_strips",
     "raid_line",
     "rows_of",
