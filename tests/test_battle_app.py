@@ -333,6 +333,74 @@ async def test_the_opener_answers_four_questions(club):
     assert body["lobby"]["max_level"] >= 15
 
 
+async def test_the_armed_group_fight_arms_the_panel_and_the_scene(club):
+    """В групповом бою с оружием боец выходит в своих вещах.
+
+    Оружейный — режим по умолчанию, и всё, что отличает его от
+    кулачного, должно доехать до экрана: второе оружие даёт второй
+    столбец ударов, щит — блок в три зоны, а нарисованное снаряжение
+    выводит на сцену фигуру с оружием, а не с голыми руками. Кулачный
+    бой при этом остаётся прежним: вещи остаются в раздевалке.
+    """
+    from bot.game.equipment import Slot
+
+    client, battles, db = club
+
+    async def dress(user_id: int, offhand: str) -> None:
+        one = await db.get_player(user_id)
+        one.level = 9
+        one.strength = one.endurance = one.agility = 20
+        await db.save_player(one)
+        for code, slot in (("bat", Slot.WEAPON), (offhand, Slot.OFFHAND)):
+            owned = await db.add_gear(user_id, code)
+            owned.slot = slot
+            await db.save_gear(owned)
+
+    # У одного две биты, у другого бита со щитом: разные руки — разные
+    # столбцы, и видно это каждому в своей панели
+    await dress(42, "bat")
+    await dress(43, "chief_shield")
+
+    await act(client, 42, action="open", kind="royale", size=2, mode="armed")
+    lobby = battles.lobby_of_user(42)
+    _, body = await act(client, 43, action="join", lobby_id=lobby.id)
+
+    battle = body["battle"]
+    assert battle["mode"]["code"] == "armed"
+    # Бита со щитом нарисована — на сцену боец выходит ею
+    shielded = next(one for one in battle["party"] if one["user_id"] == 43)
+    assert shielded["art_line"] == "tank-bat-shield", shielded["art_line"]
+    # И закрывается он тремя зонами разом, а не двумя
+    assert all(len(one["title"].split("+")) == 3 for one in battle["blocks"]), (
+        battle["blocks"]
+    )
+
+    # У второго две биты: столбца ударов два. Пару бит художник не
+    # рисовал, и на сцену такой боец выходит фигурой своего класса —
+    # чужое снаряжение ему не подставляют
+    mine = await state(client, 42)
+    assert len(mine["battle"]["hands"]) == 2, mine["battle"]["hands"]
+    paired = next(one for one in mine["battle"]["party"] if one["you"])
+    assert paired["art_line"] == "warrior", paired["art_line"]
+
+    # А на кулаках вещи остаются в раздевалке — и это видно у того же
+    # одетого бойца: столбец один, блок в две зоны, фигура классовая.
+    # Дерутся двое других: первая пара ещё на ринге
+    await dress(44, "chief_shield")
+    await act(client, 44, action="open", kind="royale", size=2, mode="fist")
+    lobby = battles.lobby_of_user(44)
+    _, body = await act(client, 45, action="join", lobby_id=lobby.id)
+    battle = body["battle"]
+    assert battle["mode"]["code"] == "fist"
+    his = await state(client, 44)
+    assert len(his["battle"]["hands"]) == 1, his["battle"]["hands"]
+    assert all(
+        len(one["title"].split("+")) == 2 for one in his["battle"]["blocks"]
+    ), his["battle"]["blocks"]
+    bare = next(one for one in battle["party"] if one["user_id"] == 44)
+    assert bare["art_line"] == "warrior", bare["art_line"]
+
+
 async def test_the_options_come_with_the_board(club):
     """Экран получает все четыре списка готовыми: правила держит сервер."""
     from bot.game.battle import MAX_TEAM_SIZE, MIN_TEAM_SIZE, WAIT_MINUTES

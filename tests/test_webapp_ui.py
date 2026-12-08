@@ -24845,6 +24845,38 @@ async def test_the_group_fight_shows_my_own_pair_under_the_board(server):
 
 @pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
 @pytest.mark.asyncio
+async def test_the_group_fight_with_weapons_is_a_scene_too(server):
+    """Групповой бой с оружием идёт сценой, как и кулачный.
+
+    Оружейный — режим группового боя по умолчанию: именно его собирают
+    чаще всего. Пока сцена считалась кулачной, весь зал смотрел на
+    табло, и выглядело это так, будто бой не загрузился.
+    """
+    state = battle_with_scene()
+    battle = state["battle"]
+    battle["mode"] = {"code": "armed", "title": "бой с оружием", "emoji": "⚔️"}
+    # Своя пара выходит снаряжением: у игрока секира, у соперника меч
+    lines = {42: "warrior-axe-two", 43: "assassin-sword"}
+    for member in battle["party"]:
+        if member["user_id"] in lines:
+            member["art_line"] = lines[member["user_id"]]
+
+    async with async_playwright() as pw:
+        browser, page, asked = await open_squad_scene(pw, server, state)
+        await page.wait_for_selector("#club-battle canvas.fight-canvas")
+        await page.wait_for_selector(".fight-veil.gone", timeout=10000)
+
+        assert await page.evaluate("() => partyScene.show.foe") == 43
+        # Полосы своей пары — из вооружённой папки бакета, и только они
+        assert any("/two_handed_axe/" in url for url in asked), asked
+        assert any("/one_handed_sword/" in url for url in asked), asked
+        for stranger in ("/tank/", "/trickster/"):
+            assert not any(stranger in url for url in asked), stranger
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
 async def test_the_board_waits_for_my_exchange_to_play_out(server):
     """Шкалы не падают раньше удара, которым их сняли.
 
