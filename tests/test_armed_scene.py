@@ -28,6 +28,7 @@ from bot.game.armed import (
 )
 from bot.webapp.armed import (
     CELL_WIDTH,
+    STRIP_HEIGHT,
     STRIP_WIDTH,
     build_armed,
     kit_payload,
@@ -466,30 +467,59 @@ def test_the_armed_manifest_holds_together(code):
             assert 0 <= frame["row"] < one["rows"]
             assert frame["rect"]["w"] > 0 and frame["rect"]["h"] > 0
             assert frame["drawSize"]["h"] > 0
-            # Опора стоит на линии пола, а не на нижнем краю полосы:
-            # под подошвами у художника пустой запас
-            assert 0 < frame["pivot"]["y"] < frame["drawSize"]["h"]
+            # Опора стоит на полу под подошвами. У обмеренного кадра
+            # это ровно его нижний край: прямоугольник плотный, и
+            # пустого запаса под ногами в нём уже нет. У сеточного —
+            # выше края на тот самый общий запас
+            assert 0 < frame["pivot"]["y"] <= frame["drawSize"]["h"]
+            # И кадр не вылезает за полосу: прямоугольник режет
+            # картинку, а не соседнюю позу
+            assert frame["rect"]["x"] + frame["rect"]["w"] <= STRIP_WIDTH
+            assert frame["rect"]["y"] + frame["rect"]["h"] <= STRIP_HEIGHT
     assert sum(one["rows"] for one in book["sets"].values()) == len(rows_of(kit))
 
 
-def test_the_armed_fighter_stands_on_the_floor_and_not_above_it():
-    """Опора — линия пола, а не нижний край полосы.
+def test_the_measured_fighter_stands_on_his_own_soles():
+    """У обмеренного кадра опора — его собственный нижний край.
 
-    Под подошвами художник оставляет пустой запас. Поставь кадр на пол
-    его нижним краем — и боец висит в воздухе; рядом с безоружным
-    соперником, чья опора размечена по силуэту, это видно сразу, и
-    именно так оно и выглядело в первом живом бою.
+    Прямоугольник обведён плотно по силуэту, и пустого запаса под
+    ногами в нём нет: пол там, где кончаются подошвы этого кадра.
+    Общий запас (`FOOT_PAD`) остался только для сетки — он был
+    средним по двум экранам и каждому кадру всё равно врал.
     """
     from bot.webapp.armed import FOOT_PAD, STRIP_HEIGHT
 
     assert 0 < FOOT_PAD < STRIP_HEIGHT * 0.2, "запас есть, и он невелик"
     for code in ("tank-bat", "warrior-axe-two"):
-        frame = manifest(code)["sets"]["move"]["frames"][0]
-        below = frame["drawSize"]["h"] - frame["pivot"]["y"]
-        share = FOOT_PAD / STRIP_HEIGHT
-        assert below == pytest.approx(frame["drawSize"]["h"] * share, abs=0.2), (
-            f"{code}: запас под подошвами не тот"
-        )
+        book = manifest(code)
+        assert book["exact"], f"{code}: полосы обмерены"
+        for frame in book["sets"]["move"]["frames"]:
+            below = frame["drawSize"]["h"] - frame["pivot"]["y"]
+            # Ноль — подошвы и есть нижний край. Чуть больше нуля —
+            # ниже ног свесилось оружие, и полом оно не считается:
+            # пол держат подошвы. Много — боец висит в воздухе, и это
+            # уже та самая ошибка, из-за которой он висел на сетке
+            assert 0 <= below <= frame["drawSize"]["h"] * 0.1, code
+
+
+def test_the_measured_frames_are_not_an_even_grid():
+    """Обмеренные кадры разные, и это главное отличие от сетки.
+
+    Фигуры на полосе стоят вплотную и шире своей ячейки: у босса
+    казино кадры стойки от 347 до 389 точек. Ровная нарезка по 362
+    резала каждую позу и прихватывала соседнюю — на экране это
+    читалось как боец, вылезший за край.
+    """
+    from bot.webapp.armed import CELL_WIDTH
+
+    for code in ("tank-bat", "warrior-axe-two"):
+        frames = manifest(code)["sets"]["move"]["frames"]
+        widths = {one["rect"]["w"] for one in frames}
+        assert len(widths) > 1, f"{code}: все кадры одной ширины — это сетка"
+        assert any(one != CELL_WIDTH for one in widths), code
+        # И стоят они не по ровным границам ячеек
+        lefts = [one["rect"]["x"] for one in frames]
+        assert any(x % CELL_WIDTH for x in lefts), code
 
 
 def test_the_mockup_is_told_about_the_empty_space_under_the_soles():

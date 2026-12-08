@@ -25316,9 +25316,11 @@ async def test_the_armed_mockup_plays_every_drawn_kit(server):
         # ради чего макет и собирали
         assert await page.locator("#right-kit").input_value() == "warrior-axe-two"
 
-        # Стойка играется сама и ходит туда-обратно
+        # Стойка играется сама и ходит туда-обратно, а подпись говорит,
+        # чем размечены кадры: полосы обмерены по силуэтам, и стенд
+        # обязан это показывать — на сетке он честно писал про сетку
         said = await page.locator("#armed-state").inner_text()
-        assert "move · idle" in said and "разметка ровной сеткой" in said
+        assert "move · idle" in said and "разметка по силуэтам" in said
         assert "idle-strip-v2.png" in said, said
         await browser.close()
 

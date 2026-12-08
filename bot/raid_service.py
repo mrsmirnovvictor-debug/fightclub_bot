@@ -33,6 +33,7 @@ from bot.database import Database
 from bot.game.classes import Zone, block_combo, block_title
 from bot.game.injuries import Injury
 from bot.game.combat import (
+    NO_GONG,
     Action,
     Fighter,
     group_aftermath,
@@ -1034,6 +1035,16 @@ class RaidService:
             self.rng,
             # Усталость растянута на длину рейда, а не дуэли
             limit=FATIGUE_WAVES,
+            # Судьи в рейде нет: исход объявляет сам рейд, когда банда
+            # кончилась или отряд лёг, — а не размен по своим двоим.
+            # Без этого движок считал длину усталости и гонгом разом, и
+            # с тридцатой волны каждый размен приходил «боем, который
+            # кончил судья»: с победителем по очкам и обоими на ногах.
+            # Сцена верила слову «кончен» и укладывала проигравшего в
+            # нокаут после каждого удара — он вставал и падал снова, с
+            # полной полосой здоровья. В зале это знали с самого
+            # начала (`bot/battle_service.py`), в рейде — забыли
+            gong=NO_GONG,
         )
         # Слова судьи собираются один раз: и в ветку, и в мини-апп, и в лог
         said = strike_lines(result, {user_id: fighter, number: enemy}, self.rng)

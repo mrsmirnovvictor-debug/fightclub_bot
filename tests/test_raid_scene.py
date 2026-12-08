@@ -250,9 +250,8 @@ def test_the_raid_manifest_holds_together(code):
 
     assert book["facing"] == line.facing
     assert book["line"] == code
-    # Сетка честно помечена: по этому полю видно, можно ли верить
-    # прямоугольникам, и пока полос никто не мерил — нельзя
-    assert book["exact"] is False
+    # Полосы обмерены: прямоугольникам можно верить
+    assert book["exact"] is True
     assert set(book["sets"]) == set(SETS) - {"move"} | {"move"}
     for name, one in book["sets"].items():
         assert len(one["urls"]) == one["rows"] == len(book["rowMap"][name])
@@ -262,9 +261,12 @@ def test_the_raid_manifest_holds_together(code):
             assert 0 <= frame["row"] < one["rows"]
             assert frame["rect"]["w"] > 0 and frame["rect"]["h"] > 0
             assert frame["drawSize"]["h"] > 0
-            # Опора стоит на линии пола, а не на нижнем краю полосы:
-            # под подошвами у художника пустой запас
-            assert 0 < frame["pivot"]["y"] < frame["drawSize"]["h"]
+            # Опора стоит на полу под подошвами этого кадра. У
+            # обмеренного это его нижний край или чуть выше — там, где
+            # ниже ног свесилось оружие
+            below = frame["drawSize"]["h"] - frame["pivot"]["y"]
+            assert 0 <= below <= frame["drawSize"]["h"] * 0.1
+            assert frame["pivot"]["y"] > 0
     assert sum(one["rows"] for one in book["sets"].values()) == len(rows_of(line))
     assert book["moveRows"] == list(line.moves)
     assert book["switchesTo"] == line.switches_to
@@ -335,8 +337,7 @@ def test_the_raid_lines_stand_on_the_same_bench_as_the_player_kits():
         assert all(row["url"].startswith("https://") for row in
                    one["sets"]["attack"]["rows"].values())
         assert one["missing"] == []
-        # Кадров шесть на ряд: пока сеткой, и это помечено честно
-        assert one["exact"] is False
+        assert one["exact"] is True, "полосы обмерены по силуэтам"
         for name in SETS:
             for row in one["sets"][name]["rows"].values():
                 assert len(row["frames"]) == FRAMES_PER_STRIP
@@ -392,3 +393,37 @@ def test_a_raid_line_asks_for_its_row_by_zone_and_not_by_hand():
         all("." in row for row in one["sets"]["attack"]["rows"])
         for one in body["kits"]
     )
+
+
+def test_no_frame_of_a_raid_line_walks_off_the_scene():
+    """Обмеренный кадр помещается на сцену целиком, где бы боец ни стоял.
+
+    Босс выходит справа и подаётся к сопернику на замахе; его кадр,
+    поставленный опорой на пол, не должен ни вылезать за край холста,
+    ни упираться головой в его верх. Ровная нарезка этого не
+    выдерживала: фигуры на полосе стоят вплотную и шире своей ячейки,
+    и каждая поза резалась вместе с соседней — на экране это читалось
+    как боец, вылезший за край.
+    """
+    from bot.game.armed import APPROACH
+
+    where = json.loads(
+        (STATIC_DIR / "fight" / "background.json").read_text(encoding="utf-8")
+    )
+    wide = where["logicalSize"]["width"]
+    high = where["logicalSize"]["height"]
+    home = where["fighterAnchors"]["right"]
+    floor = where["floorY"]
+
+    for code in ALL_RAID_LINES:
+        book = manifest(code)
+        for name, one in book["sets"].items():
+            for frame in one["frames"]:
+                # Крайний случай: боец подался к сопернику на всю
+                # длину захода
+                left = home["x"] - APPROACH - frame["pivot"]["x"]
+                right = left + frame["drawSize"]["w"]
+                top = floor - frame["pivot"]["y"]
+                bottom = top + frame["drawSize"]["h"]
+                assert 0 <= left < right <= wide, (code, name, frame["id"])
+                assert 0 <= top < bottom <= high, (code, name, frame["id"])

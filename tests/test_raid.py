@@ -1699,3 +1699,31 @@ async def test_the_companion_fights_with_his_own_face(bot, db):
     row = await db.squad_row(npc.user_id)
     assert session.fighters[npc.user_id].picture == recruit_face(row["face"])
     await service.shutdown()
+
+
+async def test_the_raid_has_no_judge_and_long_waves_end_nothing(db):
+    """На тридцатой волне размен не становится «боем, который кончил судья».
+
+    Движку длина усталости и гонг достаются одним числом, если гонг не
+    назвать. В рейде судьи нет: исход объявляет сам рейд, когда банда
+    кончилась или отряд лёг. Пока число было общим, с тридцатой волны
+    каждый размен приходил законченным — с победителем по очкам и
+    обоими на ногах, — и сцена укладывала проигравшего в нокаут после
+    каждого удара. Он вставал и падал снова, с полной полосой
+    здоровья; в зале то же самое знали с самого начала.
+    """
+    from bot.game.raid import FATIGUE_WAVES
+
+    service = make_service(FakeBot(), db)
+    players, session = await gather(service, db)
+    # Волна за тридцатой: усталость уже разогналась до потолка
+    session.wave = FATIGUE_WAVES + 10
+
+    await punch(service, session, players[0].user_id)
+
+    last = session.rounds[-1]
+    assert last["number"] == session.wave, "размен считался этой волной"
+    assert not last["finished"], "бой не кончился: оба на ногах"
+    assert last["winner_id"] is None
+    assert all(hp > 0 for hp in last["hp_after"].values())
+    await service.shutdown()
