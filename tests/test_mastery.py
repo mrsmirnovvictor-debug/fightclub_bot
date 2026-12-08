@@ -3,18 +3,24 @@
 Проверяется то, на чём держится вся система: что очков у бойца ровно
 столько, сколько уровней, что порог вещи равен её уровню — и, значит,
 специалист носит оружие своего уровня, а распылившийся платит за широту
-верхними ступенями, — и что рекомендация класса ничего не запрещает.
+верхними ступенями, — что рекомендация вида ничего не запрещает и что
+классовый запрет ровно один: по одному закрытому навыку боя у трёх
+классов из четырёх.
 """
 
 from bot.game.classes import FIGHTER_CLASSES
 from bot.game.mastery import (
     ALL_FAMILIES,
     ALL_HOLDS,
+    CLOSED_HOLDS,
     HoldType,
     START_POINTS,
     WeaponFamily,
     advice_for,
+    closed_hold,
+    closed_phrase,
     enough,
+    hold_closed,
     free_points,
     may_spend,
     points_at,
@@ -106,11 +112,12 @@ def test_the_two_pools_never_mix():
     assert not enough(holds[HoldType.SHIELD.value], 7)
 
 
-def test_every_class_is_advised_something_and_forbidden_nothing():
-    """У каждого класса есть свой вид и свой хват, но запретов нет.
+def test_every_class_is_advised_something_and_no_family_is_forbidden():
+    """У каждого класса есть свой вид и свой хват, а виды не запрещены.
 
-    Рекомендация — подсказка экрана. Любой класс вкладывает очки в
-    любое направление: танк с мечами законен, просто непривычен.
+    Рекомендация вида — подсказка экрана. Любой класс вкладывает очки
+    вида в любой вид: танк с мечами законен, просто непривычен. Запрет
+    в игре один, и он про навыки боя, — он ниже, своей проверкой.
     """
     for code in FIGHTER_CLASSES:
         families, holds = advice_for(code)
@@ -123,6 +130,92 @@ def test_every_class_is_advised_something_and_forbidden_nothing():
     assert sorted(sum(advised, ())) == sorted(FIGHTER_CLASSES)
     # А хваты пересекаются: второе оружие и щит сподручны не одному
     assert all(one.advised for one in ALL_HOLDS)
+    # Ни один вид оружия не закрыт никому: закрывают только навыки боя
+    assert all(
+        not hold_closed(code, one.value)
+        for code in FIGHTER_CLASSES
+        for one in ALL_FAMILIES
+    )
+
+
+def test_each_class_but_the_warrior_is_closed_one_fighting_skill():
+    """Классовая особенность: один навык боя закрыт наглухо.
+
+    Так просил владелец: трикстеру не качать двуручное, танку — два
+    оружия в руках, ассасину — щит. Воин не закрыт ни в чём: он тот,
+    кто берёт любое оружие, и этим отличается от остальных трёх так же,
+    как они от него — своим запретом.
+
+    По одному на класс и не больше: два закрытых навыка из трёх — это
+    уже не особенность, а отрезанная половина выбора.
+    """
+    assert closed_hold("rogue") is HoldType.TWO_HANDED
+    assert closed_hold("tank") is HoldType.OFFHAND
+    assert closed_hold("assassin") is HoldType.SHIELD
+    assert closed_hold("warrior") is None
+    # Класса из будущей версии запрет не касается: нет записи — нет и
+    # запрета, а не «закрыто всё на всякий случай»
+    assert closed_hold("мутант") is None
+
+    assert set(CLOSED_HOLDS) == set(FIGHTER_CLASSES) - {"warrior"}
+    assert len(set(CLOSED_HOLDS.values())) == len(ALL_HOLDS) == 3
+    assert HoldType.OFFHAND.closed_for == ("tank",)
+    assert HoldType.TWO_HANDED.closed_for == ("rogue",)
+    assert HoldType.SHIELD.closed_for == ("assassin",)
+
+
+def test_the_ban_lands_on_its_class_and_on_nobody_else():
+    """Закрыт навык классу, а не всем: у остальных он открыт.
+
+    Вопрос один на всю игру, и спрашивают его строкой — из базы, с
+    нажатия, из требований вещи. Чужой код не закрыт ничему: его просто
+    нет среди навыков боя, и отказывать по нему не за что.
+    """
+    for hold in ALL_HOLDS:
+        shut = hold.closed_for
+        assert len(shut) == 1, hold
+        assert hold_closed(shut[0], hold)
+        assert hold_closed(shut[0], hold.value)
+        others = set(FIGHTER_CLASSES) - set(shut)
+        assert all(not hold_closed(code, hold) for code in others), hold
+
+    assert not hold_closed("tank", "")
+    assert not hold_closed("tank", "лазерный щит")
+    assert not hold_closed("tank", WeaponFamily.CRUSHING.value)
+
+
+def test_nobody_is_advised_what_is_closed_to_him():
+    """Закрытого классу навыка в советах нет: совет и запрет не спорят.
+
+    Иначе экран подсветил бы звездой то, на что сам же откажет, —
+    и игрок пошёл бы вкладывать очки в подсвеченное.
+    """
+    for code in FIGHTER_CLASSES:
+        shut = closed_hold(code)
+        if shut is None:
+            continue
+        assert code not in shut.advised, code
+        _, holds = advice_for(code)
+        assert shut not in holds, code
+        # А остальные два навыка классу доступны — иначе запрет
+        # закрыл бы не одно направление, а выбор целиком
+        assert len(set(ALL_HOLDS) - {shut}) == 2
+
+
+def test_the_ban_is_worded_the_same_way_everywhere():
+    """Фраза о запрете одна на все экраны: кнопка и отказ не спорят.
+
+    Класс идёт именительным, навык — в кавычках: так фраза собирается
+    для всех четырёх классов и трёх навыков без падежей, которых ни у
+    кода, ни у названия нет.
+    """
+    said = closed_phrase("Танк", HoldType.OFFHAND)
+    assert said == closed_phrase("Танк", HoldType.OFFHAND.value)
+    assert said.startswith("Танк")
+    assert "«Второе оружие»" in said
+    assert "закрыто" in said
+    assert "Щиты" in closed_phrase("Ассасин", HoldType.SHIELD)
+    assert "Двуручное оружие" in closed_phrase("Трикстер", HoldType.TWO_HANDED)
 
 
 def test_the_names_are_the_ones_the_task_asked_for():

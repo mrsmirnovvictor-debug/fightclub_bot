@@ -862,6 +862,23 @@ body:not(.dark) .slot.empty img { opacity: 0.6; }
   font-size: 11px;
   opacity: 0.8;
 }
+/* Закрытый классу навык боя — серым и с замком. Строка остаётся на
+   месте: она говорит о классе, а не о бойце, и спрятать её значило бы
+   спрятать правило. Красным не красим — это не недостача, которую
+   можно закрыть, а то, чего у класса не бывает вовсе */
+.mastery-row.closed .up-name,
+.mastery-row.closed .up-value,
+.hero-line.closed .hero-line-name,
+.hero-line.closed .hero-line-value {
+  color: var(--muted);
+}
+.mastery-row.closed .up-value { font-weight: 600; font-size: 12.5px; }
+.mastery-row.closed .up-name::after,
+.hero-line.closed .hero-line-name::after {
+  content: " 🔒";
+  font-size: 10px;
+  opacity: 0.75;
+}
 
 /* Два столбца владения — такая же пара, как атака с защитой, но с
    кнопкой под каждым. Столбцы разной длины (четыре вида и три навыка),
@@ -1366,6 +1383,9 @@ body.dark .bar-tab.active .bar-icon {
 }
 .thing-req li { color: var(--muted); }
 .thing-req li.bad { color: var(--hp-red); font-weight: 700; }
+/* «Классу закрыто» в требованиях — серым поверх красного: красное
+   зовёт добрать недостающее, а здесь добирать нечего */
+.thing-req li.bad.closed { color: var(--muted); }
 .thing-gain li { color: var(--hp-green); font-weight: 600; }
 .thing-gain .gain-hint { color: var(--muted); font-weight: 500; }
 /* Прибавка мастера — зелёным: в строке уже стоит итог, и глазу нужно

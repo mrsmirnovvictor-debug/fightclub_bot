@@ -299,10 +299,13 @@ class Player:
     def mastery_gaps(self, item: Item, slot: Slot | None = None) -> list[str]:
         """Чего не хватает во владении, чтобы взять эту вещь в эту руку.
 
-        Коды нехваток — `family` и `hold`; словами их называет тот, кто
-        показывает отказ. Городским не хватает нечего: очков владения у
-        них нет, и оружие приходит вместе с ними, — а требовать с них
-        то, чего им не выдают, значило бы раздеть весь город.
+        Коды нехваток — `family`, `hold` и `closed`; словами их
+        называет тот, кто показывает отказ. Городским не хватает
+        нечего: очков владения у них нет, и оружие приходит вместе с
+        ними, — а требовать с них то, чего им не выдают, значило бы
+        раздеть весь город. Класс спрашивается здесь же: один навык боя
+        классу закрыт наглухо, и вещь, которая его требует, бойцу не
+        надеть ни на каком уровне.
 
         Надетое этим не трогают: спрашивают, когда вещь надевают.
         Поэтому проверка живёт здесь, а не в `can_equip`, по которому
@@ -312,7 +315,9 @@ class Player:
 
         if self.user_id <= 0:
             return []
-        return missing_mastery(item, self.mastery, self.holds, slot)
+        return missing_mastery(
+            item, self.mastery, self.holds, slot, self.class_code
+        )
 
     @property
     def backpack(self) -> list[OwnedItem]:
@@ -762,11 +767,25 @@ class Player:
         return returned
 
     def switch_class(self, class_code: str) -> int:
-        """Сменить класс: база нового класса, все вложенные очки возвращаются."""
+        """Сменить класс: база нового класса, все вложенные очки возвращаются.
+
+        Вместе с характеристиками освобождается и навык боя, закрытый
+        новому классу: вложенное в него убираем, и те же очки
+        становятся свободными сами — запас пула считается от уровня, а
+        не хранится. Оставить их там значило бы отнять: у нового класса
+        это направление не открывает ни вещи, ни прибавки. Возвращаемое
+        число — про характеристики, как и раньше; очки владения
+        считаются своим пулом и в нём же остаются.
+        """
+        from bot.game.mastery import closed_hold
+
         returned = max(0, self.spent_points)
         new_class = get_class(class_code)
         self.apply_stats(self.base_with_levels(new_class))
         self.class_code = class_code
+        shut = closed_hold(class_code)
+        if shut is not None:
+            self.holds.pop(shut.value, None)
         self.free_points += returned
         return returned
 

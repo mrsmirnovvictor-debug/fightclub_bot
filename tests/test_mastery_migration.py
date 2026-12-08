@@ -27,6 +27,7 @@ PIERCING = WeaponFamily.PIERCING.value
 CHOPPING = WeaponFamily.CHOPPING.value
 OFFHAND = HoldType.OFFHAND.value
 SHIELD = HoldType.SHIELD.value
+TWO_HANDED = HoldType.TWO_HANDED.value
 
 
 async def without_the_reset(db):
@@ -272,3 +273,118 @@ async def test_a_townsman_has_nothing_to_reset(db):
     await chores.run(db, now_ts())
 
     assert (await db.get_player(-91)).mastery == {}
+
+
+# ---------- возврат за закрытый классу навык ----------
+
+
+async def only_the_refund(db):
+    """Прогнать разовые работы так, чтобы дело дошло до возврата.
+
+    Сброс владения стирает вложенное всем, и до возврата после него
+    возвращать было бы нечего. На живой базе так и было: сброс прошёл
+    неделями раньше, а очки с тех пор разложили заново.
+    """
+    await db.mark_chore(chores.MASTERY_RESET, now_ts())
+    return await chores.run(db, now_ts())
+
+
+async def invested_before_the_rule(db, user_id: int, **points: int):
+    """Положить очки навыков боя прямо в базу, минуя проверку класса.
+
+    Так и выглядит живая база до правила: очки в закрытый навык там
+    лежат, потому что вкладывали их, когда он был открыт. Через
+    `invest` это уже не записать — он отказывает, — а работа про
+    возврат проверяется именно на таких записях.
+    """
+    from bot.game.mastery import pack
+
+    await db.conn.execute(
+        "UPDATE players SET holds = ? WHERE user_id = ?",
+        (pack(points), user_id),
+    )
+    await db.conn.commit()
+
+
+async def test_the_points_in_a_closed_skill_come_back(db):
+    """Вложенное в закрытый классу навык убирают, и очки освобождаются.
+
+    Возврат получается сам: запас пула считается от уровня, а
+    вложенное из него вычитается. Убрали запись — те же очки снова
+    свободны, и боец раскладывает их куда хочет.
+    """
+    rogue = make_player(71, "Трикстер", clazz="rogue")
+    await db.save_player(rogue)
+    await invested_before_the_rule(db, 71, **{TWO_HANDED: 3, OFFHAND: 2})
+    assert (await db.get_player(71)).holds_free == 5
+
+    done = await only_the_refund(db)
+
+    assert any("закрытые классу" in one for one in done)
+    saved = await db.get_player(71)
+    assert saved.holds == {OFFHAND: 2}, "закрытое ушло, открытое осталось"
+    assert saved.holds_free == 8, "три очка снова свободны"
+    # Вид оружия работа не трогает вовсе: закрывают только навыки боя
+    assert saved.mastery == {}
+
+
+async def test_the_refund_leaves_alone_those_it_does_not_concern(db):
+    """Воина и чужое вложенное работа не трогает.
+
+    Воину не закрыто ничего, а у остальных закрыт ровно один навык из
+    трёх: работа убирает одну запись, а не чистит пул.
+    """
+    warrior = make_player(72, "Воин", clazz="warrior")
+    await db.save_player(warrior)
+    await invest(db, warrior, TWO_HANDED, 2)
+    await invest(db, warrior, SHIELD, 2)
+
+    tank = make_player(73, "Танк", clazz="tank")
+    await db.save_player(tank)
+    await invest(db, tank, SHIELD, 4)
+    # Эти вложения законны и сейчас: воину не закрыто ничего, а танку
+    # закрыто только второе оружие
+
+    await only_the_refund(db)
+
+    assert (await db.get_player(72)).holds == {TWO_HANDED: 2, SHIELD: 2}
+    assert (await db.get_player(73)).holds == {SHIELD: 4}
+
+
+async def test_the_refund_does_not_undress_anybody(db):
+    """Вещь, которая требует закрытого хвата, остаётся на бойце.
+
+    Её надевали по тем правилам, что были, и снимать задним числом то,
+    в чём боец вышел на ринг, было бы наказанием за смену правил. Очки
+    он вернул, оружие при нём — к следующей смене сборки разберётся.
+    """
+    tank = await armed(db, 74, 10, weapon="katana", offhand="machete")
+    tank.class_code = "tank"
+    await db.save_player(tank)
+    await invested_before_the_rule(db, 74, **{OFFHAND: 6})
+
+    await only_the_refund(db)
+
+    saved = await db.get_player(74)
+    assert saved.holds.get(OFFHAND, 0) == 0, "очки вернули"
+    worn = {one.slot for one in await db.list_gear(74) if one.is_equipped}
+    assert worn == {Slot.WEAPON, Slot.OFFHAND}, "оружие на месте"
+
+
+async def test_the_refund_runs_once_and_not_again(db):
+    """Второй заход не трогает то, что боец вложил после первого."""
+    rogue = make_player(75, "Трикстер", clazz="rogue")
+    await db.save_player(rogue)
+    await invested_before_the_rule(db, 75, **{TWO_HANDED: 2})
+
+    await only_the_refund(db)
+    assert (await db.get_player(75)).holds == {}
+
+    # Отметка стоит: даже если очки каким-то образом снова окажутся в
+    # закрытом навыке, работа второй раз не пойдёт
+    await db.conn.execute(
+        "UPDATE players SET holds = ? WHERE user_id = 75", (f"{TWO_HANDED}:2",)
+    )
+    await db.conn.commit()
+    assert await chores.run(db, now_ts()) == []
+    assert (await db.get_player(75)).holds == {TWO_HANDED: 2}

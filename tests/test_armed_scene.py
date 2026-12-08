@@ -39,6 +39,45 @@ from bot.webapp.server import STATIC_DIR
 # ---------- договор ----------
 
 
+def test_no_kit_is_drawn_for_a_hold_its_class_is_closed():
+    """Нарисованные снаряжения не спорят с классовыми запретами.
+
+    Один навык боя у класса закрыт наглухо (`CLOSED_HOLDS`): трикстеру
+    двуручное, танку второе оружие, ассасину щит. Снаряжение на такой
+    хват было бы картинкой, которую этому классу не собрать: вещь, с
+    которой он выйдет на сцену, ему не надеть.
+
+    Выяснилось это задним числом — владелец заказывал линии до правила,
+    — и совпало до одного снаряжения: у воина нарисованы все три хвата,
+    и он же единственный, кому ничего не закрыто. Проверка держит это
+    совпадение правилом: новое снаряжение на закрытый хват не пройдёт.
+    """
+    from bot.game.armed import (
+        ASSASSIN_KITS,
+        TANK_KITS,
+        TRICKSTER_KITS,
+        WARRIOR_KITS,
+    )
+    from bot.game.mastery import ALL_HOLDS, closed_hold
+
+    by_class = {
+        "warrior": WARRIOR_KITS,
+        "tank": TANK_KITS,
+        "assassin": ASSASSIN_KITS,
+        "rogue": TRICKSTER_KITS,
+    }
+    for code, kits in by_class.items():
+        shut = closed_hold(code)
+        if shut is not None:
+            assert all(kit.hold is not shut for kit in kits), code
+        else:
+            # Воину открыто всё, и нарисованы у него все три хвата —
+            # плюс одноручный без второй руки, у которого хвата нет
+            assert set(ALL_HOLDS) <= {kit.hold for kit in kits}, code
+
+    assert sum(len(kits) for kits in by_class.values()) == len(ARMED_KITS)
+
+
 def test_three_groups_cover_all_five_zones_of_the_fight():
     """Зон в бою пять, а замахов три: голова с корпусом, живот с поясом.
 

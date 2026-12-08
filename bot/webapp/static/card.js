@@ -798,7 +798,14 @@ function requirementList(item) {
     const li = document.createElement("li");
     if (!need.ok) li.className = "bad";
     const label = need.emoji ? need.emoji + " " + need.title : need.title;
-    li.textContent = label + ": " + need.need + " (есть " + need.have + ")";
+    // Закрытому классу хвату числа не пишем вовсе: «4 (есть 0)»
+    // обещало бы четыре очка, которых у этого класса не будет никогда
+    if (need.closed) {
+      li.className = "bad closed";
+      li.textContent = label + ": классу закрыто";
+    } else {
+      li.textContent = label + ": " + need.need + " (есть " + need.have + ")";
+    }
     list.appendChild(li);
   });
   return list;
@@ -1190,11 +1197,19 @@ function askRingSlot(item) {
 // должен увидеть в отказе ту кнопку, которую ему открывать
 function blockedHint(item) {
   const found = { level: [], family: [], hold: [] };
+  const shut = [];
   item.requirements.forEach((need) => {
     if (need.ok) return;
+    if (need.closed) {
+      shut.push(need.note);
+      return;
+    }
     const where = need.code === "family" || need.code === "hold" ? need.code : "level";
     found[where].push(need.title.toLowerCase() + " " + need.need);
   });
+  // Закрытое классу говорит само за себя и отменяет остальное: советовать
+  // подрасти под вещь, которую этот класс не наденет никогда, — издёвка
+  if (shut.length) return shut.join(" ");
   const parts = [];
   if (found.level.length) parts.push("Нужно подрасти: " + found.level.join(", "));
   if (found.family.length) {
@@ -1897,8 +1912,14 @@ function paintMastery(card) {
     if (box) {
       box.textContent = "";
       ((card.mastery || {})[how.key] || []).forEach((one) => {
-        const line = heroLine(one.title, one.level);
+        // Закрытому классу навыку показываем прочерк, а не ноль: ноль
+        // читается как «пока не вложил», а вкладывать там нечего
+        const line = heroLine(one.title, one.closed ? "—" : one.level);
         if (one.advised) line.classList.add("advised");
+        if (one.closed) {
+          line.classList.add("closed");
+          if (one.note) line.title = one.note;
+        }
         box.appendChild(line);
       });
     }
@@ -1967,6 +1988,20 @@ function masteryStep(one, pool) {
   const label = document.createElement("span");
   label.className = "up-name";
   label.textContent = one.title;
+
+  // Закрытый классу навык стоит в списке, но без кнопок и без числа:
+  // убрать строку значило бы спрятать правило класса, и игрок гадал
+  // бы, почему навыков два вместо трёх. Причина — той же фразой, что
+  // скажет отказ сервера, если нажатие всё-таки до него доедет
+  if (one.closed) {
+    row.className = "up-row mastery-row closed";
+    const said = document.createElement("span");
+    said.className = "up-value";
+    said.textContent = "закрыто";
+    if (one.note) row.title = one.note;
+    row.append(label, said);
+    return row;
+  }
 
   const value = document.createElement("span");
   value.className = "up-value";

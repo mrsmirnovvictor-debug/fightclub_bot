@@ -4133,6 +4133,42 @@ async def test_the_mastery_columns_read_like_attack_and_guard(server):
         await browser.close()
 
 
+async def test_the_closed_skill_has_no_button_in_the_sheet(server):
+    """Закрытый классу навык боя виден, но нажать его нечем.
+
+    Боец — танк, и второе оружие ему закрыто: строка в листе раздачи
+    стоит серой, со словом вместо числа и без «плюса». Проверка живая,
+    браузерная: отказ сервера — последняя линия, а первая — то, что
+    кнопки под закрытым навыком нет вовсе.
+    """
+    player = make_player()
+    player.class_code = "tank"
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(pw, server, card, build_shop(player))
+        await page.wait_for_selector("#hero:not(.hidden)")
+
+        # В столбце вместо числа прочерк, и строка помечена закрытой
+        column = page.locator("#mastery-holds .hero-line.closed")
+        assert await column.count() == 1
+        assert "—" in await column.inner_text()
+        assert "Второе оружие" in await column.inner_text()
+
+        await page.locator("#mastery-up-hold").click()
+        await page.wait_for_selector("#sheet:not(.hidden)")
+        box = page.locator("#sheet-list")
+
+        # Строк по-прежнему три, а шагов — только у двух открытых
+        assert await box.locator(".mastery-row").count() == 3
+        shut = box.locator(".mastery-row.closed")
+        assert await shut.count() == 1
+        assert "закрыто" in await shut.inner_text()
+        assert await shut.locator(".step").count() == 0
+        assert await box.locator(".up-row .step:last-child").count() == 2
+        await browser.close()
+
+
 async def test_a_stranger_card_has_no_mastery_block(server):
     """Чужое владение не раздают: блок есть только на своей карточке."""
     player = make_player()

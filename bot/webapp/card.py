@@ -283,11 +283,15 @@ def mastery_rows(player: Player, item: Item) -> list[dict]:
 
     Одежде и огнестрелу владения не нужно, и строк у них нет: порог у
     таких вещей нулевой, а требование в ноль — это не требование.
+
+    Хват, закрытый классу, приезжает отметкой `closed` и причиной
+    словами: число в такой строке ничего не значит, потому что порога,
+    до которого боец дорастёт, у него нет.
     """
     if player.user_id <= 0 or not item.mastery_required:
         return []
 
-    from bot.game.mastery import HoldType, WeaponFamily
+    from bot.game.mastery import HoldType, WeaponFamily, closed_phrase
 
     gaps = set(player.mastery_gaps(item))
     rows: list[dict] = []
@@ -306,6 +310,11 @@ def mastery_rows(player: Player, item: Item) -> list[dict]:
     code = hold_required(item)
     if code:
         hold = HoldType(code)
+        # Закрытому классу хвату число не нужно: порога, который боец
+        # когда-нибудь закроет, у него нет. Вместо «щиты 4» пишем, что
+        # это классу закрыто, — иначе строка обещала бы четыре очка,
+        # которых не будет никогда
+        shut = "closed" in gaps
         rows.append(
             {
                 "code": "hold",
@@ -313,7 +322,9 @@ def mastery_rows(player: Player, item: Item) -> list[dict]:
                 "emoji": hold.emoji,
                 "need": item.mastery_required,
                 "have": player.hold_in(code),
-                "ok": "hold" not in gaps,
+                "ok": not shut and "hold" not in gaps,
+                "closed": shut,
+                "note": closed_phrase(player.fclass.title, hold) if shut else "",
             }
         )
     return rows
@@ -877,7 +888,14 @@ def mastery_payload(player: Player) -> dict[str, Any]:
 
     Рекомендации класса приезжают отметкой `advised`, а не отдельным
     списком: экран их подсвечивает, но ничего не запрещает — вкладывать
-    очки можно куда угодно, и у танка с мечами свои резоны.
+    очки вида можно куда угодно, и у танка с мечами свои резоны.
+
+    А отметка `closed` — это запрет: один навык боя классу закрыт, и
+    строка стоит серой, без кнопки и без числа. Строку всё равно шлём:
+    убрать её значило бы спрятать правило класса, и игрок не узнал бы,
+    что щит ассасину не положен, — он решил бы, что экран сломался.
+    Причину шлём той же фразой, что скажет отказ (`closed_phrase`):
+    кнопка и отказ обязаны говорить одно и то же.
 
     Значка направления здесь нет: экран рисует два столбца подписью и
     числом, как атаку с защитой, и семь картинок в них читались раньше
@@ -891,7 +909,9 @@ def mastery_payload(player: Player) -> dict[str, Any]:
         ALL_FAMILIES,
         ALL_HOLDS,
         advice_for,
+        closed_phrase,
         free_points,
+        hold_closed,
     )
 
     families, holds = advice_for(player.class_code)
@@ -916,6 +936,12 @@ def mastery_payload(player: Player) -> dict[str, Any]:
                 "title": one.title,
                 "level": player.hold_in(one.value),
                 "advised": one.value in advised,
+                "closed": hold_closed(player.class_code, one),
+                "note": (
+                    closed_phrase(player.fclass.title, one)
+                    if hold_closed(player.class_code, one)
+                    else ""
+                ),
             }
             for one in ALL_HOLDS
         ],

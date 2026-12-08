@@ -194,6 +194,34 @@ def test_switch_class_rebases_stats_and_returns_points():
     assert player.free_points == spent
 
 
+def test_switch_class_frees_the_skill_the_new_class_is_closed():
+    """Смена класса освобождает навык боя, закрытый новому классу.
+
+    Очки из него не теряются: запас пула считается от уровня, и, уйдя
+    из записи, они становятся свободными сами. Оставить их там значило
+    бы отнять — у нового класса это направление не открывает ни вещи,
+    ни прибавки.
+    """
+    from bot.game.mastery import HoldType
+
+    player = make_player(level=9)
+    player.holds = {
+        HoldType.OFFHAND.value: 4,
+        HoldType.SHIELD.value: 3,
+    }
+    assert player.holds_free == 2
+
+    player.switch_class("tank")  # танку закрыто второе оружие
+
+    assert player.holds == {HoldType.SHIELD.value: 3}
+    assert player.holds_free == 6, "четыре очка вернулись в остаток"
+    # Вид оружия смена класса не трогает: закрывают только навыки боя
+    player.mastery = {"slashing": 5}
+    player.switch_class("rogue")
+    assert player.mastery == {"slashing": 5}
+    assert player.holds == {HoldType.SHIELD.value: 3}, "трикстеру щит открыт"
+
+
 def test_paying_more_than_you_have_is_refused():
     player = make_player(credits=10)
     assert not player.can_afford(60)

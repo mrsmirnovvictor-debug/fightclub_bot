@@ -21,6 +21,7 @@ from bot.models import Player
 
 SLASHING = WeaponFamily.SLASHING.value
 PIERCING = WeaponFamily.PIERCING.value
+CRUSHING = WeaponFamily.CRUSHING.value
 OFFHAND = HoldType.OFFHAND.value
 TWO_HANDED = HoldType.TWO_HANDED.value
 SHIELD = HoldType.SHIELD.value
@@ -63,11 +64,16 @@ async def a_fighter(db: Database) -> Player:
     здесь порознь: без очков любая попытка упиралась бы в отказ по
     владению, и до рук дело не доходило бы вовсе. Вещи пробные, первого
     уровня, поэтому и очков на них нужно по одному — щиту два.
+
+    Боец воин, и это важно: трём остальным классам один навык боя
+    закрыт наглухо (`CLOSED_HOLDS`), и на закрытом правила рук
+    упирались бы в классовый запрет вместо проверяемого правила. Воину
+    открыты все три хвата — он и держит здесь все три вещи.
     """
     player = Player(
         user_id=42,
         nickname="Тайлер",
-        class_code="assassin",
+        class_code="warrior",
         level=10,
         mastery={SLASHING: 1, PIERCING: 1},
         holds={OFFHAND: 1, TWO_HANDED: 1, SHIELD: 2},
@@ -308,6 +314,70 @@ async def test_the_hold_is_asked_for_the_cell_it_goes_into(db, hands):
     # А в основную руку тот же нож идёт и без хвата — был бы вид
     await equip(db, player, second.id)
     assert player.gear_in_slot(Slot.WEAPON).code == "probe_second"
+
+
+async def test_what_the_class_is_closed_never_goes_on_him(db, hands):
+    """Закрытый классу хват не надеть ни на каком уровне и ни за какие очки.
+
+    Трикстер с двуручным, танк со вторым оружием, ассасин со щитом —
+    три отказа, и в каждом сказано, что закрыто именно классу. Число в
+    таком отказе было бы обманом: порога, который боец однажды
+    закроет, у него нет.
+    """
+    shut = {
+        "rogue": ("probe_both", Slot.WEAPON, "Двуручное оружие"),
+        "tank": ("probe_second", Slot.OFFHAND, "Второе оружие"),
+        "assassin": ("set_sport_shield", Slot.OFFHAND, "Щиты"),
+    }
+    for number, (code, (thing, cell, named)) in enumerate(shut.items(), 1):
+        player = Player(
+            user_id=50 + number,
+            nickname=f"Боец {number}",
+            class_code=code,
+            level=10,
+            # Очков вложено с запасом: отказ приходит не от нехватки
+            mastery={SLASHING: 9, PIERCING: 9, CRUSHING: 9},
+            holds={OFFHAND: 9, TWO_HANDED: 9, SHIELD: 9},
+            **Stats(strength=25, agility=25, intuition=25, endurance=25).as_dict(),
+        )
+        await db.save_player(player)
+        # Оружие в основную руку — чтобы отказ пришёл по классу, а не по
+        # правилам рук: второе оружие и так не берут при пустой первой
+        await equip(db, player, (await give(db, player, "probe_main")).id)
+        owned = await give(db, player, thing)
+
+        with pytest.raises(InventoryError) as oops:
+            await equip(db, player, owned.id, cell)
+        said = str(oops.value)
+        assert named in said, code
+        assert "закрыто" in said and "не надеть" in said, code
+        assert "Не хватает владения" not in said, code
+        if cell is Slot.OFFHAND:
+            assert player.gear_in_slot(cell) is None, code
+        else:
+            assert player.gear_in_slot(cell).code == "probe_main", code
+
+
+async def test_the_same_shield_goes_on_the_class_it_is_open_to(db, hands):
+    """Запрет про класс, а не про вещь: тому же щиту танк рад.
+
+    Иначе это была бы не классовая особенность, а вещь, выпавшая из
+    игры: щит, который никому не надеть, незачем держать в каталоге.
+    """
+    player = Player(
+        user_id=60,
+        nickname="Танкист",
+        class_code="tank",
+        level=10,
+        holds={SHIELD: 9},
+        **Stats(strength=25, agility=25, intuition=25, endurance=25).as_dict(),
+    )
+    await db.save_player(player)
+    shield = await give(db, player, "set_sport_shield")
+
+    await equip(db, player, shield.id, Slot.OFFHAND)
+
+    assert player.gear_in_slot(Slot.OFFHAND).code == "set_sport_shield"
 
 
 def test_a_thing_without_a_family_asks_for_no_mastery(hands):

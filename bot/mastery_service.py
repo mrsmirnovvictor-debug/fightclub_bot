@@ -14,6 +14,12 @@
 Если бы пул приезжал с нажатием, его можно было бы подменить и перелить
 очко вида в навык — ровно то, что правила запрещают.
 
+**Закрытое классу не вкладывается.** Один навык боя у класса закрыт
+(`CLOSED_HOLDS`), и очки в него не лягут ни пачкой, ни по одному.
+Страница рисует его серым, но решает здесь: нажатие приходит из
+браузера, и закрытый навык — та самая кнопка, которую стоит подменить
+первой.
+
 На экране пулы так и подписаны — «Владение оружием» и «Навыки боя», —
 двумя столбцами, и отказы здесь говорят теми же словами: игрок должен
 узнать в отказе ту кнопку, под которой он только что раздавал.
@@ -30,7 +36,9 @@ from bot.game.mastery import (
     HOLD_CODES,
     HoldType,
     WeaponFamily,
+    closed_phrase,
     free_points,
+    hold_closed,
 )
 from bot.models import Player
 
@@ -60,6 +68,23 @@ def title_of(code: str) -> str:
     if code in HOLD_CODES:
         return HoldType(code).title
     return code
+
+
+def closed_note(player: Player, code: str) -> str:
+    """Отказ по закрытому навыку боя. Пусто — направление классу открыто.
+
+    Называет и класс, и навык: «Танк этим не владеет: „Второе оружие“
+    классу закрыто» боец прочитает как правило, а «нельзя» без имени
+    класса — как ошибку страницы. Второй фразой говорим, что очки не
+    пропали: пул у навыков боя общий, и закрытое направление ничего из
+    него не съедает.
+    """
+    if not hold_closed(player.class_code, code):
+        return ""
+    return (
+        f"{closed_phrase(player.fclass.title, code)} Очки навыков боя "
+        "остаются свободными — их можно вложить в другой навык."
+    )
 
 
 def parse_draft(raw: dict) -> dict[str, int]:
@@ -96,6 +121,15 @@ async def spend(db: Database, player: Player, raw: dict) -> dict[str, int]:
     разложенного хуже отказа: боец не поймёт, что именно легло.
     """
     draft = parse_draft(raw)
+    # Закрытое классу — первой проверкой: заявка проходит целиком или
+    # не проходит вовсе, и отказать по ней надо прежде, чем считать
+    # остаток. Иначе танк, разложивший очки во второе оружие, услышал
+    # бы «столько очков нет» — про очки, которые у него есть
+    for code in draft:
+        shut = closed_note(player, code)
+        if shut:
+            raise MasteryError(shut)
+
     for pool, points, kind in (
         ("family", player.mastery, "вида оружия"),
         ("hold", player.holds, "навыков боя"),
@@ -205,6 +239,22 @@ async def settle_worn(
     журнал, потому что сам по себе он не чинится.
     """
     families, holds = needed_for(hands)
+    # Закрытый классу навык из требований выкидываем: вложить в него
+    # нельзя, и оставить его в списке значило бы отчитаться «не
+    # хватило очков» про навык, которого бойцу не дадут ни за какие
+    # очки. Вещь при этом остаётся на нём — её надевали по прежним
+    # правилам, и снимать задним числом мы не снимаем ничего
+    shut = [code for code in holds if hold_closed(player.class_code, code)]
+    for code in shut:
+        holds.pop(code)
+    if shut:
+        logger.info(
+            "Бойцу %s (%s) закрыто: %s — надетое оставляем, очки не вкладываем",
+            player.user_id,
+            player.class_code,
+            ", ".join(title_of(code) for code in shut),
+        )
+
     done: dict[str, int] = {}
     for points, needs in ((player.mastery, families), (player.holds, holds)):
         for code, amount in plan_for(player.level, points, needs).items():
@@ -238,6 +288,9 @@ async def invest(
         raise MasteryError("Такого направления нет.")
     if amount <= 0:
         raise MasteryError("Вложить можно только целое число очков.")
+    shut = closed_note(player, code)
+    if shut:
+        raise MasteryError(shut)
 
     points = player.mastery if pool == "family" else player.holds
     left = free_points(player.level, points)
@@ -258,6 +311,7 @@ async def invest(
 
 __all__ = [
     "MasteryError",
+    "closed_note",
     "invest",
     "needed_for",
     "parse_draft",

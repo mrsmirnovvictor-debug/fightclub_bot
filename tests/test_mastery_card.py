@@ -35,12 +35,14 @@ SHIELD = HoldType.SHIELD.value
 TWO_HANDED = HoldType.TWO_HANDED.value
 
 
-def a_fighter(user_id: int = 42, level: int = 5, **kwargs) -> Player:
+def a_fighter(
+    user_id: int = 42, level: int = 5, class_code: str = "assassin", **kwargs
+) -> Player:
     stats = Stats(strength=20, agility=20, intuition=20, endurance=20)
     return Player(
         user_id=user_id,
         nickname="Тайлер",
-        class_code="assassin",
+        class_code=class_code,
         level=level,
         **stats.as_dict(),
         **kwargs,
@@ -84,17 +86,57 @@ def test_the_card_shows_both_pools_and_marks_what_the_class_is_advised():
 
 
 async def test_what_is_invested_stands_in_the_card(db):
-    """Вложенное видно в блоке, и остаток пула уменьшается на столько же."""
+    """Вложенное видно в блоке, и остаток пула уменьшается на столько же.
+
+    Вкладываем двуручный хват, а не щит: боец ассасин, и щит ему закрыт
+    классом — вложить в него нельзя ни тут, ни на экране.
+    """
     player = a_fighter()
     await db.save_player(player)
     await invest(db, player, SLASHING, 3)
-    await invest(db, player, SHIELD, 1)
+    await invest(db, player, TWO_HANDED, 1)
 
     block = mastery_payload(player)
     levels = {one["code"]: one["level"] for one in block["families"]}
 
     assert levels[SLASHING] == 3 and levels[PIERCING] == 0
     assert block["free"] == {"family": 2, "hold": 4}
+
+
+def test_the_closed_skill_stands_in_the_block_grey_and_explained():
+    """Закрытый классу навык боя остаётся строкой — серой и с причиной.
+
+    Убрать строку значило бы спрятать правило класса: игрок увидел бы
+    два навыка вместо трёх и решил, что экран сломался. Причина приходит
+    словами, теми же, что скажет отказ сервера.
+    """
+    player = a_fighter()  # ассасин: ему закрыт щит
+    holds = {one["code"]: one for one in mastery_payload(player)["holds"]}
+
+    assert len(holds) == 3, "строка на месте, просто закрытая"
+    assert holds[SHIELD]["closed"] is True
+    assert holds[SHIELD]["level"] == 0
+    assert "Ассасин" in holds[SHIELD]["note"]
+    assert "Щиты" in holds[SHIELD]["note"]
+    assert not holds[SHIELD]["advised"], "закрытое не советуют"
+
+    # Остальные два открыты, и примечания у них нет вовсе
+    for code in (TWO_HANDED, HoldType.OFFHAND.value):
+        assert holds[code]["closed"] is False
+        assert holds[code]["note"] == ""
+
+    # Виды оружия не закрыты никому: там этой отметки не бывает
+    assert all(not one["closed"] for one in mastery_payload(
+        a_fighter(class_code="tank")
+    )["holds"] if one["code"] != HoldType.OFFHAND.value)
+
+
+def test_the_warrior_sees_no_closed_skills_at_all():
+    """У воина серых строк нет: ему открыты все три навыка боя."""
+    block = mastery_payload(a_fighter(class_code="warrior"))
+
+    assert all(not one["closed"] for one in block["holds"])
+    assert all(not one["note"] for one in block["holds"])
 
 
 def test_a_townsman_gets_no_mastery_block_at_all():
@@ -226,6 +268,27 @@ def test_a_weapon_in_the_main_hand_asks_for_no_hold():
     assert "family" in codes and "hold" not in codes
 
 
+def test_a_closed_hold_row_says_closed_instead_of_a_number(db):
+    """В требованиях вещи закрытый хват стоит отметкой, а не порогом.
+
+    Число там обещало бы очки, которых у этого класса не будет никогда:
+    порога, до которого боец дорастёт, у закрытого навыка нет.
+    """
+    player = a_fighter(level=10)  # ассасин
+    rows = {one["code"]: one for one in code_rows(player, "set_sport_shield")}
+
+    assert rows["hold"]["closed"] is True
+    assert not rows["hold"]["ok"]
+    assert "Ассасин" in rows["hold"]["note"]
+
+    # А двуручный меч тому же ассасину просто не по владению: хват
+    # открыт, не хватает очков — и это другая причина, с числом
+    sword = {one["code"]: one for one in code_rows(player, "greatsword")}
+    assert sword["hold"]["closed"] is False
+    assert sword["hold"]["need"] == CATALOGUE["greatsword"].level_required
+    assert sword["hold"]["note"] == ""
+
+
 def test_a_townsman_owes_no_mastery_in_his_requirements():
     """Городскому строк владения не пишем: очков у него не бывает."""
     codes = [one["code"] for one in code_rows(a_fighter(user_id=-7), "greatsword")]
@@ -242,18 +305,18 @@ async def test_the_mini_app_lays_out_the_points_and_returns_a_fresh_card(client,
     await db.save_player(a_fighter(level=5))
 
     response = await client.post(
-        "/api/mastery", json={SLASHING: 3, SHIELD: 2}, headers=headers()
+        "/api/mastery", json={SLASHING: 3, TWO_HANDED: 2}, headers=headers()
     )
     body = await response.json()
 
     assert response.status == 200
-    assert body["spent"] == {SLASHING: 3, SHIELD: 2}
+    assert body["spent"] == {SLASHING: 3, TWO_HANDED: 2}
     block = body["card"]["mastery"]
     assert block["free"] == {"family": 2, "hold": 3}
     levels = {one["code"]: one["level"] for one in block["families"]}
     assert levels[SLASHING] == 3
     saved = await db.get_player(42)
-    assert saved.mastery == {SLASHING: 3} and saved.holds == {SHIELD: 2}
+    assert saved.mastery == {SLASHING: 3} and saved.holds == {TWO_HANDED: 2}
 
 
 async def test_the_mini_app_counts_the_two_pools_apart(client, db):
@@ -261,7 +324,7 @@ async def test_the_mini_app_counts_the_two_pools_apart(client, db):
     await db.save_player(a_fighter(level=2))
 
     response = await client.post(
-        "/api/mastery", json={SLASHING: 3, SHIELD: 1}, headers=headers()
+        "/api/mastery", json={SLASHING: 3, TWO_HANDED: 1}, headers=headers()
     )
     body = await response.json()
 
@@ -271,11 +334,11 @@ async def test_the_mini_app_counts_the_two_pools_apart(client, db):
     assert saved.mastery == {} and saved.holds == {}, "заявка целиком не прошла"
 
     ok = await client.post(
-        "/api/mastery", json={SLASHING: 2, SHIELD: 2}, headers=headers()
+        "/api/mastery", json={SLASHING: 2, TWO_HANDED: 2}, headers=headers()
     )
     assert ok.status == 200
     saved = await db.get_player(42)
-    assert saved.mastery == {SLASHING: 2} and saved.holds == {SHIELD: 2}
+    assert saved.mastery == {SLASHING: 2} and saved.holds == {TWO_HANDED: 2}
 
 
 async def test_the_mini_app_refuses_a_nonsense_draft(client, db):
@@ -291,3 +354,42 @@ async def test_the_mini_app_refuses_a_nonsense_draft(client, db):
 
     saved = await db.get_player(42)
     assert saved.mastery == {} and saved.holds == {}
+
+
+async def test_the_mini_app_refuses_a_point_in_a_closed_skill(client, db):
+    """Нажатие по закрытому навыку сервер не принимает, что бы ни пришло.
+
+    Страница рисует такую строку серой и без кнопки, но решает сервер:
+    заявка приходит из браузера, и закрытую кнопку подменили бы первой.
+    """
+    await db.save_player(a_fighter(level=5))  # ассасин, щит закрыт
+
+    response = await client.post(
+        "/api/mastery", json={SHIELD: 1}, headers=headers()
+    )
+    body = await response.json()
+
+    assert response.status == 409
+    assert "закрыто" in body["error"]
+    saved = await db.get_player(42)
+    assert saved.holds == {} and saved.holds_free == 5
+
+
+def test_the_page_reads_the_closed_mark_everywhere_it_is_sent():
+    """Страница читает отметку запрета во всех трёх местах, куда её шлём.
+
+    Поле, которое никто не читает, хуже отсутствующего: его шлют и
+    думают, что оно работает. А мест три — столбец навыков боя, лист
+    раздачи и требования вещи, — и запрет должен быть виден в каждом.
+    """
+    from bot.webapp.server import STATIC_DIR
+
+    page = (STATIC_DIR / "card.js").read_text(encoding="utf-8")
+    style = (STATIC_DIR / "card.css").read_text(encoding="utf-8")
+
+    assert page.count("one.closed") >= 2, "столбец и лист раздачи"
+    assert "need.closed" in page, "строка требований вещи"
+    assert "классу закрыто" in page
+    # Серым, а не красным: это не недостача, которую можно закрыть
+    assert ".mastery-row.closed" in style
+    assert ".thing-req li.bad.closed" in style

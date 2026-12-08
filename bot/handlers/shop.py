@@ -27,6 +27,7 @@ from bot.game.equipment import (
     items_unlocked_at,
     shop_sections,
 )
+from bot.game.mastery import closed_hold
 from bot.game.narrator import esc, plain
 from bot.game.potions import POTIONS, get_potion, spell_duration
 from bot.inventory_service import InventoryError, buy, settle_gear
@@ -599,14 +600,27 @@ async def on_class_change(
         return
 
     old = player.fclass
+    # Навык боя, закрытый новому классу, освобождается при смене — и
+    # сказать об этом надо здесь: очки уходят из направления молча
+    # (запас считается от уровня), и боец иначе не узнал бы, что ему
+    # снова есть что разложить
+    shut = closed_hold(new_class.code)
+    freed = player.hold_in(shut.value) if shut is not None else 0
     player.pay(PRICE_CLASS_CHANGE, about="Смена класса")
     returned = player.switch_class(new_class.code)
     await db.save_player(player)
     dropped = await settle_gear(db, player)
     await state.clear()
+    closed_line = ""
+    if shut is not None and freed:
+        closed_line = (
+            f"«{shut.title}» новому классу закрыто — "
+            f"{freed} очк. навыков боя снова свободны.\n"
+        )
     await callback.message.edit_text(
         f"🔄 {old.label} → {new_class.label}\n"
         f"Свободных очков: <b>{player.free_points}</b> (вернулось {returned}).\n"
+        f"{closed_line}"
         f"Списано {PRICE_CLASS_CHANGE} 💰, осталось {player.credits} 💰.\n"
         f"{undressed(dropped)}\n"
         "Собирай билд заново: /upgrade"

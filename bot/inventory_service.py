@@ -23,8 +23,10 @@ from bot.game.equipment import (
     describe_mastery,
     describe_requirements,
     get_item,
+    hold_required,
     repair,
 )
+from bot.game.mastery import closed_phrase
 from bot.models import Player
 
 
@@ -154,6 +156,16 @@ async def equip(
     # владение сняло бы оружие со всего города задним числом. Правило
     # одно: вещь требует вида и хвата, когда её надевают
     gaps = player.mastery_gaps(owned.item, target)
+    # Закрытое классу говорим первым и другими словами: очки тут не
+    # помогут, и отправлять бойца «раскладывать очки» было бы отправить
+    # его за тем, чего ему не выдадут. Остальные нехватки — это долг,
+    # который можно закрыть, и текст у них прежний
+    if "closed" in gaps:
+        shut = hold_required(owned.item, target)
+        raise InventoryError(
+            f"{closed_phrase(player.fclass.title, shut)} "
+            "Эту вещь ему не надеть."
+        )
     if gaps:
         raise InventoryError(
             "Не хватает владения: "

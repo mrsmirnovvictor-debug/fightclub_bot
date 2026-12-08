@@ -10,20 +10,24 @@
 import pytest
 
 from bot.game.mastery import HoldType, WeaponFamily, points_at
-from bot.mastery_service import MasteryError, invest, pool_of
+from bot.mastery_service import MasteryError, invest, pool_of, spend
 from bot.models import Player
 
 SLASHING = WeaponFamily.SLASHING.value
 CRUSHING = WeaponFamily.CRUSHING.value
+PIERCING = WeaponFamily.PIERCING.value
 SHIELD = HoldType.SHIELD.value
 TWO_HANDED = HoldType.TWO_HANDED.value
+OFFHAND = HoldType.OFFHAND.value
 
 
-def a_fighter(level: int = 5, **kwargs) -> Player:
+def a_fighter(level: int = 5, class_code: str = "warrior", **kwargs) -> Player:
+    # Воин по умолчанию нарочно: ему не закрыт ни один навык боя, и
+    # проверки про пулы не упираются в классовый запрет
     return Player(
         user_id=42,
         nickname="Тайлер",
-        class_code="warrior",
+        class_code=class_code,
         level=level,
         strength=12,
         agility=8,
@@ -151,3 +155,69 @@ async def test_a_broken_line_in_the_base_does_not_break_the_card(db):
     )
     await db.conn.commit()
     assert (await db.get_player(42)).mastery == {}
+
+
+# ---------- закрытый классу навык боя ----------
+
+
+async def test_a_closed_skill_takes_no_point_from_its_class(db):
+    """В закрытый классу навык боя очко не ложится ни по одному, ни пачкой.
+
+    Трикстеру двуручное, танку второе оружие, ассасину щит — и считает
+    это сервер, а не страница: нажатие приходит из браузера, и
+    закрытую кнопку подменили бы первой.
+    """
+    shut = {"rogue": TWO_HANDED, "tank": OFFHAND, "assassin": SHIELD}
+    for code, hold in shut.items():
+        one = a_fighter(level=5, class_code=code)
+        await db.save_player(one)
+
+        with pytest.raises(MasteryError) as oops:
+            await invest(db, one, hold)
+        assert "закрыто" in str(oops.value), code
+
+        with pytest.raises(MasteryError) as batch:
+            await spend(db, one, {PIERCING: 1, hold: 2})
+        assert "закрыто" in str(batch.value), code
+
+        saved = await db.get_player(42)
+        assert saved.holds == {}, code
+        # Заявка не прошла целиком: вид оружия тоже не записался, —
+        # иначе боец не понял бы, что именно легло
+        assert saved.mastery == {}, code
+        assert saved.holds_free == 5, "очки остались свободными"
+
+
+async def test_the_refusal_names_the_class_and_the_skill(db):
+    """Отказ говорит, кто и чем не владеет, и что очки не пропали.
+
+    «Нельзя» без имени класса читается как поломка экрана, а не как
+    правило; про очки сказать надо потому, что пул у навыков боя общий
+    и закрытое направление из него ничего не съедает.
+    """
+    one = a_fighter(level=4, class_code="tank")
+    await db.save_player(one)
+
+    with pytest.raises(MasteryError) as oops:
+        await invest(db, one, OFFHAND, 2)
+    said = str(oops.value)
+
+    assert "Танк" in said
+    assert "Второе оружие" in said
+    assert "свободны" in said
+    # А открытые классу навыки боя кладутся как обычно
+    assert await invest(db, one, SHIELD, 2) == 2
+    assert (await db.get_player(42)).holds == {SHIELD: 2}
+
+
+async def test_the_warrior_is_closed_nothing(db):
+    """Воину открыты все три навыка боя: закрытого у него нет вовсе."""
+    one = a_fighter(level=9, class_code="warrior")
+    await db.save_player(one)
+
+    assert await spend(db, one, {OFFHAND: 3, TWO_HANDED: 3, SHIELD: 3}) == {
+        OFFHAND: 3, TWO_HANDED: 3, SHIELD: 3
+    }
+    saved = await db.get_player(42)
+    assert saved.holds == {OFFHAND: 3, TWO_HANDED: 3, SHIELD: 3}
+    assert saved.holds_free == 0

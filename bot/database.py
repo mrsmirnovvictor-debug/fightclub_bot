@@ -7427,6 +7427,26 @@ class Database:
             logger.info("Боец %s сдал задание %s", user_id, code)
         return cursor.rowcount > 0
 
+    async def players_with_holds(self) -> list[Player]:
+        """Бойцы, у которых в пуле навыков боя что-то вложено.
+
+        Нужно разовой работе по живой базе: класс закрывает один навык
+        боя, и вложенное в закрытый надо вернуть. Запрет зависит от
+        класса, а не от строки, поэтому отбираем по непустой колонке и
+        сверяем класс уже в коде: `WHERE holds LIKE '%two_handed%'` для
+        трёх классов развёл бы правило на две стороны — в запрос и в
+        таблицу запретов, — и они разошлись бы на первой же правке.
+
+        Экипировку не тянем: работа трогает только очки.
+        """
+        async with self.conn.execute(
+            f"SELECT {PLAYER_COLUMNS} FROM players "
+            f"WHERE {HUMANS} AND holds != '' "
+            f"ORDER BY user_id"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_to_player(row) for row in rows]
+
     async def wipe_mastery(self) -> int:
         """Обнулить оба пула владения у всех бойцов. Возвращает, скольких задело.
 
