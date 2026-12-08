@@ -77,11 +77,23 @@ function option(value, title) {
   return one;
 }
 
+/** Все линии стенда: снаряжения игрока и рейдовые противники.
+ *
+ * Полосы у них одни и те же — шесть поз в картинке 2172×724, — и
+ * смотреть их надо тем же глазом. Разводит их только список выбора:
+ * бита танка и босс казино стоят в разных группах, потому что одно
+ * надевает игрок, а второе выходит против него.
+ */
+function allLines() {
+  return (ARMED.kits || []).concat(ARMED.raids || []);
+}
+
 function kitOf(code) {
-  for (var i = 0; i < ARMED.kits.length; i += 1) {
-    if (ARMED.kits[i].code === code) return ARMED.kits[i];
+  var all = allLines();
+  for (var i = 0; i < all.length; i += 1) {
+    if (all[i].code === code) return all[i];
   }
-  return ARMED.kits[0];
+  return all[0];
 }
 
 /** Ряд, который сейчас показывают, со всеми его кадрами. */
@@ -233,7 +245,10 @@ function pickRows() {
   var kit = scene[scene.who];
   var what = el("what");
   what.textContent = "";
-  ARMED.move_rows.forEach(function (row) {
+  // Ряды движения спрашиваем у самой линии: у охраны базы шага нет
+  // вовсе — она стреляет с места, — и кнопка «Шаг» показывала бы ей
+  // пустую клетку
+  (kit.moves || ARMED.move_rows).forEach(function (row) {
     what.appendChild(option("move:" + row, {
       idle: "Стойка", step: "Шаг", ko: "Нокаут",
     }[row] || row));
@@ -244,13 +259,19 @@ function pickRows() {
   });
   what.value = scene.set === "move" ? "move:" + scene.row : scene.set;
 
+  // Ряды замаха — тоже у линии: боссу казино кувалду нарисовали по
+  // всем пяти зонам порознь, а игроку и охране — тремя группами
   var zone = el("zone");
   zone.textContent = "";
-  ARMED.groups.forEach(function (group) {
+  (kit.rows || ARMED.groups).forEach(function (group) {
     zone.appendChild(option(group, {
       "head-chest": "Голова и корпус",
       "belly-belt": "Живот и пояс",
       legs: "Ноги",
+      head: "Голова",
+      chest: "Корпус",
+      belly: "Живот",
+      belt: "Пояс",
     }[group] || group));
   });
 
@@ -353,10 +374,20 @@ function start(data) {
 
   ["left", "right"].forEach(function (side) {
     var picker = el(side + "-kit");
-    ARMED.kits.forEach(function (kit) {
-      picker.appendChild(option(kit.code, kit.title));
+    [["Снаряжение игрока", ARMED.kits || []],
+     ["Рейд", ARMED.raids || []]].forEach(function (pair) {
+      if (!pair[1].length) return;
+      var group = document.createElement("optgroup");
+      group.label = pair[0];
+      pair[1].forEach(function (kit) {
+        group.appendChild(option(kit.code, kit.title));
+      });
+      picker.appendChild(group);
     });
-    picker.value = ARMED.kits[side === "left" ? 0 : Math.min(1, ARMED.kits.length - 1)].code;
+    // Справа по умолчанию ставим второе снаряжение, а не первое:
+    // стенд затем и нужен, чтобы видеть две разные линии рядом
+    var all = allLines();
+    picker.value = all[side === "left" ? 0 : Math.min(1, all.length - 1)].code;
     picker.addEventListener("change", function () {
       pickKit(side);
     });

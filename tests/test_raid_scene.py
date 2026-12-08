@@ -1,0 +1,317 @@
+"""Рейдовая сцена: договор с художником на босса и охрану базы.
+
+Против отряда стоит не игрок, и кадры у него свои: босс казино бьёт
+кувалдой со щитом, охрана военной базы — пистолетом, а потом мечом.
+Полосы рисует человек и выкладывает в бакет, читает их сцена, у
+которой нет ни глаз, ни догадки. Разойдись таблица с тем, что
+прислали, — экран покажет пустую клетку или чужую позу, и понять это
+будет нечем.
+
+Поэтому здесь сверяется ровно то, на что сцена опирается: сколько у
+линии рядов, каким рядом показывается какая зона, откуда берётся
+адрес полосы и сходится ли манифест сам с собой.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from bot.game.armed import FRAMES_PER_STRIP, GROUPS, SETS
+from bot.game.raidart import (
+    ALL_RAID_LINES,
+    ART_FACES,
+    CELLAR_BOSS,
+    GUARD_PISTOL,
+    GUARD_SWORD,
+    RAID_LINES,
+    SHOTS_IN_CLIP,
+    ZONES,
+    is_raid_line,
+    missing_strips,
+    raid_line,
+    rows_of,
+    strip_key,
+    strip_url,
+    zone_row,
+)
+from bot.webapp.server import STATIC_DIR
+
+
+# ---------- договор ----------
+
+
+def test_the_artist_sent_every_row_each_line_asks_for():
+    """Полос ровно столько, сколько рядов, и ни одной лишней.
+
+    Числа из карточек художника: у босса 23 полосы на 138 кадров, у
+    охраны по 14 на каждый из двух наборов. Лишняя полоса в таблице —
+    это ряд, которого сцена не попросит, и мёртвый адрес в манифесте.
+    """
+    counts = {one.code: len(rows_of(one)) for one in RAID_LINES}
+    assert counts == {
+        "cellar_boss": 23,
+        "military_guard-pistol": 14,
+        "military_guard-sword": 14,
+    }
+    for line in RAID_LINES:
+        assert missing_strips(line) == (), line.code
+        asked = {strip_key(name, row) for name, row in rows_of(line)}
+        assert set(line.strips) == asked, line.code
+    assert len(CELLAR_BOSS.strips) * FRAMES_PER_STRIP == 138
+
+
+def test_the_boss_draws_five_zones_apart_and_the_guard_three_groups():
+    """Сколько рядов у замаха — свойство линии, а не сцены.
+
+    Боссу кувалду нарисовали по всем пяти зонам: замах в голову и
+    замах в ноги у неё разные дуги, и сводить их в группы значило бы
+    выбросить половину присланного. Охране — те же три группы, что
+    игроку: голова с корпусом, живот с поясом, ноги.
+    """
+    assert CELLAR_BOSS.rows == ZONES
+    assert GUARD_PISTOL.rows == GROUPS == GUARD_SWORD.rows
+
+    # Зона боя находит свой ряд у обоих, но ряды эти разные
+    assert zone_row(CELLAR_BOSS, "belt") == "belt"
+    assert zone_row(CELLAR_BOSS, "head") == "head"
+    assert zone_row(GUARD_PISTOL, "belt") == "belly-belt"
+    assert zone_row(GUARD_PISTOL, "head") == "head-chest"
+    for zone in ZONES:
+        for line in RAID_LINES:
+            assert zone_row(line, zone) in line.rows, (line.code, zone)
+
+
+def test_the_guard_has_no_step_and_the_boss_has_one():
+    """Охрана стреляет с места: полосы шага в пачке нет вовсе.
+
+    Это не недосмотр художника, а поведение: боец с пистолетом не
+    сближается. Подменить шаг стойкой нельзя — вышло бы, что он
+    телепортируется; поэтому ряд просто не заявлен, и сцена покажет
+    бой с места.
+    """
+    assert "step" in CELLAR_BOSS.moves
+    assert "step" not in GUARD_PISTOL.moves
+    assert "step" not in GUARD_SWORD.moves
+    # Стойка и падение есть у всех: без них нечего показать ни до
+    # первого размена, ни после последнего
+    for line in RAID_LINES:
+        assert "idle" in line.moves and "ko" in line.moves
+
+
+def test_the_guard_changes_the_pistol_for_the_sword_and_keeps_the_shield():
+    """Смена оружия — это второй набор той же фигуры, а не вторая линия.
+
+    Щит на обеих пачках тот же, фигура та же; меняются полосы. Восьмой
+    выстрел последний: обойма, а не случай, — боец, у которого оружие
+    меняется когда попало, читается как сломанный.
+    """
+    assert SHOTS_IN_CLIP == 8
+    assert GUARD_PISTOL.switches_to == GUARD_SWORD.code
+    assert GUARD_SWORD.switches_to == "", "меч — последний набор"
+    assert CELLAR_BOSS.switches_to == "", "у босса оружие одно"
+    assert raid_line(GUARD_PISTOL.switches_to) is GUARD_SWORD
+
+
+def test_the_strips_live_under_the_raid_folder_of_the_bucket():
+    """Адрес полосы считается от папки рейдов, а не от вооружённой.
+
+    Папки разные нарочно: полосы перевыпускают пачками, и общий выкат
+    заставил бы перекладывать те, что не трогали.
+    """
+    url = strip_url(CELLAR_BOSS, "attack", "head")
+    assert url.endswith("/combat/raid/cellar_boss/attack-head-strip-v1.png")
+    assert strip_url(GUARD_PISTOL, "attack", "legs").endswith(
+        "/combat/raid/military_guard/pistol/attack-legs-strip-v6.png"
+    )
+    # Версия стоит в имени файла: полосы перерисовывают по одной
+    for line in RAID_LINES:
+        for file in line.strips.values():
+            assert file.endswith(".png") and "-strip-v" in file, file
+
+
+def test_a_raid_line_is_not_a_class_and_not_a_kit():
+    """Линию рейда узнают по коду, и чужой код ею не считается."""
+    from bot.game.armed import ALL_ARMED_LINES
+
+    assert set(ALL_RAID_LINES) == {one.code for one in RAID_LINES}
+    assert not set(ALL_RAID_LINES) & set(ALL_ARMED_LINES)
+    assert is_raid_line("cellar_boss")
+    assert not is_raid_line("tank") and not is_raid_line("tank-bat")
+    assert raid_line("нет такого") is None
+
+
+def test_the_boss_fights_with_what_his_card_says_he_carries():
+    """На полосах у босса та же кувалда и тот же щит, что в карточке.
+
+    Сцена показывает бой, а не рекламу: выйди босс на экран с другим
+    оружием — победитель снял бы с него не то, чем его били.
+    """
+    from bot.game.raid import BOSSES
+
+    boss = next(one for one in BOSSES if one.code == CELLAR_BOSS.code)
+    assert boss.weapon == "boss_sledge"
+    assert "boss_shield" in boss.gear
+    assert boss.title == CELLAR_BOSS.title
+
+
+# ---------- манифесты, которые читает сцена ----------
+
+
+def manifest(code: str) -> dict:
+    path = STATIC_DIR / "fight" / code / "manifest.json"
+    assert path.exists(), f"{code}: манифеста нет, сцена его не найдёт"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("code", list(ALL_RAID_LINES))
+def test_the_raid_manifest_holds_together(code):
+    """Манифест сходится сам с собой: ряды, адреса и кадры.
+
+    Читает его сцена, у которой нет ни глаз, ни догадки: ряд без
+    картинки — пустая клетка на экране, кадр без длительности —
+    замерший боец.
+    """
+    book = manifest(code)
+    line = raid_line(code)
+
+    assert book["facing"] == ART_FACES
+    assert book["line"] == code
+    # Сетка честно помечена: по этому полю видно, можно ли верить
+    # прямоугольникам, и пока полос никто не мерил — нельзя
+    assert book["exact"] is False
+    assert set(book["sets"]) == set(SETS) - {"move"} | {"move"}
+    for name, one in book["sets"].items():
+        assert len(one["urls"]) == one["rows"] == len(book["rowMap"][name])
+        assert all(url.startswith("https://") for url in one["urls"]), name
+        assert len(one["frames"]) == one["rows"] * one["columns"]
+        for frame in one["frames"]:
+            assert 0 <= frame["row"] < one["rows"]
+            assert frame["rect"]["w"] > 0 and frame["rect"]["h"] > 0
+            assert frame["drawSize"]["h"] > 0
+            # Опора стоит на линии пола, а не на нижнем краю полосы:
+            # под подошвами у художника пустой запас
+            assert 0 < frame["pivot"]["y"] < frame["drawSize"]["h"]
+    assert sum(one["rows"] for one in book["sets"].values()) == len(rows_of(line))
+    assert book["moveRows"] == list(line.moves)
+    assert book["switchesTo"] == line.switches_to
+
+
+@pytest.mark.parametrize("code", list(ALL_RAID_LINES))
+def test_every_zone_of_the_fight_finds_its_row_in_the_raid(code):
+    """Любая зона удара и любой ряд сцены находят свой у рейдовой линии.
+
+    Сцена просит ряд именами, которые знает она: зоны удара,
+    «upper/body/legs» у уворота и «stance_reference» у стойки. Не
+    найдись перевод — противник замрёт в стойке посреди размена.
+    """
+    from bot.game.classes import ALL_ZONES
+
+    book = manifest(code)
+
+    def finds(name: str, what: str) -> bool:
+        rows = book["rowMap"][name]
+        return what in rows or book["rowAlias"].get(what) in rows
+
+    for zone in (one.value for one in ALL_ZONES):
+        for name in ("attack", "block", "hit", "dodge"):
+            assert finds(name, zone), (code, name, zone)
+    for what in ("upper", "body", "legs"):
+        assert finds("dodge", what), (code, what)
+    assert finds("move", "stance_reference"), code
+
+
+def test_the_boss_manifest_keeps_the_five_zones_apart():
+    """У босса пять рядов замаха, и перевод их не склеивает.
+
+    Соседний ряд вместо своего — это удар в пояс, показанный ударом в
+    голову: кувалда ходит по разным дугам, и на глаз это видно.
+    """
+    book = manifest("cellar_boss")
+
+    assert book["rowMap"]["attack"] == list(ZONES)
+    assert len(set(book["rowMap"]["attack"])) == 5
+    for zone in ZONES:
+        assert book["rowAlias"][zone] == zone
+
+    # А у охраны те же пять зон ложатся на три ряда
+    guard = manifest("military_guard-pistol")
+    assert guard["rowMap"]["attack"] == list(GROUPS)
+    assert guard["rowAlias"]["belt"] == "belly-belt"
+
+
+# ---------- стенд ----------
+
+
+def test_the_raid_lines_stand_on_the_same_bench_as_the_player_kits():
+    """Рейдовые линии приезжают на тот же стенд, но своим списком.
+
+    Полосы у них те же 2172×724 на шесть поз, и смотреть их надо тем
+    же глазом. А список свой: выбирать босса казино в ряду с битой
+    танка было бы странно, и страница разводит их в две группы.
+    """
+    from bot.webapp.armed import build_armed
+
+    body = build_armed(STATIC_DIR)
+    codes = [one["code"] for one in body["raids"]]
+
+    assert codes == list(ALL_RAID_LINES)
+    assert not set(codes) & {one["code"] for one in body["kits"]}
+    for one in body["raids"]:
+        assert one["kind"] == "raid"
+        assert all(row["url"].startswith("https://") for row in
+                   one["sets"]["attack"]["rows"].values())
+        assert one["missing"] == []
+        # Кадров шесть на ряд: пока сеткой, и это помечено честно
+        assert one["exact"] is False
+        for name in SETS:
+            for row in one["sets"][name]["rows"].values():
+                assert len(row["frames"]) == FRAMES_PER_STRIP
+                assert all(frame["ms"] > 0 for frame in row["frames"])
+
+
+def test_the_bench_asks_the_line_how_many_rows_it_has():
+    """Сколько рядов у замаха и движения — говорит линия, а не стенд.
+
+    Одна таблица на всех соврала бы про обоих: у босса пять зон и шаг,
+    у охраны три группы и бой с места. Страница читает `rows` и
+    `moves` у выбранной линии — иначе кнопка «Шаг» показывала бы
+    охране пустую клетку.
+    """
+    from bot.webapp.armed import build_armed
+
+    body = build_armed(STATIC_DIR)
+    rows = {one["code"]: one["rows"] for one in body["raids"]}
+    moves = {one["code"]: one["moves"] for one in body["raids"]}
+
+    assert rows["cellar_boss"] == list(ZONES)
+    assert rows["military_guard-pistol"] == list(GROUPS)
+    assert moves["cellar_boss"] == ["idle", "step", "ko"]
+    assert moves["military_guard-pistol"] == ["idle", "ko"]
+    # А у снаряжений игрока те же поля есть и говорят своё
+    first = body["kits"][0]
+    assert first["rows"] == list(GROUPS) and "step" in first["moves"]
+
+    page = (STATIC_DIR / "armed.js").read_text(encoding="utf-8")
+    assert "kit.moves || ARMED.move_rows" in page
+    assert "kit.rows || ARMED.groups" in page
+
+
+def test_a_raid_line_asks_for_its_row_by_zone_and_not_by_hand():
+    """У рейдовых полос рука в имя ряда не писана, и стенд это знает.
+
+    У снаряжений игрока ряд замаха назван рукой (`right.head-chest`):
+    парному хвату нарисован и второй удар. Рейдовым нарисован один, и
+    попроси стенд «right.head» — он получил бы пустую клетку.
+    """
+    from bot.webapp.armed import build_armed
+
+    body = build_armed(STATIC_DIR)
+    for one in body["raids"]:
+        assert one["hands"] == []
+        assert all("." not in row for row in one["sets"]["attack"]["rows"])
+    assert all(
+        all("." in row for row in one["sets"]["attack"]["rows"])
+        for one in body["kits"]
+    )

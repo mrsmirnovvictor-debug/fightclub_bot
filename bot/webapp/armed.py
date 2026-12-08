@@ -79,25 +79,14 @@ LOOPS: dict[str, str] = {
 }
 
 
-def _frames(kit: ArmedKit, name: str, row: str, book: dict) -> list[dict[str, Any]]:
-    """Кадры ряда: из манифеста сцены, если он есть, иначе ровной сеткой.
+def _grid(name: str) -> list[dict[str, Any]]:
+    """Кадры ровной сеткой: шесть ячеек по 362 точки.
 
-    Манифест у макета и у боя один и тот же файл: разойдись они —
-    макет показывал бы не то, что видит игрок, и смотреть на него было
-    бы незачем.
+    Запасной вариант на то время, пока полосы никто не мерил. Честно
+    помечен в манифесте (`exact`), и страница пишет об этом прямо:
+    равная нарезка режет оружие на широких замахах.
     """
     hold = HOLD_MS.get(name, 100)
-    rows = (book.get("rowMap") or {}).get(name) or []
-    where = scene_row(row)
-    if where in rows:
-        number = rows.index(where)
-        measured = [
-            {"rect": one["rect"], "ms": hold}
-            for one in (book.get("sets", {}).get(name, {}).get("frames") or [])
-            if one.get("row") == number
-        ]
-        if measured:
-            return measured
     return [
         {
             "rect": {
@@ -110,6 +99,40 @@ def _frames(kit: ArmedKit, name: str, row: str, book: dict) -> list[dict[str, An
         }
         for step in range(FRAMES_PER_STRIP)
     ]
+
+
+def _measured(name: str, where: str, book: dict) -> list[dict[str, Any]]:
+    """Кадры ряда из манифеста. Пусто — такого ряда там нет."""
+    hold = HOLD_MS.get(name, 100)
+    rows = (book.get("rowMap") or {}).get(name) or []
+    if where not in rows:
+        return []
+    number = rows.index(where)
+    return [
+        {"rect": one["rect"], "ms": hold}
+        for one in (book.get("sets", {}).get(name, {}).get("frames") or [])
+        if one.get("row") == number
+    ]
+
+
+def _raid_frames(line, name: str, row: str, book: dict) -> list[dict[str, Any]]:
+    """Кадры ряда рейдовой линии: из её манифеста, иначе сеткой.
+
+    Стойка в манифесте зовётся `stance_reference` — так её просит
+    сцена; остальные ряды уже названы так, как их просят.
+    """
+    where = "stance_reference" if row == "idle" else row
+    return _measured(name, where, book) or _grid(name)
+
+
+def _frames(kit: ArmedKit, name: str, row: str, book: dict) -> list[dict[str, Any]]:
+    """Кадры ряда: из манифеста сцены, если он есть, иначе ровной сеткой.
+
+    Манифест у макета и у боя один и тот же файл: разойдись они —
+    макет показывал бы не то, что видит игрок, и смотреть на него было
+    бы незачем.
+    """
+    return _measured(name, scene_row(row), book) or _grid(name)
 
 
 def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
@@ -130,11 +153,65 @@ def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
         "note": kit.note,
         "hands": list(kit.hands),
         "folder": kit.folder,
+        # Снаряжение игрока, а не рейдовый противник. Страница по
+        # этому полю и разводит их в два списка: выбирать босса
+        # казино в ряду с битой танка было бы странно
+        "kind": "kit",
+        # Чем размечен замах и что есть в движении. У снаряжений
+        # игрока это три группы и три ряда движения у всех, но
+        # спрашивать всё равно надо у линии: у рейдовых они свои, а
+        # страница должна работать с обеими одинаково
+        "rows": list(GROUPS),
+        "moves": list(MOVE_ROWS),
         # Чего ещё не прислали. Пусто — комплект полон
         "missing": list(missing_strips(kit)),
         # Размечены ли кадры по силуэтам или пока ровной сеткой. Это
         # говорит сам манифест: сетка в нём помечена честно
         "exact": bool(book.get("exact")),
+        "sets": sets,
+    }
+
+
+def raid_payload(line, book: dict | None = None) -> dict[str, Any]:
+    """Рейдовая линия для той же страницы: ряды, адреса полос и кадры.
+
+    Выдача той же формы, что у снаряжения игрока: страница одна, и
+    второй раскадровки у неё нет. Разница вся в двух полях — сколько
+    рядов у замаха и что есть в движении, — и оба приезжают от самой
+    линии: у босса пять зон порознь и шаг, у охраны три группы и бой
+    с места.
+    """
+    from bot.game.raidart import missing_strips as raid_missing
+    from bot.game.raidart import rows_of as raid_rows
+    from bot.game.raidart import strip_key as raid_key
+    from bot.game.raidart import strip_url as raid_url
+
+    book = book or {}
+    sets: dict[str, Any] = {name: {"rows": {}} for name in SETS}
+    for name, row in raid_rows(line):
+        sets[name]["rows"][row] = {
+            "name": row,
+            "url": raid_url(line, name, row),
+            "file": line.strips.get(raid_key(name, row), ""),
+            "frames": _raid_frames(line, name, row, book),
+        }
+    return {
+        "code": line.code,
+        "title": line.title,
+        "note": line.note,
+        # Рук у рейдовых линий нет вовсе — и это не то же самое, что
+        # «одна». У снаряжений игрока ряд замаха назван рукой
+        # (`right.head-chest`), потому что парному хвату нарисован и
+        # второй удар. Рейдовым полосам руку в имя не писали, и пустой
+        # список говорит странице ровно это: спрашивать ряд зоной
+        "hands": [],
+        "folder": line.folder,
+        "kind": "raid",
+        "rows": list(line.rows),
+        "moves": list(line.moves),
+        "missing": list(raid_missing(line)),
+        "exact": bool(book.get("exact")),
+        "switches_to": line.switches_to,
         "sets": sets,
     }
 
@@ -151,7 +228,9 @@ def read_book(static: Path, kit: ArmedKit) -> dict:
 
 
 def build_armed(static: Path) -> dict[str, Any]:
-    """Всё, что нужно макету: снаряжения, зоны, руки и раскадровка."""
+    """Всё, что нужно макету: снаряжения, рейды, зоны, руки и раскадровка."""
+    from bot.game.raidart import RAID_LINES
+
     kits = [
         kit_payload(one, read_book(static, one))
         for one in ARMED_KITS
@@ -159,8 +238,18 @@ def build_armed(static: Path) -> dict[str, Any]:
         # значило бы смотреть на пустую сцену и гадать, что сломалось
         if one.folder
     ]
+    raids = [
+        raid_payload(one, read_book(static, one))
+        for one in RAID_LINES
+        if one.folder
+    ]
     return {
         "kits": kits,
+        # Рейдовые противники на том же стенде: полосы у них те же
+        # 2172×724 на шесть поз, и смотреть их надо тем же глазом.
+        # Список свой, а не вперемешку со снаряжениями игрока: выбирать
+        # босса казино в ряду с битой танка было бы странно
+        "raids": raids,
         "sets": list(SETS),
         "groups": list(GROUPS),
         "move_rows": list(MOVE_ROWS),
@@ -189,5 +278,6 @@ __all__ = [
     "STRIP_WIDTH",
     "build_armed",
     "kit_payload",
+    "raid_payload",
     "read_book",
 ]

@@ -25223,13 +25223,25 @@ async def test_the_armed_mockup_plays_every_drawn_kit(server):
     async with async_playwright() as pw:
         browser, page = await open_armed(pw, server)
 
-        kits = await page.locator("#left-kit option").all_inner_texts()
+        kits = await page.locator(
+            "#left-kit optgroup[label='Снаряжение игрока'] option"
+        ).all_inner_texts()
         assert kits == [
             "Топор и второй топор", "Двуручная секира", "Топор и щит",
             "Бита в одной руке", "Бита и щит", "Двуручный молот",
             "Меч в одной руке", "Двуручный меч",
             "Нож в одной руке", "Нож и второй нож", "Нож и лёгкий щит",
         ], "в списке все нарисованные снаряжения, и только они"
+        # Рейдовые противники стоят там же, но своей группой: полосы у
+        # них те же, а надевает их не игрок
+        raids = await page.locator(
+            "#left-kit optgroup[label='Рейд'] option"
+        ).all_inner_texts()
+        assert raids == [
+            "Босс Казино",
+            "Охрана базы: пистолет и щит",
+            "Охрана базы: меч и щит",
+        ]
         # Слева и справа снаряжения свои: сравнить два разом — главное,
         # ради чего макет и собирали
         assert await page.locator("#right-kit").input_value() == "warrior-axe-two"
@@ -25287,4 +25299,40 @@ async def test_the_armed_mockup_steps_frame_by_frame_and_picks_the_hand(server):
         assert "off" in (await page.locator("#hand-field").get_attribute("class"))
         said = await page.locator("#armed-state").inner_text()
         assert "right." in said, said
+        await browser.close()
+
+
+async def test_the_bench_shows_the_raid_rows_each_line_really_has(server):
+    """Босс казино даёт пять зон и шаг, охрана — три группы и бой с места.
+
+    Ряды спрашивают у линии, а не у стенда: одна таблица на всех
+    соврала бы про обоих, и кнопка «Шаг» показывала бы охране пустую
+    клетку, а боссу — удар в пояс вместо удара в голову.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_armed(pw, server)
+
+        await page.select_option("#left-kit", "cellar_boss")
+        zones = await page.locator("#zone option").all_inner_texts()
+        assert zones == ["Голова", "Корпус", "Живот", "Пояс", "Ноги"]
+        moves = await page.locator("#what option").all_inner_texts()
+        assert moves[:3] == ["Стойка", "Шаг", "Нокаут"]
+        # Руку у рейдовых полос не спрашивают: её нет в имени ряда
+        await page.select_option("#what", "attack")
+        await page.select_option("#zone", "belt")
+        said = await page.locator("#armed-state").inner_text()
+        assert "attack · belt" in said, said
+        assert "attack-belt-strip-v1.png" in said, said
+        assert "off" in (await page.locator("#hand-field").get_attribute("class"))
+
+        # Охрана стреляет с места: шага в списке движения нет вовсе
+        await page.select_option("#left-kit", "military_guard-pistol")
+        moves = await page.locator("#what option").all_inner_texts()
+        assert moves[:2] == ["Стойка", "Нокаут"] and "Шаг" not in moves
+        zones = await page.locator("#zone option").all_inner_texts()
+        assert zones == ["Голова и корпус", "Живот и пояс", "Ноги"]
+        await page.select_option("#what", "attack")
+        await page.select_option("#zone", "legs")
+        said = await page.locator("#armed-state").inner_text()
+        assert "attack-legs-strip-v6.png" in said, said
         await browser.close()
