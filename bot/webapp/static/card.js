@@ -18347,6 +18347,10 @@ function dojoHireBox() {
   head.textContent = "Кандидаты недели · отряд " + data.squad + " из " + data.limit;
   box.appendChild(head);
 
+  // Чем платить — тем же переключателем, что в лавке и в зале: школа
+  // берёт карту, и счёт для неё такие же деньги, как наличные
+  box.appendChild(walletBar(data.purse, loadHire));
+
   (data.cards || []).forEach((one) => box.appendChild(recruitCard(one, data)));
 
   const note = document.createElement("p");
@@ -18365,9 +18369,9 @@ function dojoHireBox() {
         : "Пересмотры кончились",
       {
         secondary: true,
-        disabled: !data.rolls_left || data.credits < data.roll_price,
+        disabled: !data.rolls_left || !data.roll_affordable,
         hint: data.rolls_left
-          ? "На это не хватает кредитов."
+          ? "На это не хватает денег в выбранном кошельке."
           : "Новые бойцы придут в понедельник.",
         onClick: () => hireAction({ action: "reroll" }),
       }
@@ -18421,12 +18425,11 @@ function recruitCard(one, data) {
         })
       : button(one.price + " 💰 нанять", {
           neon: true,
-          disabled:
-            data.credits < one.price || data.squad >= data.limit,
+          disabled: !one.affordable || data.squad >= data.limit,
           hint:
             data.squad >= data.limit
               ? "В отряде нет места."
-              : "На этого бойца не хватает кредитов.",
+              : "На этого бойца не хватает денег в выбранном кошельке.",
           onClick: () => hireAction({ action: "hire", slot: one.slot }),
         })
   );

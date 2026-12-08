@@ -10331,8 +10331,20 @@ async def test_the_squad_list_marks_who_goes_to_a_fight(server):
         await browser.close()
 
 
-def hire_state(credits: int = 1_200, squad: int = 1, rolls: int = 6) -> dict:
-    """Витрина найма так, как её отдаёт школа."""
+def hire_state(
+    credits: int = 1_200,
+    squad: int = 1,
+    rolls: int = 6,
+    purse: dict | None = None,
+    money: int | None = None,
+) -> dict:
+    """Витрина найма так, как её отдаёт школа.
+
+    `money` — сколько денег в том кошельке, которым здесь платят: по
+    нему сервер и решает, живая ли кнопка. По умолчанию это наличные,
+    но у платящего картой они расходятся.
+    """
+    purchase = credits if money is None else money
     return {
         "cards": [
             {
@@ -10345,6 +10357,9 @@ def hire_state(credits: int = 1_200, squad: int = 1, rolls: int = 6) -> dict:
                 "class_title": ["Воин", "Танк", "Ассасин"][number],
                 "class_emoji": ["⚔️", "🛡️", "🗡️"][number],
                 "taken": number == 2,
+                # Хватает ли на него в выбранном кошельке — решает
+                # сервер: кошельков два, и по наличным это не видно
+                "affordable": purchase >= [300, 450, 350][number],
             }
             for number in range(3)
         ],
@@ -10352,7 +10367,12 @@ def hire_state(credits: int = 1_200, squad: int = 1, rolls: int = 6) -> dict:
         "limit": 6,
         "rolls_left": rolls,
         "roll_price": 100,
+        "roll_affordable": purchase >= 100,
         "credits": credits,
+        "purse": purse
+        or purse_state(
+            purse="cash", has_card=False, discount=0, cash=credits, balance=0
+        ),
         "note": "Все кандидаты приходят первого уровня.",
     }
 
@@ -10448,6 +10468,50 @@ async def test_an_empty_purse_leaves_the_hire_buttons_dead(server):
         assert await buttons.count() == 2
         for number in range(2):
             assert await buttons.nth(number).is_disabled()
+        await browser.close()
+
+
+async def test_the_school_pays_from_the_card_too(server):
+    """Над витриной — тот же переключатель кошельков, что в лавке.
+
+    Школа берёт карту. Пока найм считал одни наличные, игрок с
+    деньгами на счету не мог нанять никого и не понимал почему: кнопка
+    гасла, а деньги у него были.
+    """
+    sent: list[dict] = []
+    hire = hire_state(
+        credits=0,
+        money=5_000,
+        purse=purse_state(purse="card", discount=0, cash=0, balance=5_000),
+    )
+
+    async with async_playwright() as pw:
+        browser, page = await open_hire(pw, server, hire=hire)
+
+        picks = page.locator("#dojo .wallet-pick")
+        assert await picks.count() == 2, "кошелька два: наличные и карта"
+        assert await page.locator("#dojo .wallet-pick.on").get_attribute(
+            "data-purse"
+        ) == "card"
+        money = await page.locator("#dojo .wallet-pick-money").all_inner_texts()
+        assert money == ["0 💰", "5 000 💰"], money
+
+        # Карман пуст, а нанять можно: платят со счёта
+        assert not await page.locator(".recruit .btn").first.is_disabled()
+
+        async def purse_of(route):
+            sent.append(json.loads(route.request.post_data or "{}"))
+            await route.fulfill(
+                status=200, content_type="application/json", body="{}"
+            )
+
+        await page.route("**/api/purse", purse_of)
+        await page.locator("#dojo .wallet-pick[data-purse='cash']").click()
+        for _ in range(50):
+            if sent:
+                break
+            await page.wait_for_timeout(100)
+        assert sent == [{"purse": "cash"}], sent
         await browser.close()
 
 

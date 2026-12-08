@@ -279,6 +279,77 @@ async def test_a_poor_fighter_cannot_reroll(db):
 # ---------- найм ----------
 
 
+async def with_card(db, player):
+    """Боец со счётом и картой: платить ею он может где угодно."""
+    from bot.bank_service import deposit, issue_card, open_account
+    from bot.game.bank import CARD
+
+    await open_account(db, player, WEEK)
+    await issue_card(db, player, WEEK)
+    await deposit(db, player, player.credits, WEEK)
+    player.pay_from = CARD
+    await db.save_player(player)
+    return player
+
+
+async def test_the_school_takes_the_card_and_not_only_cash(db):
+    """Наём платят тем кошельком, который выбрал игрок.
+
+    Школа берёт карту, как лавка и зал. Пока найм лез прямо в
+    наличные, деньги на счету для неё не существовали: игрок с полным
+    счётом и пустым карманом читал «у тебя меньше» и платить не мог
+    ничем.
+    """
+    player = await with_card(db, await enlist(db, a_player(credits=5_000)))
+    assert player.credits == 0, "все деньги на счету, в кармане пусто"
+    shop = await showcase(db, player, WEEK, random.Random(1))
+    card = shop["cards"][0]
+    on_card = player.account_balance
+
+    npc = await hire(db, player, card["slot"], WEEK)
+    assert npc.nickname == card["name"]
+    assert player.account_balance == on_card - card["price"], "списали со счёта"
+    assert player.credits == 0, "наличных не трогали — их и нет"
+
+    # Картой платят через выписку: по ней видно, где и за что ушли
+    # деньги. Дом в строке — школа, а не «Учиться приёмам»: служба у
+    # неё про уроки, а наём идёт там же
+    moves = await db.card_log(player.user_id)
+    mine = [one for one in moves if npc.nickname in one.about]
+    assert mine, [one.about for one in moves]
+    assert mine[0].note == "Школа боевых искусств", mine[0].note
+
+
+async def test_a_reroll_is_paid_from_the_same_purse(db):
+    """Пересмотр витрины — та же касса: выбрал карту, платишь картой."""
+    player = await with_card(db, await enlist(db, a_player(credits=5_000)))
+    on_card = player.account_balance
+
+    await reroll(db, player, WEEK, random.Random(9))
+    assert player.account_balance == on_card - REROLL_PRICES[0]
+    assert player.credits == 0
+
+
+async def test_an_empty_account_is_refused_by_its_own_name(db):
+    """Отказ называет тот кошелёк, из которого здесь платят.
+
+    Иначе игрок с пятью тысячами наличными, выбравший карту, читает
+    «у тебя меньше» и ищет деньги, которые у него есть.
+    """
+    from bot.bank_service import withdraw
+
+    player = await with_card(db, await enlist(db, a_player(credits=5_000)))
+    await withdraw(db, player, player.account_balance, WEEK)
+    # Деньги в кармане есть, а платит он картой — и на ней пусто
+    assert player.credits > 0 and player.account_balance == 0
+    shop = await showcase(db, player, WEEK, random.Random(1))
+
+    with pytest.raises(SquadError) as refused:
+        await hire(db, player, shop["cards"][0]["slot"], WEEK)
+    assert "на счету" in str(refused.value), str(refused.value)
+    assert not await fighters(db, player.user_id), "в отказе бойца не дают"
+
+
 async def test_hiring_takes_the_money_and_puts_the_man_in_the_squad(db):
     """Боец появляется в отряде, деньги уходят, кандидат гаснет."""
     player = await enlist(db)

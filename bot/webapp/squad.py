@@ -25,9 +25,11 @@ from bot.game.art import recruit_face
 from bot.game.classes import FIGHTER_CLASSES
 from bot.game.gear import RING_SLOTS
 from bot.game.health import now_ts
+from bot.game.locations import Service
 from bot.game.squad import SQUAD_LIMIT, hire_price
 from bot.models import Player
 from bot.squad_service import fighters, showcase
+from bot.webapp.bank import purse_payload
 from bot.webapp.card import build_card, item_payload, slot_payload
 
 
@@ -248,12 +250,17 @@ async def build_hire(
     cards = []
     for one in shop["cards"]:
         fclass = FIGHTER_CLASSES[one["class_code"]]
+        price = player.price_here(hire_price(one["stars"]), moment, Service.DOJO)
         cards.append(
             {
                 "slot": one["slot"],
                 "name": one["name"],
                 "stars": one["stars"],
-                "price": hire_price(one["stars"]),
+                "price": price,
+                # Хватает ли денег в том кошельке, которым здесь платят.
+                # Считает сервер: у страницы кошелька два, и решать по
+                # наличным она не вправе — счёт для школы такие же деньги
+                "affordable": player.can_afford(price, moment, Service.DOJO),
                 "face": recruit_face(one["face"]),
                 "fclass": one["class_code"],
                 "class_title": fclass.title,
@@ -261,13 +268,19 @@ async def build_hire(
                 "taken": bool(one["taken"]),
             }
         )
+    roll_price = player.price_here(shop["roll_price"], moment, Service.DOJO)
     return {
         "cards": cards,
         "squad": shop["squad"],
         "limit": shop["limit"],
         "rolls_left": shop["rolls_left"],
-        "roll_price": shop["roll_price"],
+        "roll_price": roll_price,
+        "roll_affordable": player.can_afford(roll_price, moment, Service.DOJO),
         "credits": player.credits,
+        # Чем здесь платят и чем ещё можно: над витриной стоит тот же
+        # переключатель, что в лавке и в зале. Школа берёт карту, и
+        # счёт для неё — такие же деньги, как наличные в кармане
+        "purse": purse_payload(player, moment, Service.DOJO),
         # Все кандидаты выходят первым уровнем: про это написано на
         # экране, иначе звёздность читалась бы как сила сегодня
         "note": (

@@ -29,6 +29,7 @@ from bot.content.recruits import make_name, pick_face
 from bot.database import Database
 from bot.game.classes import FIGHTER_CLASSES, get_class
 from bot.game.health import now_ts
+from bot.game.locations import Service
 from bot.game.squad import (
     ABILITY_LEVEL,
     SHOWCASE_SIZE,
@@ -235,15 +236,18 @@ async def reroll(
     moment = now_ts() if now is None else now
     week = week_of(moment)
     done = await db.recruit_rolls(player.user_id, week)
-    price = reroll_price(done)
-    if not price:
+    base = reroll_price(done)
+    if not base:
         raise SquadError("На этой неделе пересмотры кончились. Заходи в понедельник.")
-    if player.credits < price:
-        raise SquadError(f"Пересмотр стоит {price} 💰, а у тебя меньше.")
+    price = player.price_here(base, moment, Service.DOJO)
+    if not player.can_afford(price, moment, Service.DOJO):
+        raise SquadError(
+            f"Пересмотр стоит {price} 💰, а {player.purse_note(moment, Service.DOJO)}."
+        )
 
     # Сперва деньги, потом бросок: иначе упавший бросок оставил бы
     # игрока и без витрины, и без кредитов
-    player.credits -= price
+    player.pay(price, moment, Service.DOJO, about="Пересмотр витрины найма")
     await db.save_player(player)
     await db.bump_recruit_rolls(player.user_id, week)
     await _roll_showcase(db, player.user_id, week, rng)
@@ -259,6 +263,12 @@ async def hire(
     Кандидат гасится одним оператором вместе с проверкой: два нажатия
     подряд не должны дать двух бойцов по одной цене. Деньги снимаются
     после гашения — вернуть кредиты проще, чем развидеть бойца.
+
+    **Платят тем же кошельком, что и в городе.** Школа берёт карту, как
+    лавка и зал: кошелёк решает `Player.purse_for`, а выбирает его сам
+    игрок — переключателем над витриной. Пока найм лез прямо в
+    наличные, деньги на счету для школы не существовали, и игрок с
+    полным счётом читал «у тебя меньше».
     """
     moment = now_ts() if now is None else now
     week = week_of(moment)
@@ -271,9 +281,12 @@ async def hire(
     held = await db.squad_of(player.user_id)
     if not can_hold(len(held)):
         raise SquadError(f"В отряде уже {SQUAD_LIMIT} бойцов. Сперва освободи место.")
-    price = hire_price(card["stars"])
-    if player.credits < price:
-        raise SquadError(f"Этот боец стоит {price} 💰, а у тебя меньше.")
+    price = player.price_here(hire_price(card["stars"]), moment, Service.DOJO)
+    if not player.can_afford(price, moment, Service.DOJO):
+        raise SquadError(
+            f"Этот боец стоит {price} 💰, "
+            f"а {player.purse_note(moment, Service.DOJO)}."
+        )
     if not await db.take_recruit_offer(player.user_id, week, slot):
         raise SquadError("Этого бойца уже наняли.")
 
@@ -283,7 +296,7 @@ async def hire(
     await db.add_squad(
         npc.user_id, player.user_id, card["stars"], card["face"], moment
     )
-    player.credits -= price
+    player.pay(price, moment, Service.DOJO, about=f"Наём: {npc.nickname}")
     await db.save_player(player)
     logger.info(
         "Боец %s нанял %s (%s⭐ %s) за %s",
