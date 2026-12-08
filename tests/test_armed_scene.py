@@ -60,7 +60,9 @@ def test_three_groups_cover_all_five_zones_of_the_fight():
     [("warrior-axe-two", 15), ("warrior-axe-shield", 15),
      ("warrior-axe-offhand", 18), ("tank-bat", 15),
      ("tank-bat-shield", 15), ("tank-hammer-two", 15),
-     ("assassin-sword", 15), ("assassin-sword-two", 15)],
+     ("assassin-sword", 15), ("assassin-sword-two", 15),
+     ("trickster-knife", 15), ("trickster-knife-offhand", 18),
+     ("trickster-knife-shield", 15)],
 )
 def test_every_kit_asks_for_exactly_the_strips_that_were_drawn(code, rows):
     """Рядов у снаряжения столько же, сколько полос прислал художник.
@@ -299,11 +301,15 @@ def test_the_hold_is_read_off_the_hands(hands, hold):
         ("crushing", None, "tank-bat"),
         ("slashing", "TWO_HANDED", "assassin-sword-two"),
         ("slashing", None, "assassin-sword"),
-        # Пары бит, пары мечей, меча со щитом и всего колющего не
-        # рисовали — такой боец выйдет безоружной фигурой
+        ("piercing", None, "trickster-knife"),
+        ("piercing", "OFFHAND", "trickster-knife-offhand"),
+        ("piercing", "SHIELD", "trickster-knife-shield"),
+        # Пары бит, пары мечей и меча со щитом не рисовали, а
+        # двуручного ножа не бывает вовсе: такой боец выйдет
+        # безоружной фигурой своего класса
         ("crushing", "OFFHAND", ""),
         ("slashing", "SHIELD", ""),
-        ("piercing", None, ""),
+        ("piercing", "TWO_HANDED", ""),
         ("", None, ""),
     ],
 )
@@ -400,7 +406,8 @@ def manifest(code: str) -> dict:
     "code",
     ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand",
      "tank-bat", "tank-bat-shield", "tank-hammer-two",
-     "assassin-sword", "assassin-sword-two"],
+     "assassin-sword", "assassin-sword-two", "trickster-knife",
+     "trickster-knife-offhand", "trickster-knife-shield"],
 )
 def test_the_armed_manifest_holds_together(code):
     """Манифест сходится сам с собой: ряды, адреса и кадры.

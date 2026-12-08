@@ -375,12 +375,18 @@ def test_the_tank_holds_his_bat_three_ways_and_never_in_a_pair():
     выдумывать их нельзя. Зато есть одноручный без второй руки,
     которого нет у воина: виды рисуют не в один день.
     """
-    from bot.game.armed import ASSASSIN_KITS, ARMED_KITS, TANK_KITS, WARRIOR_KITS
+    from bot.game.armed import (
+        ARMED_KITS,
+        ASSASSIN_KITS,
+        TANK_KITS,
+        TRICKSTER_KITS,
+        WARRIOR_KITS,
+    )
     from bot.game.mastery import HoldType, WeaponFamily
 
-    assert ARMED_KITS == WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS, (
-        "нарисованных видов три, и все они в списке"
-    )
+    assert ARMED_KITS == (
+        WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS + TRICKSTER_KITS
+    ), "нарисованы все четыре вида, и все они в списке"
     assert len(TANK_KITS) == 3
     assert {one.family for one in TANK_KITS} == {WeaponFamily.CRUSHING}
     assert [one.hold for one in TANK_KITS] == [
@@ -403,6 +409,43 @@ def test_the_assassin_holds_his_sword_one_way_or_two():
     assert {one.family for one in ASSASSIN_KITS} == {WeaponFamily.SLASHING}
     assert [one.hold for one in ASSASSIN_KITS] == [None, HoldType.TWO_HANDED]
     assert all(one.folder for one in ASSASSIN_KITS)
+
+
+def test_the_trickster_knifes_three_ways_and_never_with_both_hands():
+    """Три снаряжения трикстера: нож, два ножа и нож со щитом.
+
+    Двуручного у колющего не бывает вовсе — нож остаётся ножом в любой
+    руке, — и рисовать его было бы нечем. Вместо него парный хват: он
+    у трикстера второй после воина, и удар второй рукой нарисован
+    отдельной полосой.
+    """
+    from bot.game.armed import TRICKSTER_KITS
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    assert len(TRICKSTER_KITS) == 3
+    assert {one.family for one in TRICKSTER_KITS} == {WeaponFamily.PIERCING}
+    assert [one.hold for one in TRICKSTER_KITS] == [
+        None, HoldType.OFFHAND, HoldType.SHIELD
+    ]
+    assert not any(one.two_handed for one in TRICKSTER_KITS), (
+        "двуручного ножа в игре нет"
+    )
+    paired = [one for one in TRICKSTER_KITS if one.hands == ("right", "left")]
+    assert len(paired) == 1 and len(paired[0].strips) == 18
+
+
+def test_every_family_of_the_mastery_rules_is_drawn():
+    """Видов владения четыре, и у каждого есть своя линия образов.
+
+    Разойдись эти списки — боец с оружием целого вида выходил бы
+    безоружной фигурой, и понять по экрану, рисовали его или нет,
+    было бы нельзя.
+    """
+    from bot.game.armed import ARMED_KITS
+    from bot.game.mastery import WeaponFamily
+
+    drawn = {one.family for one in ARMED_KITS if one.folder}
+    assert drawn == set(WeaponFamily), "вид без единой нарисованной линии"
 
 
 def test_each_family_and_hold_is_drawn_at_most_once():

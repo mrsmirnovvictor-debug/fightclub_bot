@@ -20,12 +20,13 @@
 линия, топор со щитом — другая; какой именно топор в руках, решают
 числа боя, а не кадры.
 
-**Нарисованы три вида из четырёх.** Рубящее вышло воином с топором,
-дробящее — танком с битой и молотом, режущее — ассасином с мечом;
-колющего ещё нет вовсе. Хваты у нарисованных тоже не все: одноручного
-топора без второй руки, пары бит и пары мечей не рисовали. Чего нет —
-того сцена не подменяет похожим: такой боец выходит безоружной
-фигурой своего класса.
+**Нарисованы все четыре вида.** Рубящее вышло воином с топором,
+дробящее — танком с битой и молотом, режущее — ассасином с мечом,
+колющее — трикстером с ножом. Хваты при этом не все: одноручного
+топора без второй руки, пары бит, пары мечей и меча со щитом не
+рисовали, а двуручного ножа не бывает вовсе. Чего нет — того сцена не
+подменяет похожим: такой боец выходит безоружной фигурой своего
+класса.
 """
 
 from __future__ import annotations
@@ -354,7 +355,94 @@ ASSASSIN_KITS: tuple[ArmedKit, ...] = (
     ),
 )
 
-ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS
+# Трикстер с ножом. Двуручного у колющего не бывает вовсе — нож
+# остаётся ножом в любой руке (`bot.game.mastery`), и рисовать его
+# было бы нечем: вместо него у трикстера парный хват
+TRICKSTER_KITS: tuple[ArmedKit, ...] = (
+    ArmedKit(
+        "trickster-knife",
+        "Нож в одной руке",
+        WeaponFamily.PIERCING,
+        None,
+        "Вторая рука пуста и работает на равновесие.",
+        folder="trickster/one_handed_knife",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v2.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v2.png",
+            "attack.right.legs": "attack-legs-strip-v2.png",
+        },
+    ),
+    ArmedKit(
+        "trickster-knife-offhand",
+        "Нож и второй нож",
+        WeaponFamily.PIERCING,
+        HoldType.OFFHAND,
+        "Второй удар идёт второй рукой, и он слабее первого.",
+        folder="trickster/dual_knives",
+        hands=("right", "left"),
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-right-head-chest-strip-v2.png",
+            "attack.right.belly-belt": "attack-right-belly-belt-strip-v2.png",
+            "attack.right.legs": "attack-right-legs-strip-v2.png",
+            "attack.left.head-chest": "attack-left-head-chest-strip-v2.png",
+            "attack.left.belly-belt": "attack-left-belly-belt-strip-v2.png",
+            "attack.left.legs": "attack-left-legs-strip-v2.png",
+        },
+    ),
+    ArmedKit(
+        "trickster-knife-shield",
+        "Нож и лёгкий щит",
+        WeaponFamily.PIERCING,
+        HoldType.SHIELD,
+        "Закрывается щитом: защита у него своя, а не предплечьями.",
+        folder="trickster/knife_and_shield",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v2.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v2.png",
+            "attack.right.legs": "attack-legs-strip-v2.png",
+        },
+    ),
+)
+
+ARMED_KITS: tuple[ArmedKit, ...] = (
+    WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS + TRICKSTER_KITS
+)
 
 # Все вооружённые линии разом. По этому списку их и проверяют: папка,
 # кадры, ряды — у каждой, как у безоружных
@@ -424,11 +512,10 @@ def missing_strips(kit: ArmedKit) -> tuple[str, ...]:
 # в руках — говорят числа боя и подпись удара.
 #
 # **Фигура идёт за оружием.** Рубящее нарисовано воином, дробящее —
-# танком, режущее — ассасином, и танк с топором выйдет фигурой воина,
-# а воин с мечом — фигурой ассасина. Это не ошибка, а то же правило:
-# на сцене видно снаряжение, и оружие в кадре важнее телосложения.
-# Колющего не рисовали вовсе — с ножом и кастетом боец пока выходит
-# безоружной фигурой своего класса.
+# танком, режущее — ассасином, колющее — трикстером: танк с топором
+# выйдет фигурой воина, а воин с ножом — фигурой трикстера. Это не
+# ошибка, а то же правило: на сцене видно снаряжение, и оружие в
+# кадре важнее телосложения.
 
 
 def hold_of_hands(shield: bool, second: bool, two_handed: bool) -> HoldType | None:
@@ -510,6 +597,7 @@ __all__ = [
     "MOVE_ROWS",
     "SETS",
     "TANK_KITS",
+    "TRICKSTER_KITS",
     "WARRIOR_KITS",
     "ZONE_GROUP",
     "armed_kit",
