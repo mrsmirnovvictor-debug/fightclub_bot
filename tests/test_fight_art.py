@@ -357,16 +357,47 @@ def test_the_warrior_has_a_line_for_every_way_to_hold_an_axe():
     хватами, художник нарисовал бы комплект, которым нельзя драться,
     или не нарисовал бы тот, которым дерутся.
     """
-    from bot.game.armed import ARMED_KITS, WARRIOR_KITS
+    from bot.game.armed import WARRIOR_KITS
     from bot.game.mastery import ALL_HOLDS, WeaponFamily
 
-    assert ARMED_KITS == WARRIOR_KITS, "других видов оружия пока не рисовали"
     assert len(WARRIOR_KITS) == 4
     assert {one.family for one in WARRIOR_KITS} == {WeaponFamily.CHOPPING}
     # Три хвата и пустая вторая рука — каждое положение по разу
     assert [one.hold for one in WARRIOR_KITS] == [None, *ALL_HOLDS]
     assert sum(one.shielded for one in WARRIOR_KITS) == 1
     assert sum(one.two_handed for one in WARRIOR_KITS) == 1
+
+
+def test_the_tank_holds_his_bat_three_ways_and_never_in_a_pair():
+    """Три снаряжения танка: бита, бита со щитом, двуручный молот.
+
+    Парного хвата у него нет вовсе — две биты никто не рисовал, и
+    выдумывать их нельзя. Зато есть одноручный без второй руки,
+    которого нет у воина: виды рисуют не в один день.
+    """
+    from bot.game.armed import ARMED_KITS, TANK_KITS, WARRIOR_KITS
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    assert ARMED_KITS == WARRIOR_KITS + TANK_KITS, "видов нарисовано два"
+    assert len(TANK_KITS) == 3
+    assert {one.family for one in TANK_KITS} == {WeaponFamily.CRUSHING}
+    assert [one.hold for one in TANK_KITS] == [
+        None, HoldType.SHIELD, HoldType.TWO_HANDED
+    ]
+    # Все три нарисованы: у танка пустых комплектов нет
+    assert all(one.folder for one in TANK_KITS)
+
+
+def test_each_family_and_hold_is_drawn_at_most_once():
+    """Вид с хватом выбирают линию, и двух линий на один выбор не бывает.
+
+    Заведись вторая — сцена брала бы первую попавшуюся, и какая
+    достанется бойцу, зависело бы от порядка строк в таблице.
+    """
+    from bot.game.armed import ARMED_KITS
+
+    pairs = [(one.family, one.hold) for one in ARMED_KITS]
+    assert len(set(pairs)) == len(pairs), "две линии на один вид и хват"
 
 
 def test_an_armed_line_is_a_folder_like_any_other():

@@ -19,6 +19,12 @@
 оружия (`WeaponFamily`) и хват (`HoldType`). Топор в руке — одна
 линия, топор со щитом — другая; какой именно топор в руках, решают
 числа боя, а не кадры.
+
+**Нарисованы два вида из четырёх.** Рубящее вышло воином с топором,
+дробящее — танком с битой и молотом; колющего и режущего ещё нет, и
+их пара хватов тоже не полна: одноручного топора без второй руки и
+двух бит в паре не рисовали. Чего нет — того сцена не подменяет
+похожим: такой боец выходит безоружной фигурой своего класса.
 """
 
 from __future__ import annotations
@@ -211,7 +217,88 @@ WARRIOR_KITS: tuple[ArmedKit, ...] = (
     ),
 )
 
-ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS
+# Танк с дубиной. Второй нарисованный вид и первый, у которого есть
+# одноручный хват без второй руки: у воина его рисуют последним.
+# Парного хвата у танка нет вовсе — две биты никто не рисовал
+TANK_KITS: tuple[ArmedKit, ...] = (
+    ArmedKit(
+        "tank-bat",
+        "Бита в одной руке",
+        WeaponFamily.CRUSHING,
+        None,
+        "Вторая рука пуста и работает на равновесие.",
+        folder="tank/one_handed_bat",
+        strips={
+            "idle": "idle-strip-v2.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+    ArmedKit(
+        "tank-bat-shield",
+        "Бита и щит",
+        WeaponFamily.CRUSHING,
+        HoldType.SHIELD,
+        "Закрывается щитом: защита у него своя, а не предплечьями.",
+        folder="tank/bat_and_shield",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+    ArmedKit(
+        "tank-hammer-two",
+        "Двуручный молот",
+        WeaponFamily.CRUSHING,
+        HoldType.TWO_HANDED,
+        "Замах тяжёлый, а второй руки для щита или ножа нет вовсе.",
+        folder="tank/two_handed_hammer",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+)
+
+ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS + TANK_KITS
 
 # Все вооружённые линии разом. По этому списку их и проверяют: папка,
 # кадры, ряды — у каждой, как у безоружных
@@ -275,35 +362,48 @@ def missing_strips(kit: ArmedKit) -> tuple[str, ...]:
 
 # ---------- кого показывать в бою ----------
 #
-# **Снаряжение сцены считается по рукам, а не по вещи.** Топоров в игре
-# десяток, и рисовать каждый отдельно никто не станет: сцена
-# показывает, **как** боец держит оружие, а чем именно — говорят числа
-# боя и подпись удара.
+# **Линию выбирают вид оружия и хват, а не класс бойца.** Топоров в
+# игре десяток, и рисовать каждый отдельно никто не станет: сцена
+# показывает, **чем** и **как** боец бьёт, а какой именно топор у него
+# в руках — говорят числа боя и подпись удара.
 #
-# **Пока фигура одна на всех — воин.** Классовых вооружённых линий ещё
-# не рисовали, и трикстер с ножом выйдет на сцену тем же воином.
-# Честнее так, чем показывать безоружного с голыми руками, когда в
-# руках у него топор.
+# **Фигура идёт за оружием.** Рубящее нарисовано воином, дробящее —
+# танком, и танк с топором выйдет фигурой воина, а воин с битой —
+# фигурой танка. Это не ошибка, а то же правило: на сцене видно
+# снаряжение, и оружие в кадре важнее телосложения. Колющего и
+# режущего не рисовали вовсе — с ножом и мечом боец пока выходит
+# безоружной фигурой своего класса.
 
 
-def kit_of_hands(
-    weapon: bool, shield: bool, second: bool, two_handed: bool
-) -> str:
-    """Какое снаряжение показывать по тому, что в руках.
+def hold_of_hands(shield: bool, second: bool, two_handed: bool) -> HoldType | None:
+    """Как боец держит оружие. Пусто — одна рука и ничего во второй.
 
     Порядок проверок важен: двуручное занимает обе руки, и щита при
     нём быть не может; щит важнее второго оружия, потому что вторая
     рука у бойца одна.
     """
-    if not weapon:
-        return ""
     if two_handed:
-        return "warrior-axe-two"
+        return HoldType.TWO_HANDED
     if shield:
-        return "warrior-axe-shield"
+        return HoldType.SHIELD
     if second:
-        return "warrior-axe-offhand"
-    return "warrior-axe"
+        return HoldType.OFFHAND
+    return None
+
+
+def kit_of(family: str, hold: HoldType | None) -> ArmedKit | None:
+    """Снаряжение сцены по виду оружия и хвату. None — не рисовали.
+
+    **Ищем точное совпадение, и только его.** Топор в одной руке и
+    топор со щитом — разные линии, и подменять одну другой нельзя: со
+    щитом боец вышел бы со щитом, которого у него нет. Чего не
+    нарисовали, того на сцене и не будет — такой выйдет безоружной
+    фигурой своего класса.
+    """
+    for one in ARMED_KITS:
+        if one.folder and one.family.value == family and one.hold is hold:
+            return one
+    return None
 
 
 def armed_line_of(fighter) -> str:
@@ -315,16 +415,18 @@ def armed_line_of(fighter) -> str:
     вышел бы со щитом, которого у него нет.
     """
     gear = getattr(fighter, "equipment", None)
-    if gear is None:
+    weapon = gear.weapon if gear is not None else None
+    if weapon is None:
         return ""
-    code = kit_of_hands(
-        weapon=bool(gear.weapon),
-        shield=bool(gear.has_shield),
-        second=bool(gear.second_weapon),
-        two_handed=bool(gear.two_handed),
+    kit = kit_of(
+        weapon.item.family,
+        hold_of_hands(
+            shield=bool(gear.has_shield),
+            second=bool(gear.second_weapon),
+            two_handed=bool(gear.two_handed),
+        ),
     )
-    kit = armed_kit(code)
-    return kit.line if kit is not None and kit.folder else ""
+    return kit.line if kit is not None else ""
 
 
 def armed_kit(code: str) -> ArmedKit | None:
@@ -350,12 +452,14 @@ __all__ = [
     "GROUPS",
     "MOVE_ROWS",
     "SETS",
+    "TANK_KITS",
     "WARRIOR_KITS",
     "ZONE_GROUP",
     "armed_kit",
     "armed_line_of",
     "is_armed_line",
-    "kit_of_hands",
+    "hold_of_hands",
+    "kit_of",
     "missing_strips",
     "rows_of",
     "scene_row",

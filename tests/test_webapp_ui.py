@@ -25001,8 +25001,8 @@ async def open_armed(pw, server):
     return browser, page
 
 
-async def test_the_armed_mockup_plays_the_warriors_kits(server):
-    """Макет: три снаряжения, ручные события и покадровый показ.
+async def test_the_armed_mockup_plays_every_drawn_kit(server):
+    """Макет: все нарисованные снаряжения, ручные события и покадрово.
 
     Страница живёт отдельно от мини-аппа и открывается в браузере.
     Исход боя здесь никто не считает: это макет анимаций, и события
@@ -25012,7 +25012,10 @@ async def test_the_armed_mockup_plays_the_warriors_kits(server):
         browser, page = await open_armed(pw, server)
 
         kits = await page.locator("#left-kit option").all_inner_texts()
-        assert kits == ["Топор и второй топор", "Двуручная секира", "Топор и щит"]
+        assert kits == [
+            "Топор и второй топор", "Двуручная секира", "Топор и щит",
+            "Бита в одной руке", "Бита и щит", "Двуручный молот",
+        ], "в списке все нарисованные снаряжения, и только они"
         # Слева и справа снаряжения свои: сравнить два разом — главное,
         # ради чего макет и собирали
         assert await page.locator("#right-kit").input_value() == "warrior-axe-two"

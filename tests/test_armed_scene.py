@@ -58,7 +58,8 @@ def test_three_groups_cover_all_five_zones_of_the_fight():
 @pytest.mark.parametrize(
     "code,rows",
     [("warrior-axe-two", 15), ("warrior-axe-shield", 15),
-     ("warrior-axe-offhand", 18)],
+     ("warrior-axe-offhand", 18), ("tank-bat", 15),
+     ("tank-bat-shield", 15), ("tank-hammer-two", 15)],
 )
 def test_every_kit_asks_for_exactly_the_strips_that_were_drawn(code, rows):
     """Рядов у снаряжения столько же, сколько полос прислал художник.
@@ -87,7 +88,10 @@ def test_the_one_handed_axe_is_declared_and_not_yet_drawn():
     assert len(missing_strips(kit)) == len(rows_of(kit))
     shown = [one["code"] for one in build_armed(STATIC_DIR)["kits"]]
     assert "warrior-axe" not in shown
-    assert len(shown) == 3
+    # Остальные на экране: три топора воина и три дубины танка. У танка
+    # одноручный как раз нарисован — одного вида без другого не судят
+    assert len(shown) == len(ARMED_KITS) - 1
+    assert "tank-bat" in shown
 
 
 def test_the_strip_address_is_built_from_the_bucket_and_the_folder():
@@ -224,8 +228,17 @@ def test_every_row_carries_its_own_name():
 # ---------- вооружённый боец в настоящем бою ----------
 
 
-def in_hands(two_handed: bool = False, shield: bool = False, second: bool = False):
-    """Экипировка с оружием в руках: чем именно — неважно, важен хват."""
+def in_hands(
+    two_handed: bool = False,
+    shield: bool = False,
+    second: bool = False,
+    family: str = "chopping",
+):
+    """Экипировка с оружием в руках: важны вид оружия и хват.
+
+    Какая именно вещь — неважно: сцена показывает снаряжение, а не
+    вещь. А вот вид важен: рубящее нарисовано воином, дробящее танком.
+    """
     from bot.content.items import CATALOGUE
     from bot.game.equipment import Equipment, OwnedItem, Slot
 
@@ -235,7 +248,7 @@ def in_hands(two_handed: bool = False, shield: bool = False, second: bool = Fals
                 return one
         raise AssertionError(f"в каталоге нет вещи {what}")
 
-    weapon = pick(is_weapon=True, two_handed=two_handed)
+    weapon = pick(is_weapon=True, two_handed=two_handed, family=family)
     worn = {Slot.WEAPON: OwnedItem(item=weapon, slot=Slot.WEAPON)}
     if shield:
         worn[Slot.OFFHAND] = OwnedItem(
@@ -249,34 +262,69 @@ def in_hands(two_handed: bool = False, shield: bool = False, second: bool = Fals
 
 
 @pytest.mark.parametrize(
-    "hands,want",
+    "hands,hold",
     [
-        ((True, False, False, True), "warrior-axe-two"),
-        ((True, True, False, False), "warrior-axe-shield"),
-        ((True, False, True, False), "warrior-axe-offhand"),
-        ((True, False, False, False), "warrior-axe"),
-        ((False, False, False, False), ""),
+        ((False, False, True), "TWO_HANDED"),
+        ((True, False, False), "SHIELD"),
+        ((False, True, False), "OFFHAND"),
+        ((False, False, False), None),
     ],
 )
-def test_the_scene_picks_the_kit_by_the_hands(hands, want):
-    """Снаряжение сцены считается по рукам, а не по вещи.
+def test_the_hold_is_read_off_the_hands(hands, hold):
+    """Хват считается по рукам, и порядок проверок важен.
+
+    Двуручное занимает обе руки, и щита при нём быть не может; щит
+    важнее второго оружия, потому что вторая рука у бойца одна.
+    """
+    from bot.game.armed import hold_of_hands
+    from bot.game.mastery import HoldType
+
+    shield, second, two_handed = hands
+    want = getattr(HoldType, hold) if hold else None
+    assert hold_of_hands(shield, second, two_handed) is want
+
+
+@pytest.mark.parametrize(
+    "family,hold,want",
+    [
+        ("chopping", "TWO_HANDED", "warrior-axe-two"),
+        ("chopping", "SHIELD", "warrior-axe-shield"),
+        ("chopping", "OFFHAND", "warrior-axe-offhand"),
+        # Одноручный топор объявлен, но не нарисован — и подменять его
+        # соседним снаряжением нельзя
+        ("chopping", None, ""),
+        ("crushing", "TWO_HANDED", "tank-hammer-two"),
+        ("crushing", "SHIELD", "tank-bat-shield"),
+        ("crushing", None, "tank-bat"),
+        # Двух бит в паре не рисовали, как и всего колющего с режущим
+        ("crushing", "OFFHAND", ""),
+        ("piercing", None, ""),
+        ("slashing", "TWO_HANDED", ""),
+        ("", None, ""),
+    ],
+)
+def test_the_scene_picks_the_kit_by_the_family_and_the_hold(family, hold, want):
+    """Линию выбирают вид оружия и хват, а не класс бойца.
 
     Топоров в игре десяток, и рисовать каждый отдельно никто не
-    станет: сцена показывает, **как** боец держит оружие, а чем
-    именно — говорят числа боя и подпись удара.
+    станет: сцена показывает, **чем** и **как** боец бьёт, а какой
+    именно топор у него в руках — говорят числа боя и подпись удара.
+    Чего не нарисовали, то и не подменяют похожим.
     """
-    from bot.game.armed import kit_of_hands
+    from bot.game.armed import kit_of
+    from bot.game.mastery import HoldType
 
-    weapon, shield, second, two_handed = hands
-    assert kit_of_hands(weapon, shield, second, two_handed) == want
+    kit = kit_of(family, getattr(HoldType, hold) if hold else None)
+    assert (kit.code if kit else "") == want
 
 
-def test_an_armed_fighter_goes_to_the_scene_as_a_warrior():
-    """С топором боец выходит вооружённой линией, а не своим классом.
+def test_an_armed_fighter_goes_to_the_scene_by_his_weapon():
+    """Вооружённый выходит линией своего оружия, а не своего класса.
 
-    Фигура пока одна на всех — воин: классовых вооружённых линий ещё
-    не рисовали, и показывать голые руки тому, у кого в руках топор,
-    честнее нельзя.
+    Фигура идёт за оружием: рубящее нарисовано воином, дробящее
+    танком. Трикстер с секирой выйдет воином, а воин с молотом —
+    танком: на сцене видно снаряжение, и оружие в кадре важнее
+    телосложения.
     """
     from bot.game.classes import get_class
     from bot.game.combat import Fighter
@@ -288,27 +336,49 @@ def test_an_armed_fighter_goes_to_the_scene_as_a_warrior():
 
     armed = Fighter(
         user_id=2, name="Трикстер", fclass=one, stats=one.base_stats,
-        equipment=in_hands(two_handed=True),
+        equipment=in_hands(two_handed=True, family="chopping"),
     )
     assert art_line_of(armed) == "warrior-axe-two"
 
+    warrior = get_class("warrior")
+    heavy = Fighter(
+        user_id=3, name="Воин", fclass=warrior, stats=warrior.base_stats,
+        equipment=in_hands(two_handed=True, family="crushing"),
+    )
+    assert art_line_of(heavy) == "tank-hammer-two", "молот — дубина танка"
 
-def test_the_one_handed_fighter_waits_for_his_strips():
-    """Одноручный без второй руки остаётся безоружной фигурой.
 
-    Полос ему ещё не рисовали, и выдать ему чужие нельзя: со щитом он
-    вышел бы со щитом, которого у него нет.
+def test_a_hand_that_was_not_drawn_leaves_the_fighter_bare():
+    """Чего не нарисовали, то сцена не подменяет похожим.
+
+    Одноручный топор без второй руки не рисовали, и выдать ему чужие
+    полосы нельзя: со щитом он вышел бы со щитом, которого у него нет.
+    Такой выходит безоружной фигурой своего класса. У танка этот хват
+    как раз нарисован — и он выходит с битой.
     """
     from bot.game.classes import get_class
     from bot.game.combat import Fighter
     from bot.webapp.fight import art_line_of
 
-    one = get_class("tank")
-    armed = Fighter(
-        user_id=3, name="Танк", fclass=one, stats=one.base_stats,
-        equipment=in_hands(),
+    warrior = get_class("warrior")
+    axe = Fighter(
+        user_id=3, name="Воин", fclass=warrior, stats=warrior.base_stats,
+        equipment=in_hands(family="chopping"),
     )
-    assert art_line_of(armed) == "tank"
+    assert art_line_of(axe) == "warrior", "одноручного топора не рисовали"
+
+    tank = get_class("tank")
+    bat = Fighter(
+        user_id=4, name="Танк", fclass=tank, stats=tank.base_stats,
+        equipment=in_hands(family="crushing"),
+    )
+    assert art_line_of(bat) == "tank-bat", "а бита в одной руке нарисована"
+
+    pair = Fighter(
+        user_id=5, name="Танк", fclass=tank, stats=tank.base_stats,
+        equipment=in_hands(second=True, family="crushing"),
+    )
+    assert art_line_of(pair) == "tank", "двух бит в паре не рисовали"
 
 
 # ---------- манифесты, которые читает сцена ----------
@@ -323,7 +393,9 @@ def manifest(code: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "code", ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand"]
+    "code",
+    ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand",
+     "tank-bat", "tank-bat-shield", "tank-hammer-two"],
 )
 def test_the_armed_manifest_holds_together(code):
     """Манифест сходится сам с собой: ряды, адреса и кадры.
