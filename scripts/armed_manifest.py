@@ -76,6 +76,25 @@ ROW_ALIAS: dict[str, str] = {
     "stance_reference": "idle",
 }
 
+# Зоны, которые переводятся в группы замаха. Левая рука просит их же,
+# но со своей приставкой
+ZONE_ALIAS = ("head", "chest", "belly", "belt", "legs")
+
+
+def alias_of(kit: ArmedKit) -> dict[str, str]:
+    """Перевод имён рядов для этого снаряжения.
+
+    Второй удар парного хвата сцена просит как `left.<зона>`: у таких
+    снаряжений он нарисован своей полосой. У остальных левых полос
+    нет вовсе, и переводить нечего — сцена сама покажет удар основной
+    рукой, а выдуманный перевод подсунул бы ей чужой ряд.
+    """
+    out = dict(ROW_ALIAS)
+    if "left" in kit.hands:
+        for zone in ZONE_ALIAS:
+            out[f"left.{zone}"] = f"left.{ROW_ALIAS[zone]}"
+    return out
+
 # Сколько держится каждая фаза. Числа те же, что у кулачной сцены:
 # сцена одна, и вооружённый замах не может идти вдвое дольше
 TIMING_MS = {
@@ -153,7 +172,7 @@ def build(kit: ArmedKit) -> dict:
         # по этому полю видно, можно ли верить прямоугольникам
         "exact": False,
         "zones": ["head", "chest", "belly", "belt", "legs"],
-        "rowAlias": ROW_ALIAS,
+        "rowAlias": alias_of(kit),
         "rowMap": row_map,
         "sets": sets,
         "timingMs": TIMING_MS,

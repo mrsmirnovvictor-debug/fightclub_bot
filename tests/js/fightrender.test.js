@@ -557,7 +557,9 @@ function shelf(away, turned) {
   const late = away || [];
   const faces = turned || {};
   const books = {};
-  for (const line of ["warrior", "tank", "warrior-axe-two"]) {
+  for (const line of [
+    "warrior", "tank", "warrior-axe-two", "warrior-axe-offhand",
+  ]) {
     books[line] = JSON.parse(
       fs.readFileSync(
         path.join(root, "bot", "webapp", "static", "fight", line, "manifest.json"),
@@ -710,6 +712,139 @@ check("ряд, который ещё не приехал, показываетс
   const drawn = paint(it, when, ["attack"]).images.filter((one) => !one.background);
   same(drawn.length, 2, "оба бойца на сцене");
   same(drawn[0].image, "warrior-axe-two/move/0", "вооружённый стоит в стойке");
+});
+
+// Во что боец одет по времени: набор, ряд и рука, подряд идущие
+// одинаковые слиты. По этому списку видно сам порядок размена —
+// сколько раз подошёл, сколько ударил, когда отошёл
+function order(it, side) {
+  const out = [];
+  for (let at = 0; at <= it.length(); at += 10) {
+    it.at(at);
+    const pose = it.look(side, 6);
+    const key = pose.set + "/" + pose.row + "/" + (pose.hand || 0);
+    if (!out.length || out[out.length - 1][0] !== key) {
+      out.push([key, at, Math.round(pose.shift)]);
+    } else {
+      out[out.length - 1][3] = Math.round(pose.shift);
+    }
+  }
+  return out;
+}
+
+// Ход, в котором боец бьёт дважды: так дерётся парный хват
+function pairedTurn(line, over) {
+  const it = fightStage({ timing: T });
+  it.cast(
+    { id: ME, name: "Тайлер", line: line, hp: 100, maxHp: 100 },
+    { id: FOE, name: "Марла", line: "tank", hp: 100, maxHp: 100 },
+  );
+  const queue = fightQueue().reset("парный-" + line);
+  queue.push(turn([strike(), strike(Object.assign({ hp_after: 76 }, over))]));
+  it.feed(queue.drain());
+  return it;
+}
+
+// Парный хват бьёт дважды за ход, и это один заход, а не два боя
+// подряд: подошёл, ударил, ударил, отошёл
+check("двумя оружиями боец подходит один раз и бьёт дважды", () => {
+  const steps = order(pairedTurn("warrior-axe-offhand"), "left");
+  const names = steps.map((one) => one[0]);
+  same(
+    names.join(" → "),
+    "move/step/0 → attack/chest/0 → attack/chest/1 → move/step/0 → " +
+      "move/stance_reference/0",
+    "порядок размена",
+  );
+  // Между ударами боец остаётся вплотную: шага назад там нет
+  const first = steps[1], second = steps[2];
+  ok(first[2] > 50, "к первому удару подошёл: " + first[2]);
+  ok(second[2] > 50, "второй удар с той же дистанции: " + second[2]);
+});
+
+check("второй удар показывают полосой второй руки", () => {
+  const it = pairedTurn("warrior-axe-offhand");
+  const steps = order(it, "left");
+  const when = steps[2][1] + 20;
+  const drawn = paint(it, when).images.filter((one) => !one.background);
+  // Ряды парного хвата: три зоны правой, три левой. Левый верхний —
+  // четвёртый, и именно его просит второй удар
+  same(drawn[0].image, "warrior-axe-offhand/attack/3", "удар левой рукой");
+  const early = paint(it, steps[1][1] + 20).images
+    .filter((one) => !one.background);
+  same(early[0].image, "warrior-axe-offhand/attack/0", "первый — правой");
+});
+
+check("без полос второй руки второй удар идёт основной", () => {
+  // Двух топоров рисовали одному снаряжению; у двуручной секиры
+  // левых полос нет вовсе. Показать удар правой честнее, чем не
+  // показать удар вовсе
+  const it = pairedTurn("warrior-axe-two");
+  const steps = order(it, "left");
+  const drawn = paint(it, steps[2][1] + 20).images
+    .filter((one) => !one.background);
+  same(drawn.length, 2, "оба бойца на сцене");
+  same(drawn[0].image, "warrior-axe-two/attack/0", "замах основной рукой");
+});
+
+// Сколько раз боец сходился с соперником. Считаем по самому сближению,
+// а не по шагам: отход и следующий подход — один и тот же ряд, и по
+// имени ряда их не различить
+function approaches(it, side) {
+  let count = 0;
+  let away = true;
+  for (let at = 0; at <= it.length(); at += 10) {
+    it.at(at);
+    const shift = it.look(side, 6).shift;
+    if (away && shift > 40) {
+      count += 1;
+      away = false;
+    } else if (!away && shift < 10) {
+      away = true;
+    }
+  }
+  return count;
+}
+
+// Контрудар размен ломает: получивший сдачи отходит, и следующий удар
+// начинается заново — с подхода
+check("после контрудара боец сходится заново", () => {
+  const it = fightStage({ timing: T });
+  it.cast(
+    { id: ME, name: "Тайлер", line: "warrior-axe-offhand", hp: 100, maxHp: 100 },
+    { id: FOE, name: "Марла", line: "tank", hp: 100, maxHp: 100 },
+  );
+  const queue = fightQueue().reset("сдача");
+  queue.push(turn([
+    strike({
+      outcome: "counter", hp_after: 100, counter: 9, counter_hp_after: 91,
+      counter_zone: "head",
+    }),
+    strike({ hp_after: 76 }),
+  ]));
+  it.feed(queue.drain());
+
+  same(approaches(it, "left"), 2, "после сдачи — новый заход");
+  // А без контрудара тот же ход идёт одним заходом
+  same(approaches(pairedTurn("warrior-axe-offhand"), "left"), 1,
+    "два удара подряд — один заход");
+});
+
+// Пока соперник уходит и отвечает, бьющий стоит там, где ударил
+check("получивший сдачу не прыгает к своему якорю", () => {
+  const it = stage(turn([strike({
+    outcome: "counter", hp_after: 100, counter: 9, counter_hp_after: 91,
+    counter_zone: "head",
+  })]));
+  // От конца замаха до начала отхода боец остаётся на дистанции удара
+  const swingEnd = T.approach + T.attack;
+  const home = [];
+  for (let at = swingEnd + 10; at < swingEnd + T.dodge + T.contact; at += 20) {
+    it.at(at);
+    home.push(Math.round(it.look("left", 6).shift));
+  }
+  ok(home.length, "есть что проверять");
+  ok(Math.min(...home) > 40, "стоит у соперника: " + home.join(" "));
 });
 
 // Какой кадр раскадровка просит в этот момент. Берём у неё, а не

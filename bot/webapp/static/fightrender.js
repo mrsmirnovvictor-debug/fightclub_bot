@@ -87,6 +87,13 @@ function fightStage(options) {
   // Когда закончится уже расставленное. Новые события встают за этим
   var cursor = 0;
   var pending = null;
+  // Стоит ли следующий удар продолжать с дистанции удара: парный хват
+  // бьёт дважды за один заход
+  var linked = false;
+  // Докуда достаёт ответ соперника на уже выложенные удары размена.
+  // Конец размена не может быть раньше: иначе итог хода выложится
+  // поверх недоигранной реакции
+  var owed = 0;
   var tracks = { left: [], right: [] };
   var drops = [];
   var badges = [];
@@ -127,7 +134,7 @@ function fightStage(options) {
     return typeof found === "number" ? found : 300;
   }
 
-  function lay(side, from, to, set, row, travel) {
+  function lay(side, from, to, set, row, travel, hand) {
     if (to <= from) {
       return;
     }
@@ -135,6 +142,9 @@ function fightStage(options) {
       from: from, to: to, set: set, row: row,
       // Куда ехать: 0 — свой якорь, 1 — вплотную к противнику
       travel: travel || null,
+      // Какой рукой бьёт: 0 — основной, 1 — второй. У парного хвата
+      // удар левой нарисован отдельной полосой
+      hand: hand || 0,
     });
   }
 
@@ -161,8 +171,18 @@ function fightStage(options) {
     });
   }
 
-  // Расставить один удар: замах атакующего плюс то, чем он кончился
-  function strike(attack, answers) {
+  /** Расставить один удар: замах атакующего плюс то, чем он кончился.
+   *
+   * `chained` — боец уже стоит вплотную: это второй удар того же
+   * размена, и подходить заново незачем. `more` — за этим ударом
+   * идёт следующий его же, и расходиться между ними нельзя.
+   *
+   * **Парный хват бьёт дважды за один заход.** Подошёл, ударил,
+   * ударил, отошёл. Пока каждый удар был своим заходом, боец при
+   * двух оружиях бегал туда-сюда дважды за ход — на экране это
+   * читалось как два отдельных боя подряд.
+   */
+  function strike(attack, answers, chained, more) {
     var hitter = sideOf(attack.attacker);
     var taker = sideOf(attack.defender);
     if (!hitter || !taker) {
@@ -170,14 +190,19 @@ function fightStage(options) {
     }
 
     var t0 = cursor;
-    var approach = ms("approach");
+    var approach = chained ? 0 : ms("approach");
     var swing = ms("attack");
     var contact = t0 + approach + ms("contact");
     var swingEnd = t0 + approach + swing;
     var zone = attack.zone || "chest";
+    // Первый удар размена идёт основной рукой, второй — второй.
+    // Номера руки в журнале нет: порядок ударов в ходу и есть порядок
+    // рук, и считать его иначе значило бы заводить второй источник
+    var hand = chained ? 1 : 0;
 
     lay(hitter, t0, t0 + approach, "move", STEP_ROW, { from: 0, to: 1 });
-    lay(hitter, t0 + approach, swingEnd, "attack", zone, { from: 1, to: 1 });
+    lay(hitter, t0 + approach, swingEnd, "attack", zone, { from: 1, to: 1 },
+      hand);
     badge(t0 + approach, hitter, attack.ability);
 
     var mine = swingEnd + ms("retreat");
@@ -224,7 +249,12 @@ function fightStage(options) {
       badge(from, taker, counter.ability || PLAIN_WORDS.counter,
         counter.assumed_zone);
       var touch = from + ms("contact");
-      lay(hitter, touch, touch + ms("hitReaction"), "hit", counter.zone);
+      // Пока соперник уходит и отвечает, бьющий стоит там, где ударил.
+      // Без этой стойки у него в расписании дыра: боец прыгает к
+      // своему якорю, получает сдачу там и «отходит» с чужого места
+      lay(hitter, swingEnd, touch, "move", STANCE_ROW, { from: 1, to: 1 });
+      lay(hitter, touch, touch + ms("hitReaction"), "hit", counter.zone,
+        { from: 1, to: 1 });
       drop(touch, hitter, counter.hp, counter.damage, counter.critical);
       // Отходят оба, и защищавшийся — своим, более коротким отходом
       mine = Math.max(touch + ms("hitReaction"), back) + ms("retreat");
@@ -234,17 +264,47 @@ function fightStage(options) {
       theirs = back + ms("counterRetreat");
     }
 
+    if (more) {
+      // Второй удар идёт сразу за первым, и боец остаётся вплотную.
+      // Ответ соперника на первый удар при этом никуда не девается:
+      // он доигрывает своей дорожкой, а конец размена ждёт их обоих
+      owed = Math.max(owed, theirs);
+      cursor = swingEnd;
+      return;
+    }
+
     lay(hitter, mine - ms("retreat"), mine, "move", STEP_ROW, {
       from: 1, to: 0,
     });
-    cursor = Math.max(mine, theirs);
+    cursor = Math.max(mine, theirs, owed);
+    owed = 0;
   }
 
-  function flush() {
-    if (pending) {
-      strike(pending.attack, pending.answers);
-      pending = null;
+  /** Выложить отложенный удар. `next` — что пришло следом.
+   *
+   * Удар ждёт своего исхода и потому выкладывается с опозданием на
+   * одно событие. Этим же опозданием видно и следующий удар: если он
+   * того же бойца, размен продолжается, и расходиться между ними
+   * нельзя.
+   */
+  function flush(next) {
+    if (!pending) {
+      return;
     }
+    var countered = false;
+    for (var i = 0; i < pending.answers.length; i += 1) {
+      if (pending.answers[i].kind === "counter") {
+        countered = true;
+      }
+    }
+    // Контрудар размен ломает: получивший сдачи отходит, и следующий
+    // удар — это новый заход
+    var more = Boolean(
+      next && next.attacker === pending.attack.attacker && !countered
+    );
+    strike(pending.attack, pending.answers, pending.chained, more);
+    linked = more;
+    pending = null;
   }
 
   return {
@@ -270,8 +330,8 @@ function fightStage(options) {
       for (var i = 0; i < events.length; i += 1) {
         var event = events[i];
         if (event.kind === "attack") {
-          flush();
-          pending = { attack: event, answers: [] };
+          flush(event);
+          pending = { attack: event, answers: [], chained: linked };
         } else if (
           event.kind === "block" || event.kind === "hit" ||
           event.kind === "dodge" || event.kind === "counter"
@@ -355,7 +415,7 @@ function fightStage(options) {
         if (down) {
           // Упавший остаётся лежать последним кадром нокаута
           return { set: "move", row: KO_ROW, frame: (columns || 6) - 1,
-            shift: 0, fallen: true };
+            shift: 0, fallen: true, hand: 0 };
         }
         // Вне своих отрезков боец стоит в стойке и дышит
         var period = ms("swayPeriod");
@@ -363,7 +423,7 @@ function fightStage(options) {
           ((clock % period) / period) * (columns || 6)
         );
         return { set: "move", row: STANCE_ROW, frame: step, shift: 0,
-          fallen: false };
+          fallen: false, hand: 0 };
       }
       var span_length = span.to - span.from;
       var gone = (clock - span.from) / span_length;
@@ -376,7 +436,7 @@ function fightStage(options) {
         shift = path * REACH;
       }
       return { set: span.set, row: span.row, frame: frame, shift: shift,
-        fallen: down };
+        fallen: down, hand: span.hand || 0 };
     },
 
     // Здоровье, которое показываем. Снимается в момент контакта, а не
@@ -473,7 +533,14 @@ function drawStage(ctx, stage, assets, scene) {
     if (!book) {
       return;
     }
-    var row = assets.row(who.line, pose.set, pose.row);
+    // Удар второй рукой нарисован своей полосой — там, где её
+    // рисовали. Нет такого ряда — показываем удар основной рукой:
+    // это честнее, чем не показать удар вовсе
+    var want = pose.row;
+    if (pose.hand && assets.row(who.line, pose.set, "left." + pose.row) >= 0) {
+      want = "left." + pose.row;
+    }
+    var row = assets.row(who.line, pose.set, want);
     var frame = assets.frame(who.line, pose.set, row, pose.frame);
     // Картинку берём рядом: у вооружённых линий своя полоса на каждый
     // ряд, у кулачных одна на набор — за это отвечает загрузчик

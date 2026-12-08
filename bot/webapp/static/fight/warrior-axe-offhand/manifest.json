@@ -20,7 +20,12 @@
     "legs": "legs",
     "upper": "head-chest",
     "body": "belly-belt",
-    "stance_reference": "idle"
+    "stance_reference": "idle",
+    "left.head": "left.head-chest",
+    "left.chest": "left.head-chest",
+    "left.belly": "left.belly-belt",
+    "left.belt": "left.belly-belt",
+    "left.legs": "left.legs"
   },
   "rowMap": {
     "move": [
