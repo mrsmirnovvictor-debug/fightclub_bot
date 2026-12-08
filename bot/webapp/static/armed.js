@@ -143,9 +143,13 @@ function drawFighter(ctx, kit, side, set, row, step) {
   ctx.translate(anchor, SCENE.floor);
   // Боец смотрит на соперника: отражаем того, кто на полосе отвёрнут
   ctx.scale(mirrored[side] ? -1 : 1, 1);
+  // Низ полосы — не пол: под подошвами у художника остаётся пустой
+  // запас, и на него кадр опускают. Иначе боец висит в воздухе, и
+  // рядом с безоружным соперником это видно сразу
+  var below = (ARMED.strip.foot || 0) * scale;
   ctx.drawImage(
     image, rect.x, rect.y, rect.w, rect.h,
-    -width / 2, -height, width, height
+    -width / 2, -height + below, width, height
   );
   ctx.restore();
 }

@@ -415,9 +415,41 @@ def test_the_armed_manifest_holds_together(code):
             assert 0 <= frame["row"] < one["rows"]
             assert frame["rect"]["w"] > 0 and frame["rect"]["h"] > 0
             assert frame["drawSize"]["h"] > 0
-            # Опора стоит на полу: нога у нижнего края кадра
-            assert frame["pivot"]["y"] == frame["drawSize"]["h"]
+            # Опора стоит на линии пола, а не на нижнем краю полосы:
+            # под подошвами у художника пустой запас
+            assert 0 < frame["pivot"]["y"] < frame["drawSize"]["h"]
     assert sum(one["rows"] for one in book["sets"].values()) == len(rows_of(kit))
+
+
+def test_the_armed_fighter_stands_on_the_floor_and_not_above_it():
+    """Опора — линия пола, а не нижний край полосы.
+
+    Под подошвами художник оставляет пустой запас. Поставь кадр на пол
+    его нижним краем — и боец висит в воздухе; рядом с безоружным
+    соперником, чья опора размечена по силуэту, это видно сразу, и
+    именно так оно и выглядело в первом живом бою.
+    """
+    from bot.webapp.armed import FOOT_PAD, STRIP_HEIGHT
+
+    assert 0 < FOOT_PAD < STRIP_HEIGHT * 0.2, "запас есть, и он невелик"
+    for code in ("tank-bat", "warrior-axe-two"):
+        frame = manifest(code)["sets"]["move"]["frames"][0]
+        below = frame["drawSize"]["h"] - frame["pivot"]["y"]
+        share = FOOT_PAD / STRIP_HEIGHT
+        assert below == pytest.approx(frame["drawSize"]["h"] * share, abs=0.2), (
+            f"{code}: запас под подошвами не тот"
+        )
+
+
+def test_the_mockup_is_told_about_the_empty_space_under_the_soles():
+    """Макет опускает кадр на тот же запас, что и сцена боя.
+
+    Число одно на обоих: разойдись они — на макете боец стоял бы на
+    полу, а в бою висел, и сверять их было бы незачем.
+    """
+    from bot.webapp.armed import FOOT_PAD
+
+    assert build_armed(STATIC_DIR)["strip"]["foot"] == FOOT_PAD
 
 
 @pytest.mark.parametrize(

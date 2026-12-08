@@ -45,6 +45,7 @@ from bot.game.armed import (  # noqa: E402
 )
 from bot.webapp.armed import (  # noqa: E402
     CELL_WIDTH,
+    FOOT_PAD,
     HOLD_MS,
     STRIP_HEIGHT,
 )
@@ -110,11 +111,13 @@ def grid_frames(row_number: int) -> list[dict]:
                     "w": round(CELL_WIDTH * SCALE, 1),
                     "h": round(STRIP_HEIGHT * SCALE, 1),
                 },
-                # Нога на полу, фигура по центру ячейки: пока нарезка
-                # ровная, другого места опоре взяться неоткуда
+                # Фигура по центру ячейки, опора — на линии пола.
+                # Нижний край полосы полом не считаем: под подошвами
+                # остаётся прозрачный запас, и кадр, поставленный на
+                # пол своим краем, вешает бойца в воздухе
                 "pivot": {
                     "x": round(CELL_WIDTH * SCALE / 2, 1),
-                    "y": round(STRIP_HEIGHT * SCALE, 1),
+                    "y": round((STRIP_HEIGHT - FOOT_PAD) * SCALE, 1),
                 },
             }
         )
