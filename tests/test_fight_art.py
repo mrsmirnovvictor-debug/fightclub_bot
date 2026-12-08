@@ -375,10 +375,12 @@ def test_the_tank_holds_his_bat_three_ways_and_never_in_a_pair():
     выдумывать их нельзя. Зато есть одноручный без второй руки,
     которого нет у воина: виды рисуют не в один день.
     """
-    from bot.game.armed import ARMED_KITS, TANK_KITS, WARRIOR_KITS
+    from bot.game.armed import ASSASSIN_KITS, ARMED_KITS, TANK_KITS, WARRIOR_KITS
     from bot.game.mastery import HoldType, WeaponFamily
 
-    assert ARMED_KITS == WARRIOR_KITS + TANK_KITS, "видов нарисовано два"
+    assert ARMED_KITS == WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS, (
+        "нарисованных видов три, и все они в списке"
+    )
     assert len(TANK_KITS) == 3
     assert {one.family for one in TANK_KITS} == {WeaponFamily.CRUSHING}
     assert [one.hold for one in TANK_KITS] == [
@@ -386,6 +388,21 @@ def test_the_tank_holds_his_bat_three_ways_and_never_in_a_pair():
     ]
     # Все три нарисованы: у танка пустых комплектов нет
     assert all(one.folder for one in TANK_KITS)
+
+
+def test_the_assassin_holds_his_sword_one_way_or_two():
+    """Два снаряжения ассасина: меч в руке и меч в двух руках.
+
+    Щита и парного хвата ему не рисовали — и выдумывать их нельзя:
+    со щитом он вышел бы со щитом, которого у него нет.
+    """
+    from bot.game.armed import ASSASSIN_KITS
+    from bot.game.mastery import HoldType, WeaponFamily
+
+    assert len(ASSASSIN_KITS) == 2
+    assert {one.family for one in ASSASSIN_KITS} == {WeaponFamily.SLASHING}
+    assert [one.hold for one in ASSASSIN_KITS] == [None, HoldType.TWO_HANDED]
+    assert all(one.folder for one in ASSASSIN_KITS)
 
 
 def test_each_family_and_hold_is_drawn_at_most_once():

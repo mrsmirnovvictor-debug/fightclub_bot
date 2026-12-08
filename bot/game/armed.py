@@ -20,11 +20,12 @@
 линия, топор со щитом — другая; какой именно топор в руках, решают
 числа боя, а не кадры.
 
-**Нарисованы два вида из четырёх.** Рубящее вышло воином с топором,
-дробящее — танком с битой и молотом; колющего и режущего ещё нет, и
-их пара хватов тоже не полна: одноручного топора без второй руки и
-двух бит в паре не рисовали. Чего нет — того сцена не подменяет
-похожим: такой боец выходит безоружной фигурой своего класса.
+**Нарисованы три вида из четырёх.** Рубящее вышло воином с топором,
+дробящее — танком с битой и молотом, режущее — ассасином с мечом;
+колющего ещё нет вовсе. Хваты у нарисованных тоже не все: одноручного
+топора без второй руки, пары бит и пары мечей не рисовали. Чего нет —
+того сцена не подменяет похожим: такой боец выходит безоружной
+фигурой своего класса.
 """
 
 from __future__ import annotations
@@ -298,7 +299,62 @@ TANK_KITS: tuple[ArmedKit, ...] = (
     ),
 )
 
-ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS + TANK_KITS
+# Ассасин с мечом. Щита и парного хвата у него не рисовали: клинок он
+# держит либо одной рукой, либо двумя
+ASSASSIN_KITS: tuple[ArmedKit, ...] = (
+    ArmedKit(
+        "assassin-sword",
+        "Меч в одной руке",
+        WeaponFamily.SLASHING,
+        None,
+        "Вторая рука пуста и работает на равновесие.",
+        folder="assassin/one_handed_sword",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+    ArmedKit(
+        "assassin-sword-two",
+        "Двуручный меч",
+        WeaponFamily.SLASHING,
+        HoldType.TWO_HANDED,
+        "Клинок идёт широко, а второй руки для щита или ножа нет вовсе.",
+        folder="assassin/two_handed_sword",
+        strips={
+            "idle": "idle-strip-v1.png",
+            "step": "step-strip-v1.png",
+            "ko": "knockout-back-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "attack.right.head-chest": "attack-head-chest-strip-v1.png",
+            "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
+            "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+)
+
+ARMED_KITS: tuple[ArmedKit, ...] = WARRIOR_KITS + TANK_KITS + ASSASSIN_KITS
 
 # Все вооружённые линии разом. По этому списку их и проверяют: папка,
 # кадры, ряды — у каждой, как у безоружных
@@ -368,10 +424,10 @@ def missing_strips(kit: ArmedKit) -> tuple[str, ...]:
 # в руках — говорят числа боя и подпись удара.
 #
 # **Фигура идёт за оружием.** Рубящее нарисовано воином, дробящее —
-# танком, и танк с топором выйдет фигурой воина, а воин с битой —
-# фигурой танка. Это не ошибка, а то же правило: на сцене видно
-# снаряжение, и оружие в кадре важнее телосложения. Колющего и
-# режущего не рисовали вовсе — с ножом и мечом боец пока выходит
+# танком, режущее — ассасином, и танк с топором выйдет фигурой воина,
+# а воин с мечом — фигурой ассасина. Это не ошибка, а то же правило:
+# на сцене видно снаряжение, и оружие в кадре важнее телосложения.
+# Колющего не рисовали вовсе — с ножом и кастетом боец пока выходит
 # безоружной фигурой своего класса.
 
 
@@ -444,6 +500,7 @@ def is_armed_line(line: str) -> bool:
 
 __all__ = [
     "ALL_ARMED_LINES",
+    "ASSASSIN_KITS",
     "APPROACH",
     "ART_FACES",
     "ARMED_KITS",
