@@ -561,3 +561,40 @@ def test_every_zone_of_the_fight_finds_its_row(code):
     # Движение — стойкой, шагом и падением
     for what in ("stance_reference", "step", "ko"):
         assert finds("move", what), (code, what)
+
+
+def test_no_frame_of_a_kit_walks_off_the_scene():
+    """Кадр снаряжения помещается на сцену целиком, где бы боец ни стоял.
+
+    Боец выходит слева и подаётся к сопернику на замахе; его кадр,
+    поставленный опорой на пол, не должен ни вылезать за край холста,
+    ни упираться головой в его верх. Правило простое, а держать его
+    некому: прямоугольники считает скрипт по присланным полосам, и
+    новая пачка от художника может оказаться какой угодно.
+    """
+    import json
+
+    from bot.game.armed import APPROACH
+
+    where = json.loads(
+        (STATIC_DIR / "fight" / "background.json").read_text(encoding="utf-8")
+    )
+    wide = where["logicalSize"]["width"]
+    high = where["logicalSize"]["height"]
+    home = where["fighterAnchors"]["left"]
+    floor = where["floorY"]
+
+    for kit in ARMED_KITS:
+        if not kit.folder:
+            continue
+        book = manifest(kit.code)
+        for name, one in book["sets"].items():
+            for frame in one["frames"]:
+                # Крайний случай: боец подался к сопернику на всю
+                # длину захода
+                left = home["x"] + APPROACH - frame["pivot"]["x"]
+                right = left + frame["drawSize"]["w"]
+                top = floor - frame["pivot"]["y"]
+                bottom = top + frame["drawSize"]["h"]
+                assert 0 <= left < right <= wide, (kit.code, name, frame["id"])
+                assert 0 <= top < bottom <= high, (kit.code, name, frame["id"])
