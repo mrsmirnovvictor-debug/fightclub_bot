@@ -23,11 +23,12 @@ from typing import Any
 from bot.database import Database
 from bot.game.art import recruit_face
 from bot.game.classes import FIGHTER_CLASSES
+from bot.game.gear import RING_SLOTS
 from bot.game.health import now_ts
 from bot.game.squad import SQUAD_LIMIT, hire_price
 from bot.models import Player
 from bot.squad_service import fighters, showcase
-from bot.webapp.card import build_card, item_payload
+from bot.webapp.card import build_card, item_payload, slot_payload
 
 
 # Что написано под пустым отрядом. Строка вынесена сюда, потому что её
@@ -225,6 +226,15 @@ async def build_gear(
         "worn": [item_payload(npc, owned) for owned in npc.equipped],
         "bag": [item_payload(npc, owned) for owned in npc.backpack],
         "mine": [item_payload(npc, owned) for owned in owner.backpack],
+        # Три клетки колец бойца. У кольца мест три, и они равноправны:
+        # в какое класть — решает хозяин, а решить он может, только
+        # видя, какое свободно и какое кольцо новое сменит. Клетки
+        # описаны тем же `slot_payload`, что и на карточке: окно
+        # выбора одно на себя и на бойца
+        "rings": [
+            slot_payload(npc.equipment, slot, npc.fclass)
+            for slot in RING_SLOTS
+        ],
         "at": moment,
     }
 

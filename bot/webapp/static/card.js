@@ -1124,15 +1124,23 @@ function ringCells() {
     .filter((cell) => cell.shape === "ring");
 }
 
-// Окно выбора клетки под кольцо. Клетки равноправны, поэтому решает
-// игрок: пустую видно пустой, занятую — с тем кольцом, которое в ней
-// стоит, и нажатие на неё кольцо меняет.
-function askRingSlot(item) {
-  const cells = ringCells();
-  if (!cells.length) {
-    // Карточка ещё не пришла — надеваем как раньше, в первую клетку:
-    // лучше надеть, чем показать пустое окно
-    act("api/equip", { item_id: item.id, slot: item.slots[0].slot });
+/** Окно выбора клетки под кольцо.
+ *
+ * Клетки равноправны, поэтому решает человек: пустую видно пустой,
+ * занятую — с тем кольцом, которое в ней стоит, и нажатие на неё
+ * кольцо меняет.
+ *
+ * Окно одно на себя и на бойца отряда: `cells` — чьи клетки
+ * показываем, `wear` — что сделать с выбранной. Второе такое окно
+ * разошлось бы с первым, и на бойца кольцо надевалось бы иначе, чем
+ * на себя, — ровно этим экран бойца и был сломан: вместо клеток он
+ * предлагал руки.
+ */
+function pickRingCell(cells, item, wear) {
+  if (!cells || !cells.length) {
+    // Клетки ещё не приехали — надеваем в первую: лучше надеть, чем
+    // показать пустое окно
+    wear(item.slots[0].slot);
     return;
   }
   openSheet("В какой слот?", "Занятую клетку кольцо сменит: прежнее уйдёт в рюкзак.", true);
@@ -1156,12 +1164,20 @@ function askRingSlot(item) {
     box.append(pic, name);
     box.addEventListener("click", () => {
       haptic((feedback) => feedback.selectionChanged());
-      closeSheet();
-      act("api/equip", { item_id: item.id, slot: cell.slot });
+      wear(cell.slot);
     });
     row.appendChild(box);
   });
   el("sheet-list").appendChild(row);
+}
+
+// Кольцо на себя: клетки берём со своей карточки и надеваем обычным
+// действием, закрыв окно
+function askRingSlot(item) {
+  pickRingCell(ringCells(), item, (slot) => {
+    closeSheet();
+    act("api/equip", { item_id: item.id, slot: slot });
+  });
 }
 
 // Почему вещь не надеть — порознь, по происхождению недостачи. Уровень и
@@ -12062,19 +12078,38 @@ async function fighterGearAction(npcId, payload, said) {
  * Названия те же, что на своей карточке: «Надеть» и «Во вторую руку».
  * Иначе одно и то же действие читалось бы в двух местах по-разному.
  */
-function wearButtons(npcId, item, first) {
+function wearButtons(npcId, item, first, rings) {
+  const wear = (slot) =>
+    fighterGearAction(
+      npcId,
+      { action: "wear", item_id: item.id, slot: slot },
+      "«" + item.title + "» на бойце."
+    );
+  if (item.shape === "ring") {
+    // У кольца клеток три, и они равноправны: кнопка одна, а клетку
+    // выбирают в окне — там видно, какая свободна и какую кольцо
+    // сменит. На своей карточке это сделано так же, и окно то же
+    return [
+      button(first, {
+        disabled: !item.can_equip,
+        hint: blockedHint(item) || "Бойцу это пока не по плечу.",
+        onClick: () =>
+          pickRingCell(rings, item, (slot) => {
+            // Окно выбора заняло тот же лист, что и вещи бойца:
+            // возвращаем лист на место, а вещи перерисует действие
+            el("sheet").classList.remove("middle");
+            wear(slot);
+          }),
+      }),
+    ];
+  }
   const hands = item.slots && item.slots.length ? item.slots : [{ slot: null }];
   return hands.map((hand, index) =>
     button(index === 0 ? first : "Во вторую руку", {
       secondary: index > 0,
       disabled: !item.can_equip,
       hint: blockedHint(item) || "Бойцу это пока не по плечу.",
-      onClick: () =>
-        fighterGearAction(
-          npcId,
-          { action: "wear", item_id: item.id, slot: hand.slot },
-          "«" + item.title + "» на бойце."
-        ),
+      onClick: () => wear(hand.slot),
     })
   );
 }
@@ -12108,7 +12143,7 @@ function renderFighterGear(gear, said) {
       rows: gear.bag,
       empty: "",
       act: (item) => [
-        ...wearButtons(gear.npc, item, "Надеть"),
+        ...wearButtons(gear.npc, item, "Надеть", gear.rings),
         button("Забрать", {
           secondary: true,
           onClick: () =>
@@ -12128,7 +12163,7 @@ function renderFighterGear(gear, said) {
         // Одним нажатием: хозяин хочет видеть вещь на бойце, а не в
         // его рюкзаке. Не надевшаяся вещь остаётся у хозяина — откат
         // делает сервер
-        ...wearButtons(gear.npc, item, "Надеть на бойца"),
+        ...wearButtons(gear.npc, item, "Надеть на бойца", gear.rings),
         button("Выдать", {
           secondary: true,
           onClick: () =>

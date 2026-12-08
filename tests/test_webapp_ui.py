@@ -24008,9 +24008,14 @@ async def test_the_club_opens_your_fighter_like_the_squad_does(server):
         await browser.close()
 
 
-def fighter_gear_state(worn: bool = False) -> dict:
-    """Вещи бойца так, как их отдаёт сервер: три полки на одном экране."""
-    from bot.webapp.card import item_payload
+def fighter_gear_state(worn: bool = False, ring: bool = False) -> dict:
+    """Вещи бойца так, как их отдаёт сервер: три полки на одном экране.
+
+    `ring` — у бойца на пальце кольцо, а в хозяйском рюкзаке второе:
+    так проверяют окно выбора клетки.
+    """
+    from bot.game.equipment import RING_SLOTS
+    from bot.webapp.card import item_payload, slot_payload
 
     npc = make_player()
     npc.user_id = -101
@@ -24020,8 +24025,12 @@ def fighter_gear_state(worn: bool = False) -> dict:
     npc.endurance = 20
     bat = OwnedItem(item=CATALOGUE["bat"], id=7, slot=Slot.WEAPON if worn else None)
     npc.gear = [bat] if worn else []
-    owner = make_player()
     mine = OwnedItem(item=CATALOGUE["bat"], id=7, slot=None)
+    if ring:
+        npc.gear = [
+            OwnedItem(item=CATALOGUE["ring_strength"], id=9, slot=Slot.RING_MIDDLE)
+        ]
+        mine = OwnedItem(item=CATALOGUE["ring_agility"], id=11, slot=None)
     return {
         "npc": -101,
         "name": "Громила",
@@ -24032,7 +24041,11 @@ def fighter_gear_state(worn: bool = False) -> dict:
         "state_text": "Свободен",
         "worn": [item_payload(npc, bat)] if worn else [],
         "bag": [],
-        "mine": [] if worn else [item_payload(npc, mine)],
+        "mine": [] if worn and not ring else [item_payload(npc, mine)],
+        # Три клетки колец бойца — по ним хозяин и выбирает, куда класть
+        "rings": [
+            slot_payload(npc.equipment, slot, npc.fclass) for slot in RING_SLOTS
+        ],
         "at": 0,
     }
 
@@ -24041,6 +24054,73 @@ async def drawn(page):
     """Снять вещь с бойца: полка хозяина снова с вещью, кнопки при ней."""
     await page.get_by_role("button", name="Снять").click()
     await page.wait_for_selector("#sheet-list .thing-buttons >> text=Надеть на бойца")
+
+
+async def test_a_ring_for_the_fighter_asks_which_cell_and_not_which_hand(server):
+    """Кольцо бойцу кладут в клетку, а не «во вторую руку».
+
+    У кольца мест три, и они равноправны. Экран бойца делал кнопок по
+    числу мест вещи и звал их руками: под кольцом стояли «Надеть» и
+    «Во вторую руку», и третье место было недостижимо вовсе. Теперь
+    кнопка одна, а клетку выбирают в том же окне, что и на своей
+    карточке: видно, какая свободна и какую кольцо сменит.
+    """
+    player = make_player()
+    card = build_card(player, TOKEN, viewer_id=player.user_id)
+    asked: list[dict] = []
+
+    async with async_playwright() as pw:
+        browser, page = await open_page(
+            pw, server, card, build_shop(player), squad=squad_state(1)
+        )
+
+        async def squad_of(route):
+            raw = route.request.post_data
+            body = json.loads(raw) if raw else {}
+            if raw:
+                asked.append(body)
+            action = body.get("action")
+            if not raw:
+                answer = squad_state(1)
+            elif action == "open":
+                answer = {"fighter": a_fighter_card()}
+            else:
+                answer = {"gear": fighter_gear_state(ring=True)}
+            await route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(answer),
+            )
+
+        await page.route("**/api/squad", squad_of)
+        await page.locator("#hero-tabs .hero-act", has_text="Отряды").click()
+        await page.wait_for_selector(".squad-row")
+        await page.locator(".squad-row").first.click()
+        await page.wait_for_selector(".sheet-actions")
+        await page.get_by_role("button", name="Инвентарь бойца").click()
+        await page.wait_for_selector("#sheet-list .thing")
+
+        # Рук у кольца нет, и кнопка под ним одна
+        assert await page.get_by_role("button", name="Во вторую руку").count() == 0
+        assert await page.get_by_role("button", name="Надеть на бойца").count() == 1
+
+        await page.get_by_role("button", name="Надеть на бойца").click()
+        await page.wait_for_selector(".ring-pick .ring-cell")
+        cells = page.locator(".ring-pick .ring-cell")
+        assert await cells.count() == 3, "клеток три, как на руке"
+        said = await page.locator(".ring-pick").inner_text()
+        assert "Кольцо силы" in said, said
+        assert said.count("Пусто") == 2, said
+
+        # Первая клетка — правая: кольца надевают с рабочей руки
+        await cells.first.click()
+        await page.wait_for_selector("#sheet-list .thing")
+        sent = [one for one in asked if one.get("action") == "wear"]
+        assert sent and sent[-1]["item_id"] == 11, sent
+        assert sent[-1]["slot"] == "ring_right", sent[-1]
+        # Окно выбора ушло, и вещи бойца вернулись на его место
+        assert await page.locator(".ring-pick").count() == 0
+        assert "Вещи · Громила" in await page.locator("#sheet-title").inner_text()
+        await browser.close()
 
 
 async def test_the_fighter_gear_window_dresses_him_from_the_owners_bag(server):

@@ -639,6 +639,36 @@ async def test_the_second_hand_of_a_fighter_takes_a_weapon_and_a_shield(db):
     assert npc.gear_in_slot(Slot.WEAPON).id == first, "основную руку щит не тронул"
 
 
+async def test_the_fighters_window_shows_his_three_ring_cells(db):
+    """Кольцо бойцу кладут в клетку, а не «в руку».
+
+    У кольца мест три, и они равноправны: в какое класть — решает
+    хозяин, а решить он может, только видя, что в них уже стоит.
+    Поэтому клетки едут на экран вместе с вещами. Пока их не было,
+    экран бойца делал кнопок по числу мест вещи и звал их руками:
+    кольцо предлагалось надеть «во вторую руку».
+    """
+    from bot.game.equipment import RING_SLOTS, Slot
+    from bot.squad_service import wear
+    from bot.webapp.squad import build_gear
+
+    owner, npc = await a_fighter(db)
+    ring = (await db.add_gear(owner.user_id, "ring_strength")).id
+    owner = await db.get_player(owner.user_id)
+    await wear(db, owner, npc.user_id, ring, Slot.RING_MIDDLE)
+    owner = await db.get_player(owner.user_id)
+
+    gear = await build_gear(db, owner, npc.user_id)
+    assert [one["slot"] for one in gear["rings"]] == [
+        one.value for one in RING_SLOTS
+    ], "клетки в том же порядке, что на кукле"
+    assert all(one["shape"] == "ring" for one in gear["rings"])
+    busy = [one for one in gear["rings"] if one["item"]]
+    assert len(busy) == 1, "занята ровно та клетка, в которую клали"
+    assert busy[0]["slot"] == Slot.RING_MIDDLE.value
+    assert busy[0]["item"]["title"] == "Кольцо силы"
+
+
 async def test_a_fighter_still_needs_the_level_and_the_stats(db):
     """Уровень и статы с бойца спрашивают — он не всемогущий.
 
