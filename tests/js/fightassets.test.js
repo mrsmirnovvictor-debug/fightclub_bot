@@ -46,17 +46,32 @@ function same(got, want, why) {
   }
 }
 
+// Пропустить ход событий: заказы загрузчик делает сразу, а разбирать
+// их очередь микрозадач будет уже после
+function pause() {
+  return new Promise((done) => setTimeout(done, 0));
+}
+
 // Сеть на стенде: json читаем с диска, картинки считаем.
 // `broken` — что не приедет никогда, `flaky` — что не приедет с первого
 // раза: публичный домен бакета душит частые запросы, и сцена обязана
-// переживать это, а не оставлять ряд стойкой на весь бой
+// переживать это, а не оставлять ряд стойкой на весь бой. `held` —
+// что висит в пути, пока стенд не отпустит: так видно, что заказано
+// раньше, а что ждёт своей волны
 function stand(over) {
   const asked = [];
   const broken = (over || {}).broken || [];
   const flaky = (over || {}).flaky || [];
+  const held = (over || {}).held || [];
+  const holding = [];
   const stumbled = new Set();
   return {
     asked,
+    release() {
+      while (holding.length) {
+        holding.pop()();
+      }
+    },
     assets: fightAssets({
       base: BASE,
       statics: "static/fight/",
@@ -74,6 +89,11 @@ function stand(over) {
         if (flaky.some((one) => url.indexOf(one) >= 0) && !stumbled.has(url)) {
           stumbled.add(url);
           return Promise.reject(new Error("не приехала картинка"));
+        }
+        if (held.some((one) => url.indexOf(one) >= 0)) {
+          return new Promise((done) => {
+            holding.push(() => done({ url: url }));
+          });
         }
         return Promise.resolve({ url: url });
       },
@@ -143,6 +163,78 @@ run.push(
     await it.assets.finish();
     const after = it.asked.filter((url) => url.indexOf("armed-duel") >= 0);
     same(after.length, 15, "остальные догнали: " + after.length);
+  }),
+);
+
+run.push(
+  check("размен не играется, пока его полосы в пути", async () => {
+    // Полосы вооружённой линии догоняют при уже открытой сцене, а
+    // первый размен приходит сразу за гонгом. Проиграй его в эту
+    // секунду — и замах пройдёт стойкой, то есть не покажется вовсе:
+    // бойцы сходятся, удара нет. Так и выглядел баг, и поэтому
+    // карточка держит ход в очереди, пока загрузчик не скажет «есть»
+    const it = stand();
+    await it.assets.open(["warrior-axe-two", "warrior"]);
+    await it.assets.prepare();
+    ok(it.assets.ready(), "сцену открывать можно: стойка приехала");
+    ok(!it.assets.roundReady(), "а играть размен ещё нечем");
+    await it.assets.finish();
+    ok(it.assets.roundReady(), "полосы приехали — ход можно играть");
+  }),
+);
+
+run.push(
+  check("кулачный размен готов с самого открытия сцены", async () => {
+    // У кулачной линии размен — четыре атласа, в каждом все пять зон
+    // разом, и все они на критическом пути. Ждать ей нечего — и
+    // задерживать её ход не за что
+    const it = stand();
+    await it.assets.open(["warrior", "tank"]);
+    ok(!it.assets.roundReady(), "до загрузки рисовать нечем");
+    await it.assets.prepare();
+    ok(it.assets.roundReady(), "а после прелоадера размен уже рисуется");
+  }),
+);
+
+run.push(
+  check("полоса, не приехавшая совсем, не держит ход навсегда", async () => {
+    // Иначе один битый адрес останавливал бы бой: ход ждал бы полосы,
+    // которой нет. Попытка была и не удалась — ряд покажется стойкой,
+    // а бой пойдёт дальше
+    const it = stand({ broken: ["attack-head-chest"] });
+    await it.assets.open(["warrior-axe-two"]);
+    await it.assets.prepare();
+    await it.assets.finish().catch(() => {});
+    ok(it.assets.roundReady(), "ход играется, у ряда остаётся стойка");
+  }),
+);
+
+run.push(
+  check("увороты заказываются только после полос размена", async () => {
+    // Браузер тянет заказанное разом, деля канал на всех: закажи
+    // тридцать полос вместе — и та, которой ждёт первый удар, приедет
+    // вместе с уворотами, которые понадобятся много позже. А ход всё
+    // это время стоит и ждёт её.
+    //
+    // Поэтому проверяем не порядок в списке — он сам собой верный, —
+    // а что вторая волна вообще не тронулась, пока первая в пути:
+    // держим одну полосу размена и смотрим, заказан ли уворот
+    const it = stand({ held: ["hit-head-chest"] });
+    await it.assets.open(["warrior-axe-two"]);
+    await it.assets.prepare();
+    const done = it.assets.finish();
+    await pause();
+    ok(
+      it.asked.some((url) => url.indexOf("attack-head-chest") >= 0),
+      "полосы размена заказаны",
+    );
+    ok(
+      it.asked.every((url) => url.indexOf("dodge") < 0),
+      "а уворотов ещё нет: канал занят разменом",
+    );
+    it.release();
+    await done;
+    ok(it.asked.some((url) => url.indexOf("dodge") >= 0), "и вот они приехали");
   }),
 );
 

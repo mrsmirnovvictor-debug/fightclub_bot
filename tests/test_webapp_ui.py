@@ -5544,6 +5544,85 @@ async def test_the_raid_fight_is_shown_as_a_scene(server):
 
 @pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
 @pytest.mark.asyncio
+async def test_the_round_waits_until_there_is_art_to_play_it(server):
+    """Ход лежит в очереди, пока не приехали полосы размена.
+
+    У вооружённой и рейдовой линии на критическом пути одна стойка:
+    остальные полосы догоняют при уже открытой сцене. Первый размен
+    приходит ровно в эту секунду, и рисовать его нечем — недостающий
+    ряд сцена подменяет стойкой. Со стороны это выглядело поломкой:
+    бойцы сходятся, а удара нет; со второго размена всё работало.
+    Теперь ход ждёт своих полос, а не проигрывается вслепую.
+    """
+    async with async_playwright() as pw:
+        browser, page = await open_raid(
+            pw, server, raid_with_scene(), combat=True
+        )
+        await page.wait_for_selector("#raid-body .fight-scene canvas", timeout=10000)
+        # Ждём, пока доиграется то, что пришло с открытием сцены: иначе
+        # «бой идёт» будет правдой и без нашего хода
+        await page.wait_for_function(
+            "() => raidScene.show && raidScene.show.stage"
+            " && raidScene.show.stage.done()",
+            timeout=10000,
+        )
+        held = await page.evaluate(
+            """() => {
+              const show = raidScene.show;
+              // Полосы размена «ещё в пути» — так загрузчик отвечает
+              // всю первую секунду вооружённого боя
+              show.assets.roundReady = () => false;
+              const mine = show.stage.cast_of("left");
+              const foe = show.stage.cast_of("right");
+              const turn = {
+                number: show.queue.seen() + 1,
+                resolution: "sequential",
+                strikes: [{
+                  attacker_id: mine.id, defender_id: foe.id,
+                  outcome: "hit", zone: "head", damage: 12,
+                  hp_after: foe.hp - 12,
+                }],
+                hp_after: {},
+                finished: false,
+              };
+              const before = show.stage.length();
+              sceneFeed(
+                raidScene, [turn],
+                [{ hp: mine.hp }, { hp: foe.hp - 12 }],
+              );
+              return {
+                before: before,
+                after: show.stage.length(),
+                waiting: show.queue.pending(),
+                playing: scenePlaying(raidScene),
+                hp: show.stage.hp("right"),
+                was: foe.hp,
+              };
+            }"""
+        )
+        assert held["waiting"] > 0, "ход ждёт в очереди"
+        assert held["after"] == held["before"], "в раскадровку он не попал"
+        # Бой при этом идёт, а не кончился: иначе панель выложит итог
+        # поверх размена, который ещё не начался
+        assert held["playing"] is True
+        # И здоровье с опроса пока не принято: полоса не имеет права
+        # опускаться раньше удара
+        assert held["hp"] == held["was"]
+
+        # Полосы приехали — ход играется сам, на ближайшем кадре
+        await page.evaluate(
+            "() => { raidScene.show.assets.roundReady = () => true; }"
+        )
+        await page.wait_for_function(
+            "() => raidScene.show.queue.pending() === 0", timeout=5000
+        )
+        played = await page.evaluate("() => raidScene.show.stage.length()")
+        assert played > held["before"], "размен встал в расписание"
+        await browser.close()
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason="chromium не найден")
+@pytest.mark.asyncio
 async def test_without_a_drawn_foe_the_raid_keeps_the_board(server):
     """Противника не рисовали — сцены нет, и это не поломка.
 
@@ -25112,8 +25191,15 @@ async def test_two_exchanges_in_a_row_are_both_shown(server):
             timeout=10000,
         )
         # Второй размен именно показывают: полоса ещё та, что была до
-        # удара, и доигрывать сцене есть что
-        assert await page.evaluate("() => partyScene.show.stage.done()") is False
+        # удара, и показать его сцене есть что.
+        #
+        # «Есть что» — это либо расписание, либо очередь: сцена новой
+        # пары только открылась, её полосы ещё едут, и ход честно ждёт
+        # их, вместо того чтобы пройти стойкой
+        assert await page.evaluate(
+            "() => !partyScene.show.stage.done()"
+            " || partyScene.show.queue.pending() > 0"
+        ) is True
         assert await page.evaluate("() => partyScene.show.stage.hp('right')") == 80
         assert await page.evaluate("() => partyScene.show.skip") == 0, (
             "у новой пары досматривать нечего: её бой только начался"

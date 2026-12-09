@@ -5145,7 +5145,8 @@ const SCENE_MODES = ["fist", "armed"];
 function scenePlaying(screen) {
   const show = screen.show;
   return Boolean(
-    show && show.stage && show.box && show.box.isConnected && !show.stage.done()
+    show && show.stage && show.box && show.box.isConnected &&
+      (!show.stage.done() || show.queue.pending())
   );
 }
 
@@ -5154,10 +5155,16 @@ function scenePlaying(screen) {
  * Нужно там, где решают, кого ставить напротив: показ, только что
  * открытый и ещё не попавший в панель, — это тоже идущий бой, и
  * менять ему пару нельзя.
+ *
+ * Ход, который ждёт своих полос, лежит в очереди, и раскадровке в
+ * этот миг доигрывать нечего. Не считай его — и панель выложит итог
+ * поверх размена, который ещё не начался.
  */
 function sceneBusy(screen) {
   const show = screen.show;
-  return Boolean(show && (!show.stage || !show.stage.done()));
+  return Boolean(
+    show && (!show.stage || !show.stage.done() || show.queue.pending())
+  );
 }
 
 function sceneStop(screen) {
@@ -5184,6 +5191,9 @@ function sceneTick(screen, now) {
   // времени и всё расписание оказалось бы в прошлом
   if (show.started === null) show.started = now;
   show.stage.at(now - show.started + show.skip);
+  // Ход мог ждать своих полос. Спрашиваем каждый кадр: это дешевле
+  // таймера, и играться он начнёт с текущего мига, а не из прошлого
+  if (show.queue.pending()) sceneDeal(screen);
   try {
     drawStage(show.ctx, show.stage, show.assets, show.scene);
   } catch (error) {
@@ -5254,17 +5264,38 @@ function sceneOpen(screen, show) {
 }
 
 // Новые ходы из опроса — в очередь, очередь — в раскадровку
-function sceneFeed(screen, turns, sides) {
+function sceneFeed(screen, turns, sides, past) {
   const show = screen.show;
   if (!show) return;
   for (let i = 0; i < turns.length; i += 1) {
     show.queue.push(turns[i]);
   }
+  // Последнее, что опрос сказал про здоровье. Помним отдельно: ход
+  // может подождать своих полос, а сверяться с опросом до него нельзя
+  show.sides = sides;
+  sceneDeal(screen, past);
+}
+
+/** Разобрать очередь: ходы — в раскадровку, здоровье — из опроса.
+ *
+ * `past` — это уже случившееся до открытия сцены. Такое досматривается
+ * мгновенно, и графика ему не нужна вовсе: ни один его кадр на экран
+ * не попадёт.
+ */
+function sceneDeal(screen, past) {
+  const show = screen.show;
+  if (!show) return;
   // Раскадровки может ещё не быть: манифесты едут, а опрос уже принёс
   // следующий ход. В очередь он уже лёг, а разбирать очередь некому —
   // разберём, когда раскадровка появится. Опустошить её сейчас значило
   // бы потерять этот ход: второй раз очередь его не примет
   if (!show.stage) return;
+
+  // Полосы размена ещё в пути. Проиграть ход сейчас — это показать
+  // замах стойкой: бойцы сходятся, а удара нет. Так и выглядел первый
+  // размен вооружённого боя, пока ход не ждал своих полос. Ход лежит в
+  // очереди, а кадры сцены спрашивают каждый кадр
+  if (!past && show.queue.pending() && !show.assets.roundReady()) return;
 
   // Сперва подкладываем ход, и только потом сверяемся с опросом.
   // Порядок решает всё: опрос приносит здоровье ПОСЛЕ всего хода, с
@@ -5282,7 +5313,7 @@ function sceneFeed(screen, turns, sides) {
   // нажатия, и ударом не объясняется: без этой сверки полоса остаётся
   // той, какой её оставил последний удар. Раскадровка принимает число
   // только когда ей нечего доигрывать
-  sides.forEach((fighter, index) => {
+  (show.sides || []).forEach((fighter, index) => {
     show.stage.sync(index ? "right" : "left", fighter.hp);
   });
 }
@@ -5344,6 +5375,9 @@ function sceneHold(screen, plan) {
     assets: assets,
     scene: null,
     queue: fightQueue().reset(plan.key),
+    // Чьё здоровье сверять с опросом. Обновляется каждым опросом, а
+    // держится здесь: ход может ждать полос, и сверка ждёт вместе с ним
+    sides: plan.sides,
     stage: null,
     started: null,
     skip: null,
@@ -5387,7 +5421,10 @@ function sceneHold(screen, plan) {
       const old = (plan.turns || []).filter(
         (turn) => (plan.fresh || []).indexOf(turn) < 0
       );
-      sceneFeed(screen, old, plan.sides);
+      // Уже случившееся — мимо ожидания полос: его кадры не покажутся
+      // ни разу, и держать из-за них сцену незачем. А вот отсчёт
+      // «досмотренного» надо снять именно сейчас, до живых ходов
+      sceneFeed(screen, old, plan.sides, true);
       show.skip = show.stage.length();
       // А это — живое: в групповом бою пару меняют каждый раунд, и
       // размен с новым соперником приходит вместе с ней. Сцена для
