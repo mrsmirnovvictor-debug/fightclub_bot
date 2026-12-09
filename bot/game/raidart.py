@@ -85,6 +85,11 @@ class RaidLine:
     # (`Fighter.spend_shot`), и считать выстрелы второй раз здесь
     # значило бы завести второе правило про ту же обойму
     weapon: str = ""
+    # Чем бьёт. Две руки у парного хвата: удар правой и удар левой
+    # нарисованы отдельно, и выбирать между ними должен тот, кто
+    # показывает бой, а не тот, кто его считает. Так у фанатского
+    # ассасина с двумя складными ножами
+    hands: tuple[str, ...] = ("right",)
 
     @property
     def line(self) -> str:
@@ -193,7 +198,139 @@ GUARD_SWORD = RaidLine(
     },
 )
 
-RAID_LINES: tuple[RaidLine, ...] = (CELLAR_BOSS, GUARD_PISTOL, GUARD_SWORD)
+# Футбольные фанаты, «Северный Вал». Облик выбирается по классу
+# бойца, а не по его имени: в банде тринадцать человек на четыре
+# фигуры — один танк (Майор), по четыре воина, трикстера и ассасина, —
+# и рисовать каждому своё лицо никто не станет. Шага нет ни у кого:
+# фанаты бьют с места, как и охрана базы
+FAN_TANK = RaidLine(
+    code="fan-tank",
+    title="Фанаты: Майор с битой и щитом",
+    note="лидер банды, металлическая бита и тяжёлый щит",
+    folder="football_fans/tank",
+    moves=("idle", "ko"),
+    weapon="fan_boss_bat",
+    strips={
+        "idle": "idle-strip-v2.png",
+        "ko": "knockout-back-strip-v1.png",
+        "attack.head-chest": "attack-head-chest-strip-v2.png",
+        "attack.belly-belt": "attack-belly-belt-strip-v2.png",
+        "attack.legs": "attack-legs-strip-v2.png",
+        "block.head-chest": "block-head-chest-strip-v2.png",
+        "block.belly-belt": "block-belly-belt-strip-v2.png",
+        "block.legs": "block-legs-strip-v2.png",
+        "hit.head-chest": "hit-head-chest-strip-v2.png",
+        "hit.belly-belt": "hit-belly-belt-strip-v2.png",
+        "hit.legs": "hit-legs-strip-v2.png",
+        "dodge.head-chest": "dodge-head-chest-strip-v2.png",
+        "dodge.belly-belt": "dodge-belly-belt-strip-v2.png",
+        "dodge.legs": "dodge-legs-strip-v2.png",
+    },
+)
+
+FAN_WARRIOR = RaidLine(
+    code="fan-warrior",
+    title="Фанаты: воин с битой и щитом",
+    note="рядовой банды, бита и тот же тяжёлый щит",
+    folder="football_fans/warrior",
+    moves=("idle", "ko"),
+    weapon="fan_warrior_axe",
+    strips={
+        "idle": "idle-strip-v1.png",
+        "ko": "knockout-back-strip-v1.png",
+        "attack.head-chest": "attack-head-chest-strip-v1.png",
+        "attack.belly-belt": "attack-belly-belt-strip-v1.png",
+        "attack.legs": "attack-legs-strip-v1.png",
+        "block.head-chest": "block-head-chest-strip-v1.png",
+        "block.belly-belt": "block-belly-belt-strip-v1.png",
+        "block.legs": "block-legs-strip-v1.png",
+        "hit.head-chest": "hit-head-chest-strip-v1.png",
+        "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+        "hit.legs": "hit-legs-strip-v1.png",
+        "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+        "dodge.belly-belt": "dodge-belly-belt-strip-v2.png",
+        "dodge.legs": "dodge-legs-strip-v1.png",
+    },
+)
+
+# Два складных ножа — парный хват, и удар левой нарисован своей
+# полосой. Какой рукой бьют в этом размене, знает бой, а не картинка
+FAN_ASSASSIN = RaidLine(
+    code="fan-assassin",
+    title="Фанаты: ассасин с двумя ножами",
+    note="парный хват, удар каждой рукой своей полосой",
+    folder="football_fans/assassin",
+    moves=("idle", "ko"),
+    weapon="fan_assassin_knife",
+    hands=("right", "left"),
+    strips={
+        "idle": "idle-strip-v2.png",
+        "ko": "knockout-back-strip-v1.png",
+        "attack.right.head-chest": "attack-right-head-chest-strip-v1.png",
+        "attack.right.belly-belt": "attack-right-belly-belt-strip-v1.png",
+        "attack.right.legs": "attack-right-legs-strip-v1.png",
+        "attack.left.head-chest": "attack-left-head-chest-strip-v1.png",
+        "attack.left.belly-belt": "attack-left-belly-belt-strip-v2.png",
+        "attack.left.legs": "attack-left-legs-strip-v1.png",
+        "block.head-chest": "block-head-chest-strip-v1.png",
+        "block.belly-belt": "block-belly-belt-strip-v1.png",
+        "block.legs": "block-legs-strip-v2.png",
+        "hit.head-chest": "hit-head-chest-strip-v1.png",
+        "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+        "hit.legs": "hit-legs-strip-v1.png",
+        "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+        "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+        "dodge.legs": "dodge-legs-strip-v2.png",
+    },
+)
+
+# Нижний замах зонтом художник выбрал третьей версией: в третьем кадре
+# зонт виден целиком, а между четвёртым и пятым есть зазор — по нему
+# обмерщик и режет
+FAN_ROGUE = RaidLine(
+    code="fan-rogue",
+    title="Фанаты: трикстер с зонтом и щитом",
+    note="закрытый зонт и лёгкий щит",
+    folder="football_fans/rogue",
+    moves=("idle", "ko"),
+    weapon="fan_rogue_umbrella",
+    strips={
+        "idle": "idle-strip-v1.png",
+        "ko": "knockout-back-strip-v1.png",
+        "attack.head-chest": "attack-head-chest-strip-v1.png",
+        "attack.belly-belt": "attack-belly-belt-strip-v1.png",
+        "attack.legs": "attack-legs-strip-v3.png",
+        "block.head-chest": "block-head-chest-strip-v1.png",
+        "block.belly-belt": "block-belly-belt-strip-v1.png",
+        "block.legs": "block-legs-strip-v1.png",
+        "hit.head-chest": "hit-head-chest-strip-v1.png",
+        "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+        "hit.legs": "hit-legs-strip-v1.png",
+        "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+        "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+        "dodge.legs": "dodge-legs-strip-v1.png",
+    },
+)
+
+# Какой облик фанатов какому классу. Банда у рейда одна, а фигур
+# четыре: рядового рисуют его классом, и лидер попадает под то же
+# правило — он единственный танк
+FAN_BY_CLASS: dict[str, RaidLine] = {
+    "tank": FAN_TANK,
+    "warrior": FAN_WARRIOR,
+    "assassin": FAN_ASSASSIN,
+    "rogue": FAN_ROGUE,
+}
+
+RAID_LINES: tuple[RaidLine, ...] = (
+    CELLAR_BOSS,
+    GUARD_PISTOL,
+    GUARD_SWORD,
+    FAN_TANK,
+    FAN_WARRIOR,
+    FAN_ASSASSIN,
+    FAN_ROGUE,
+)
 
 ALL_RAID_LINES: tuple[str, ...] = tuple(one.code for one in RAID_LINES)
 
@@ -213,7 +350,16 @@ def rows_of(line: RaidLine) -> tuple[tuple[str, str], ...]:
     просит сцена. По нему же сверяют присланное художником.
     """
     out: list[tuple[str, str]] = [("move", one) for one in line.moves]
-    for what in ("attack", "block", "hit", "dodge"):
+    # Замах — на каждую руку свой: парному хвату нарисован и второй
+    # удар. У однорукого ряд зовётся просто зоной, без приставки: имя
+    # «right.голова» у того, у кого левой полосы нет вовсе, только
+    # запутало бы и полосу ему не нашло
+    for hand in line.hands:
+        out.extend(
+            ("attack", f"{hand}.{row}" if len(line.hands) > 1 else row)
+            for row in line.rows
+        )
+    for what in ("block", "hit", "dodge"):
         out.extend((what, row) for row in line.rows)
     return tuple(out)
 
@@ -269,10 +415,18 @@ def lines_by_foe() -> dict[str, str]:
     (`MILITARY_GUARDS`), и переписывать десять фамилий сюда значило бы
     завести второй состав караула.
     """
-    from bot.game.raid import MILITARY_GUARDS
+    from bot.game.raid import GANG, MILITARY_GUARDS
 
     out = {CELLAR_BOSS.code: CELLAR_BOSS.code}
     out.update({one.code: GUARD_PISTOL.code for one in MILITARY_GUARDS})
+    # Фанатов рисуют по классу: тринадцать человек на четыре фигуры.
+    # Класс спрашиваем у самого шаблона, а не раскладываем имена
+    # руками: добавят в банду пятнадцатого — он оденется сам
+    out.update({
+        one.code: FAN_BY_CLASS[one.class_code].code
+        for one in GANG
+        if one.class_code in FAN_BY_CLASS
+    })
     return out
 
 
@@ -315,6 +469,11 @@ __all__ = [
     "FACES_LEFT",
     "FACES_RIGHT",
     "CELLAR_BOSS",
+    "FAN_ASSASSIN",
+    "FAN_BY_CLASS",
+    "FAN_ROGUE",
+    "FAN_TANK",
+    "FAN_WARRIOR",
     "FRAMES_PER_STRIP",
     "GUARD_PISTOL",
     "GUARD_SWORD",

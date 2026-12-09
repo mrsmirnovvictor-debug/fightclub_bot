@@ -19,6 +19,7 @@ import json
 import pytest
 
 from bot.game.armed import FRAMES_PER_STRIP, GROUPS, SETS
+from bot.webapp.armed import CELL_WIDTH
 from bot.game.raidart import (
     ALL_RAID_LINES,
     CELLAR_BOSS,
@@ -52,7 +53,15 @@ def test_the_artist_sent_every_row_each_line_asks_for():
         "cellar_boss": 23,
         "military_guard-pistol": 14,
         "military_guard-sword": 14,
+        # Фанаты: четыре облика на тринадцать человек банды. У
+        # ассасина рядов больше — он бьёт двумя ножами, и удар левой
+        # нарисован своей полосой
+        "fan-tank": 14,
+        "fan-warrior": 14,
+        "fan-assassin": 17,
+        "fan-rogue": 14,
     }
+    assert sum(counts[one] for one in counts if one.startswith("fan-")) == 59
     for line in RAID_LINES:
         assert missing_strips(line) == (), line.code
         asked = {strip_key(name, row) for name, row in rows_of(line)}
@@ -152,7 +161,7 @@ def test_only_a_raid_foe_is_drawn_by_a_raid_line():
     решил бы, что сломалась игра.
     """
     from bot.game.equipment import get_item
-    from bot.game.raid import MILITARY_GUARDS
+    from bot.game.raid import GANG, MILITARY_GUARDS
     from bot.game.raidart import lines_by_foe, raid_line_of
 
     assert get_item(GUARD_SWORD.weapon).for_classes == ("assassin",)
@@ -162,8 +171,8 @@ def test_only_a_raid_foe_is_drawn_by_a_raid_line():
     # А все, кто в рейде, свою линию находят
     known = lines_by_foe()
     assert known[CELLAR_BOSS.code] == CELLAR_BOSS.code
-    assert len(known) == 1 + len(MILITARY_GUARDS)
     assert all(known[one.code] == GUARD_PISTOL.code for one in MILITARY_GUARDS)
+    assert len(known) == 1 + len(MILITARY_GUARDS) + len(GANG), "вся банда одета"
 
 
 def test_the_strips_live_under_the_raid_folder_of_the_bucket():
@@ -250,8 +259,20 @@ def test_the_raid_manifest_holds_together(code):
 
     assert book["facing"] == line.facing
     assert book["line"] == code
-    # Полосы обмерены: прямоугольникам можно верить
-    assert book["exact"] is True
+    # Манифест не врёт про свою разметку: сказано «по силуэтам» —
+    # значит кадры разные, сказано «сеткой» — значит ровные ячейки.
+    # Какие линии уже обмерены, проверка не закрепляет: обмер требует
+    # самих полос, и машина без доступа к бакету соберёт сеткой
+    kinds = {
+        (one["rect"]["x"], one["rect"]["w"])
+        for body in book["sets"].values()
+        for one in body["frames"]
+    }
+    grid = {(step * CELL_WIDTH, CELL_WIDTH) for step in range(FRAMES_PER_STRIP)}
+    if book["exact"]:
+        assert kinds - grid, f"{code}: сказано «по силуэтам», а кадры ровные"
+    else:
+        assert kinds == grid, f"{code}: сказано «сеткой», а кадры не ровные"
     assert set(book["sets"]) == set(SETS) - {"move"} | {"move"}
     for name, one in book["sets"].items():
         assert len(one["urls"]) == one["rows"] == len(book["rowMap"][name])
@@ -337,7 +358,6 @@ def test_the_raid_lines_stand_on_the_same_bench_as_the_player_kits():
         assert all(row["url"].startswith("https://") for row in
                    one["sets"]["attack"]["rows"].values())
         assert one["missing"] == []
-        assert one["exact"] is True, "полосы обмерены по силуэтам"
         for name in SETS:
             for row in one["sets"][name]["rows"].values():
                 assert len(row["frames"]) == FRAMES_PER_STRIP
@@ -376,19 +396,32 @@ def test_the_bench_asks_the_line_how_many_rows_it_has():
     assert facings["military_guard-pistol"] == "right"
 
 
-def test_a_raid_line_asks_for_its_row_by_zone_and_not_by_hand():
-    """У рейдовых полос рука в имя ряда не писана, и стенд это знает.
+def test_only_a_two_handed_line_names_the_hand_in_its_rows():
+    """Руку в имени ряда называет только тот, у кого их две.
 
-    У снаряжений игрока ряд замаха назван рукой (`right.head-chest`):
-    парному хвату нарисован и второй удар. Рейдовым нарисован один, и
-    попроси стенд «right.head» — он получил бы пустую клетку.
+    У фанатского ассасина два складных ножа, и удар левой нарисован
+    своей полосой — ряд зовётся `left.голова-корпус`. У однорукого
+    такой полосы нет вовсе, и попроси стенд «right.голова» — он
+    получил бы пустую клетку, поэтому ряд там зовётся просто зоной.
     """
     from bot.webapp.armed import build_armed
 
     body = build_armed(STATIC_DIR)
-    for one in body["raids"]:
-        assert one["hands"] == []
-        assert all("." not in row for row in one["sets"]["attack"]["rows"])
+    shown = {one["code"]: one for one in body["raids"]}
+
+    paired = shown["fan-assassin"]
+    assert paired["hands"] == ["right", "left"]
+    rows = set(paired["sets"]["attack"]["rows"])
+    assert {"right.head-chest", "left.head-chest"} <= rows
+    assert len(rows) == 6, "три зоны на две руки"
+
+    for code in ("cellar_boss", "military_guard-pistol", "fan-tank"):
+        one = shown[code]
+        assert one["hands"] == [], code
+        assert all("." not in row for row in one["sets"]["attack"]["rows"]), code
+
+    # А у снаряжений игрока рука в имени ряда есть всегда: там она
+    # появилась первой, и однорукие кадры тоже названы правой
     assert all(
         all("." in row for row in one["sets"]["attack"]["rows"])
         for one in body["kits"]
@@ -427,3 +460,93 @@ def test_no_frame_of_a_raid_line_walks_off_the_scene():
                 bottom = top + frame["drawSize"]["h"]
                 assert 0 <= left < right <= wide, (code, name, frame["id"])
                 assert 0 <= top < bottom <= high, (code, name, frame["id"])
+
+
+# ---------- фанаты ----------
+
+
+def test_the_gang_is_dressed_by_class_and_not_by_name():
+    """Тринадцать фанатов одеваются четырьмя обликами — по классу.
+
+    Рисовать каждому своё лицо никто не станет, а по имени раскладывать
+    руками — значит однажды забыть пятнадцатого: добавят в банду
+    человека, и он выйдет на сцену без фигуры. Класс спрашиваем у
+    самого шаблона рейда.
+    """
+    from bot.game.raid import GANG
+    from bot.game.raidart import FAN_BY_CLASS, raid_line_of
+
+    looks = {}
+    for one in GANG:
+        looks.setdefault(raid_line_of(one.code), []).append(one.code)
+
+    assert set(looks) == {
+        "fan-tank", "fan-warrior", "fan-assassin", "fan-rogue"
+    }
+    # Майор единственный танк, и он же лидер банды
+    assert looks["fan-tank"] == ["gang_major"]
+    assert all(len(who) == 4 for code, who in looks.items() if code != "fan-tank")
+    # Таблица облика на класс — одна, и в ней ровно четыре класса игры
+    from bot.game.classes import FIGHTER_CLASSES
+
+    assert set(FAN_BY_CLASS) == set(FIGHTER_CLASSES)
+
+
+def test_the_fan_assassin_strikes_with_both_knives():
+    """У фанатского ассасина удар левой нарисован своей полосой.
+
+    Два складных ножа — парный хват, и какой рукой он бьёт в этом
+    размене, знает бой, а не картинка. У остальных трёх обликов рука
+    одна, и ряд у них зовётся просто зоной.
+    """
+    from bot.game.raidart import (
+        FAN_ASSASSIN,
+        FAN_ROGUE,
+        FAN_TANK,
+        FAN_WARRIOR,
+        rows_of,
+    )
+
+    rows = [row for name, row in rows_of(FAN_ASSASSIN) if name == "attack"]
+    assert rows == [
+        "right.head-chest", "right.belly-belt", "right.legs",
+        "left.head-chest", "left.belly-belt", "left.legs",
+    ]
+    for line in (FAN_TANK, FAN_WARRIOR, FAN_ROGUE):
+        assert line.hands == ("right",), line.code
+        plain = [row for name, row in rows_of(line) if name == "attack"]
+        assert plain == list(GROUPS), line.code
+
+
+def test_the_fans_fight_from_where_they_stand():
+    """Шага у фанатов нет ни у кого: полос его художник не рисовал.
+
+    Это поведение, а не недосмотр, — то же, что у охраны военной базы.
+    Подменить шаг стойкой нельзя: вышло бы, что боец телепортируется.
+    """
+    from bot.game.raidart import FAN_BY_CLASS
+
+    for line in FAN_BY_CLASS.values():
+        assert line.moves == ("idle", "ko"), line.code
+        assert line.facing == "right", line.code
+        assert line.switches_to == "", line.code
+
+
+def test_every_fan_strip_lies_under_his_own_folder():
+    """Полосы четырёх обликов лежат по своим папкам, а не в одной куче.
+
+    Имена у них повторяются (`idle-strip-v1.png` есть и у воина, и у
+    трикстера), и в общей папке они затёрли бы друг друга — и на диске
+    при обмере, и в бакете.
+    """
+    from bot.game.raidart import FAN_BY_CLASS, rows_of, strip_key, strip_url
+
+    seen: set[str] = set()
+    for code, line in FAN_BY_CLASS.items():
+        assert line.folder == f"football_fans/{code}", code
+        for name, row in rows_of(line):
+            url = strip_url(line, name, row)
+            assert f"/combat/raid/football_fans/{code}/" in url
+            assert url not in seen, url
+            seen.add(url)
+    assert len(seen) == 59, "столько полос и прислали"

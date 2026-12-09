@@ -295,6 +295,35 @@ def frame_body(
     }
 
 
+def write_book(where: Path, book: dict) -> str:
+    """Положить манифест рядом со статикой. Возвращает, что сделано.
+
+    **Сетка не затирает обмеренное.** Сборка без полос (а это обычный
+    запуск: до бакета дотягивается не всякая машина) пересчитывает все
+    линии разом, и обмеренный манифест, попавший под такой прогон,
+    молча становился бы сеточным. Один раз это уже случилось — кадры
+    двух рейдовых линий пришлось доставать из коммита.
+
+    Поэтому правило простое: разметку по силуэтам сеткой не заменяют.
+    Всё остальное пишется как есть — обмеренное поверх сеточного,
+    обмеренное поверх обмеренного.
+    """
+    import json
+
+    where.parent.mkdir(parents=True, exist_ok=True)
+    if where.exists() and not book.get("exact"):
+        try:
+            was = json.loads(where.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # pragma: no cover - битый манифест
+            was = {}
+        if was.get("exact"):
+            return "оставлен обмеренным"
+    where.write_text(
+        json.dumps(book, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return "по силуэтам" if book.get("exact") else "ровной сеткой"
+
+
 def say(line: str) -> None:
     """Сказать в журнал обмера. Отдельной строкой, чтобы видеть ход."""
     print(line, file=sys.stderr)
@@ -311,5 +340,6 @@ __all__ = [
     "frame_body",
     "read_profiles",
     "say",
+    "write_book",
     "shots_of",
 ]

@@ -48,7 +48,7 @@ from armed_manifest import (  # noqa: E402
     TIMING_MS,
     grid_frames,
 )
-from stripmeasure import frame_body, gather  # noqa: E402
+from stripmeasure import frame_body, gather, write_book  # noqa: E402
 from bot.game.armed import FRAMES_PER_STRIP  # noqa: E402
 from bot.game.raidart import (  # noqa: E402
     RAID_LINES,
@@ -66,9 +66,18 @@ def scene_row(row: str) -> str:
 
     Стойка у сцены зовётся `stance_reference` — так же, как у
     вооружённых линий: сцена одна, и спрашивать у босса стойку другим
-    словом ей нечем. Остальные ряды уже названы так, как их просят.
+    словом ей нечем.
+
+    Удар основной рукой зовётся просто зоной: про руки сцена не знает,
+    и для неё «удар в голову» — это удар той рукой, которой бьют.
+    Второй руке остаётся своё имя: её показывает макет, а игре она
+    достанется, когда до неё доедет номер руки.
     """
-    return "stance_reference" if row == "idle" else row
+    if row == "idle":
+        return "stance_reference"
+    if row.startswith("right."):
+        return row[len("right."):]
+    return row
 
 
 def alias_of(line: RaidLine) -> dict[str, str]:
@@ -77,6 +86,11 @@ def alias_of(line: RaidLine) -> dict[str, str]:
     У линии с пятью зонами переводить нечего: ряд зовётся самой зоной,
     и перевод «пояс → живот-пояс» подсунул бы сцене чужой ряд. У линии
     с тремя группами перевод тот же, что у вооружённых снаряжений.
+
+    Второй удар парного хвата сцена просит как `left.<зона>`: у таких
+    линий он нарисован своей полосой. У остальных левых полос нет
+    вовсе, и переводить нечего — сцена сама покажет удар основной
+    рукой, а выдуманный перевод подсунул бы ей чужой ряд.
     """
     if tuple(line.rows) == ZONES:
         out = {zone: zone for zone in ZONES}
@@ -84,7 +98,11 @@ def alias_of(line: RaidLine) -> dict[str, str]:
         out["body"] = "belly"
         out["stance_reference"] = "idle"
         return out
-    return dict(ROW_ALIAS)
+    out = dict(ROW_ALIAS)
+    if "left" in line.hands:
+        for zone in ZONES:
+            out[f"left.{zone}"] = f"left.{ROW_ALIAS[zone]}"
+    return out
 
 
 def build(line: RaidLine, measured: dict[str, list] | None = None) -> dict:
@@ -180,20 +198,12 @@ def main() -> int:
             if (asked.measure or asked.fetch)
             else {}
         )
-        where = STATIC / line.code
-        where.mkdir(parents=True, exist_ok=True)
         book = build(line, shots)
-        (where / "manifest.json").write_text(
-            json.dumps(book, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
         rows = sum(one["rows"] for one in book["sets"].values())
+        how = write_book(STATIC / line.code / "manifest.json", book)
+        if how == "ровной сеткой" and shots:
+            how = f"сеткой, обмерено {len(shots)} из {rows}"
         walks = "шаг есть" if "step" in line.moves else "бьёт с места"
-        how = (
-            "по силуэтам" if book["exact"]
-            else f"сеткой, обмерено {len(shots)} из {rows}"
-            if shots else "ровной сеткой"
-        )
         print(
             f"{line.code}: рядов {rows}, "
             f"кадров {rows * FRAMES_PER_STRIP}, {walks}, {how}"

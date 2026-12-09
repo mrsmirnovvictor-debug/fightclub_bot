@@ -47,7 +47,7 @@ from bot.game.armed import (  # noqa: E402
     strip_key,
     strip_url,
 )
-from stripmeasure import frame_body, gather  # noqa: E402
+from stripmeasure import frame_body, gather, write_book  # noqa: E402
 from bot.webapp.armed import (  # noqa: E402
     CELL_WIDTH,
     FOOT_PAD,
@@ -249,19 +249,11 @@ def main() -> int:
             if (asked.measure or asked.fetch)
             else {}
         )
-        where = STATIC / kit.code
-        where.mkdir(parents=True, exist_ok=True)
         book = build(kit, shots)
-        (where / "manifest.json").write_text(
-            json.dumps(book, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
         rows = sum(one["rows"] for one in book["sets"].values())
-        how = (
-            "по силуэтам" if book["exact"]
-            else f"сеткой, обмерено {len(shots)} из {rows}"
-            if shots else "ровной сеткой"
-        )
+        how = write_book(STATIC / kit.code / "manifest.json", book)
+        if how == "ровной сеткой" and shots:
+            how = f"сеткой, обмерено {len(shots)} из {rows}"
         print(
             f"{kit.code}: рядов {rows}, "
             f"кадров {rows * FRAMES_PER_STRIP}, {how}"
