@@ -100,7 +100,7 @@ def test_three_groups_cover_all_five_zones_of_the_fight():
     [("warrior-axe-two", 15), ("warrior-axe-shield", 15),
      ("warrior-axe-offhand", 18), ("tank-bat", 15),
      ("tank-bat-shield", 15), ("tank-hammer-two", 15),
-     ("assassin-sword", 15), ("assassin-sword-two", 15),
+     ("assassin-sword", 15), ("assassin-sword-offhand", 18), ("assassin-sword-two", 15),
      ("trickster-knife", 15), ("trickster-knife-offhand", 18),
      ("trickster-knife-shield", 15)],
 )
@@ -222,12 +222,14 @@ def test_the_mockup_and_the_fight_read_the_same_manifest():
     body = kit_payload(kit, book)
     # Удар основной рукой лежит в манифесте под именем зоны, а у макета
     # под рукой: перевод один на игру, и он в правилах
-    mine = body["sets"]["attack"]["rows"]["right.head-chest"]["frames"]
+    row = body["sets"]["attack"]["rows"]["right.head-chest"]
+    number = book["rowMap"]["attack"].index("head-chest")
+    assert row["url"] == book["sets"]["attack"]["urls"][number]
     theirs = [
         one for one in book["sets"]["attack"]["frames"]
-        if one["row"] == book["rowMap"]["attack"].index("head-chest")
+        if one["row"] == number
     ]
-    assert [one["rect"] for one in mine] == [one["rect"] for one in theirs]
+    assert [one["rect"] for one in row["frames"]] == [one["rect"] for one in theirs]
 
 
 def test_the_mockup_knows_the_sets_and_the_shape_of_a_strip():
@@ -340,11 +342,12 @@ def test_the_hold_is_read_off_the_hands(hands, hold):
         ("crushing", "SHIELD", "tank-bat-shield"),
         ("crushing", None, "tank-bat"),
         ("slashing", "TWO_HANDED", "assassin-sword-two"),
+        ("slashing", "OFFHAND", "assassin-sword-offhand"),
         ("slashing", None, "assassin-sword"),
         ("piercing", None, "trickster-knife"),
         ("piercing", "OFFHAND", "trickster-knife-offhand"),
         ("piercing", "SHIELD", "trickster-knife-shield"),
-        # Пары бит, пары мечей и меча со щитом не рисовали, а
+        # Пары бит и меча со щитом не рисовали, а
         # двуручного ножа не бывает вовсе: такой боец выйдет
         # безоружной фигурой своего класса
         ("crushing", "OFFHAND", ""),
@@ -446,7 +449,7 @@ def manifest(code: str) -> dict:
     "code",
     ["warrior-axe-two", "warrior-axe-shield", "warrior-axe-offhand",
      "tank-bat", "tank-bat-shield", "tank-hammer-two",
-     "assassin-sword", "assassin-sword-two", "trickster-knife",
+     "assassin-sword", "assassin-sword-offhand", "assassin-sword-two", "trickster-knife",
      "trickster-knife-offhand", "trickster-knife-shield"],
 )
 def test_the_armed_manifest_holds_together(code):

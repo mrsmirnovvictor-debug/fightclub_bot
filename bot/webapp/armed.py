@@ -141,6 +141,13 @@ def kit_payload(kit: ArmedKit, book: dict | None = None) -> dict[str, Any]:
     sets: dict[str, Any] = {name: {"rows": {}} for name in SETS}
     for name, row in rows_of(kit):
         url = strip_url(kit, name, row)
+        rows = book.get("rowMap", {}).get(name, [])
+        urls = book.get("sets", {}).get(name, {}).get("urls", [])
+        key = scene_row(row)
+        if key in rows:
+            index = rows.index(key)
+            if index < len(urls):
+                url = urls[index]
         sets[name]["rows"][row] = {
             "name": row,
             "url": url,

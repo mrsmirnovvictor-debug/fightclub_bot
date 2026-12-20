@@ -23,7 +23,7 @@
 **Нарисованы все четыре вида.** Рубящее вышло воином с топором,
 дробящее — танком с битой и молотом, режущее — ассасином с мечом,
 колющее — трикстером с ножом. Хваты при этом не все: одноручного
-топора без второй руки, пары бит, пары мечей и меча со щитом не
+топора без второй руки, пары бит и меча со щитом не
 рисовали, а двуручного ножа не бывает вовсе. Чего нет — того сцена не
 подменяет похожим: такой боец выходит безоружной фигурой своего
 класса.
@@ -300,8 +300,7 @@ TANK_KITS: tuple[ArmedKit, ...] = (
     ),
 )
 
-# Ассасин с мечом. Щита и парного хвата у него не рисовали: клинок он
-# держит либо одной рукой, либо двумя
+# Ассасин с мечом. Отдельные линии для одного, двух и двуручного меча.
 ASSASSIN_KITS: tuple[ArmedKit, ...] = (
     ArmedKit(
         "assassin-sword",
@@ -326,6 +325,35 @@ ASSASSIN_KITS: tuple[ArmedKit, ...] = (
             "attack.right.head-chest": "attack-head-chest-strip-v1.png",
             "attack.right.belly-belt": "attack-belly-belt-strip-v1.png",
             "attack.right.legs": "attack-legs-strip-v1.png",
+        },
+    ),
+    ArmedKit(
+        "assassin-sword-offhand",
+        "Два меча",
+        WeaponFamily.SLASHING,
+        HoldType.OFFHAND,
+        "Для каждой руки свой замах.",
+        folder="assassin/dual_swords",
+        hands=("right", "left"),
+        strips={
+            "attack.left.belly-belt": "attack-left-belly-belt-strip-v1.png",
+            "attack.left.head-chest": "attack-left-head-chest-strip-v2.png",
+            "attack.left.legs": "attack-left-legs-strip-v4.png",
+            "attack.right.belly-belt": "attack-right-belly-belt-strip-v1.png",
+            "attack.right.head-chest": "attack-right-head-chest-strip-v5.png",
+            "attack.right.legs": "attack-right-legs-strip-v1.png",
+            "block.belly-belt": "block-belly-belt-strip-v1.png",
+            "block.head-chest": "block-head-chest-strip-v1.png",
+            "block.legs": "block-legs-strip-v1.png",
+            "dodge.belly-belt": "dodge-belly-belt-strip-v1.png",
+            "dodge.head-chest": "dodge-head-chest-strip-v1.png",
+            "dodge.legs": "dodge-legs-strip-v1.png",
+            "hit.belly-belt": "hit-belly-belt-strip-v1.png",
+            "hit.head-chest": "hit-head-chest-strip-v1.png",
+            "hit.legs": "hit-legs-strip-v1.png",
+            "idle": "idle-strip-v3.png",
+            "ko": "knockout-back-strip-v1.png",
+            "step": "step-strip-v1.png",
         },
     ),
     ArmedKit(

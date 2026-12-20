@@ -156,12 +156,17 @@ run.push(
     const it = stand();
     await it.assets.open(["warrior-axe-two", "warrior"]);
     await it.assets.prepare();
-    const armed = it.asked.filter((url) => url.indexOf("armed-duel") >= 0);
+    const book = JSON.parse(fs.readFileSync(
+      path.join(STATIC, "warrior-axe-two", "manifest.json"), "utf8",
+    ));
+    const stripUrls = new Set(Object.values(book.sets).flatMap((set) => set.urls));
+    const isArmedStrip = (url) => stripUrls.has(url.split("?")[0]);
+    const armed = it.asked.filter(isArmedStrip);
     same(armed.length, 1, "полоса одна: " + armed.join(" "));
     ok(armed[0].indexOf("idle-strip") >= 0, "и это стойка: " + armed[0]);
     same(it.assets.progress(), 1, "сцену можно открывать");
     await it.assets.finish();
-    const after = it.asked.filter((url) => url.indexOf("armed-duel") >= 0);
+    const after = it.asked.filter(isArmedStrip);
     same(after.length, 15, "остальные догнали: " + after.length);
   }),
 );
